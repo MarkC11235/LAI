@@ -84,6 +84,16 @@ def test_vllm_backend_command_is_the_launcher(host_for):
     assert command == "/repo/gen/vllm-v.sh ${PORT}"
 
 
+def test_swap_entry_carries_model_env_only_when_set(host_for):
+    registry = make_registry(
+        make_model(id="a", env={"GGML_SYCL_SPARSE_FA": "1", "A_FIRST": "x y"}),
+        make_model(id="b"),
+    )
+    document = yaml.safe_load(render.llama_swap_config(registry, host_for(registry), GEN))
+    assert document["models"]["a"]["env"] == ["A_FIRST=x y", "GGML_SYCL_SPARSE_FA=1"]
+    assert "env" not in document["models"]["b"]
+
+
 def test_swap_config_parses_and_carries_capabilities(host_for):
     registry = make_registry(
         make_model(id="a", vision=True, mmproj="a/p.gguf", parallel=2, ttl=60,

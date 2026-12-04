@@ -155,6 +155,8 @@ def swap_model_entry(model: Model, settings: Settings, host: Host, gen_dir: Path
     if model.notes:
         entry["description"] = model.notes
     entry["cmd"] = backend_command(model, settings, host, gen_dir)
+    if model.env:
+        entry["env"] = [f"{key}={value}" for key, value in sorted(model.env.items())]
     entry["ttl"] = model.ttl if model.ttl is not None else -1  # -1: use globalTTL
     entry["capabilities"] = {
         "tools": model.tools,

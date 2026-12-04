@@ -289,7 +289,7 @@ QWEN36_MOE = Model(
 )
 
 # ===========================================================================
-# Qwen4-35B-A3B (MoE, arch qwen4exp), UD-Q4_K_XL, one card, MTP
+# Qwen4-35B-A3B (MoE, arch qwen4exp), UD-Q4_K_XL, one card, sparse attention
 # ===========================================================================
 
 # Thinking-mode preset from the Qwen4 model card (2026-12-04). It publishes no
@@ -308,32 +308,33 @@ def qwen4_35b(level: str) -> Model:
     """Efforts are xhigh, high (the template's default), low, off. High carries no suffix."""
     suffix = "" if level == "high" else f"-{level}"
     return Model(
-        id=f"qwen4-35b-c1-mtp{suffix}",
-        name=f"Qwen4-35B-A3B Q4_K_XL · SYCL1 · MTP · {level}",
+        id=f"qwen4-35b-c1{suffix}",
+        name=f"Qwen4-35B-A3B Q4_K_XL · SYCL1 · sparse attn · {level}",
         # Same architecture as Flash-Next, so its qwen4exp rules in `lai check`
-        # apply (ubatch <= 2048, f16 KV, mmap). Unmeasured on B70 for this model.
+        # apply (ubatch <= 2048, f16 KV, mmap).
         arch="qwen4exp",
-        # Qwen4 support is llama.cpp PR #33626 (2026-12-03): the shared b11783
-        # lacks it. b12973 has it (the same per-model build as Inkling).
+        # Patched llama.cpp: b12973 (59b716523, which has Qwen4 support, PR #33626)
+        # plus the PLE-conv fix on branch qwen4-ple-conv-elementwise (70b9b7359).
+        # Unpatched, any ubatch of 1024+ tokens crashes the server (docs/findings.md).
         # ARCH_MIN_BUILD keys on the arch, which Flash-Next shares, so it can't
         # enforce this; the pin here does.
-        llama_server=HOME / "llama.cpp-master/build-inkling/bin/llama-server",
+        llama_server=HOME / "llama.cpp-qwen4/build-host/bin/llama-server",
         # Shard 1 (24.7 GB) is the model; shard 2 (11.5 GB) is the IQ4_NL engram
         # (n-gram/PLE table), kept in host RAM by the -ot below.
         weights="Qwen4-35B-A3B/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
         mmproj="Qwen4-35B-A3B/mmproj-F16.gguf",
         vision=True,
-        context=65536,
-        max_output=32768,
-        # Estimate: 24.7 GB shard 1 + 0.9 projector + ~1.3 GB f16 KV at 64k (only
-        # the 10 sparse-attention layers of 40 keep a KV cache) + compute buffers.
+        context=131072,
+        max_output=65536,
+        # Estimate: 24.7 GB shard 1 + 0.9 projector + f16 KV (only the 10
+        # sparse-attention layers of 40 keep one, ~20 KB/token) + compute buffers.
         vram_gb=29,
         device="SYCL1",
-        # A ubatch of 1024 or more crashes llama-server on b12973 (a SYCL kernel
-        # range overflowing int in batched mul_mat), at 64k and 32k context alike.
-        # 1016 runs a 14.9k prompt at 2042 tok/s prefill; 768 at 1973; 512 at 1809.
-        ubatch=1016,
-        batch=1016,
+        # Decode attends to the ~2k cells the indexer picks instead of the whole
+        # cache: 72 vs 66 tok/s at 22k context, 70 vs 58 at 44k. Off by default
+        # in llama.cpp. No MTP: on agent prompts it accepted ~50% of drafts and
+        # was slower than no MTP, dense or sparse (docs/findings.md).
+        env={"GGML_SYCL_SPARSE_FA": "1"},
         ttl=3600,
         reasoning_field="reasoning_content",
         sampler=QWEN4_THINKING_SAMPLER,
@@ -344,13 +345,12 @@ def qwen4_35b(level: str) -> Model:
             # blue -> "White", green -> "Pink" at temp 0) and correct ones on CPU.
             # Costs ~5 s per image.
             "--no-mmproj-offload",
-            *MTP_ARGS,
             *IMAGE_TOKEN_ARGS,
         ],
         notes=(
-            "Per-model llama.cpp build (build-inkling, b12973). Unmeasured on B70: "
-            "vram_gb is an estimate. The MTP head is embedded in shard 1 (block 40, "
-            "nextn_predict_layers=1); Unsloth's separate MTP/ file is not needed."
+            "Patched llama.cpp (~/llama.cpp-qwen4, PLE-conv fix). Sparse attention on via "
+            "GGML_SYCL_SPARSE_FA=1; no MTP (slower on agent prompts). Vision encoder on "
+            "CPU: SYCL misreads colours on this build. vram_gb is an estimate."
         ),
     )
 

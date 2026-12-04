@@ -329,15 +329,14 @@ exactly that size; the practical ceiling is 261,888). The registry uses 65,536;
 The batch-size, KV-type and split-mode measurements above. Cold load ~16.6 s,
 which makes it the fastest model for plumbing tests.
 
-### Qwen4-35B-A3B (`qwen4-35b-c1-mtp*`)
+### Qwen4-35B-A3B (`qwen4-35b-c1*`)
 
-Added 2026-12-04, the day the GGUFs were published; **nothing here is measured
-on B70 yet.** Architecture `qwen4exp`, the same as Flash-Next: 40 layers in
+Added 2026-12-04, the day the GGUFs were published. Architecture `qwen4exp`, the same as Flash-Next: 40 layers in
 blocks of three gated delta-net layers and one Qwen Sparse Attention layer, 256
 experts (8 routed + 1 shared), 3B active, a 10M-entry n-gram ("engram")
 embedding, and 1M native context. Support is llama.cpp PR #33626 (74e7f4465,
-2026-12-03): b11783 lacks it, b12973 has it, so the entries use the per-model
-build that Inkling uses. `ARCH_MIN_BUILD` can't enforce this, because Flash-Next
+2026-12-03): b11783 lacks it, b12973 has it. The entries use a patched b12973
+(`~/llama.cpp-qwen4`, below). `ARCH_MIN_BUILD` can't enforce this, because Flash-Next
 shares the arch and runs on b11783.
 
 Unsloth UD-Q4_K_XL in two shards: 24.7 GB of model on the card, plus the
@@ -355,7 +354,7 @@ go through llama.cpp's `qwen3-coder` parser, which the Qwen4 PR extended.
 **MTP head is embedded.** Shard 1's header has `nextn_predict_layers = 1` and
 six `blk.40.nextn.*` tensors, so `--spec-type draft-mtp` needs no `-md`.
 Unsloth's separate `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` and ggml-org's sidecars
-are for other files. Acceptance and speedup are unmeasured.
+are for other files. The entries no longer use it (see the decode comparison below).
 
 **A ubatch of 1024 or more crashes it (2026-12-04, b12973).** Any batch of
 1024 tokens or more killed llama-server with `The kernel was compiled with
@@ -374,8 +373,27 @@ prompt, 64k context, no MTP:
 | **1016** | **2042 tok/s** |
 | 1024 / 2048 | crash |
 
-The entries use 1016. This is not an arch-wide `lai check` rule, because Flash-Next
-(same arch, b11783) runs at 2048.
+This is not an arch-wide `lai check` rule, because Flash-Next (same arch, b11783)
+runs at 2048.
+
+**Cause and fix: the engram (PLE) conv.** A run with `GGML_SYCL_DEBUG=1` put the
+crash in the `MUL_MAT` of `blk.1.ple_conv1d.weight` (f16 `[4, 1, 8192]` against
+`[4, n_tokens, 8192]`). That is the engram's 4-tap depthwise conv, built as
+`im2col` plus a `mul_mat` batched over 8192 channels, which SYCL sends to a
+oneMKL batched GEMM of 8192 tiny matrices. The fix computes the same formula as
+four shifted views times their weight column, summed (llama.cpp commit
+`70b9b7359`, branch `qwen4-ple-conv-elementwise`, in `~/llama.cpp-qwen4`).
+Validation: on CPU and SYCL, outputs match the old path within the spread the
+old path itself shows between CPU and SYCL. A first version transposed the
+`[4, 1, 8192]` weight as if it were 2D and read the wrong taps, while still
+producing fluent text; only the CPU comparison caught it.
+
+| Prefill, SYCL0, no MTP | Old, `-ub 1016` | Fixed, `-ub 1016` | Fixed, `-ub 2048` |
+|---|---|---|---|
+| 3.4k tokens | 2108 tok/s | 2221 | 2293 |
+| 14.9k tokens | 2101 tok/s | 2202 | 2229 |
+
+Decode did not change. The entries use the fixed build at the default `-ub 2048`.
 
 **The SYCL vision encoder gives wrong answers (b12973).** With
 `mmproj-F16.gguf` on SYCL1, at temp 0, a solid red image was read correctly
@@ -386,13 +404,39 @@ Qwen3.8-27B, so it is probably a b12973 SYCL regression; #32109 ("optimize mtmd
 image processing") is a candidate, not confirmed. The entries run the encoder
 on CPU.
 
-Measured with the entry's flags (MTP2, `-ub 1016`): decode 74–83 t/s, draft
-acceptance 60–73%; prefill 1902 tok/s at 14.9k with MTP; cold load ~4–8 s. The
-load log disables `fused top-k mask` on SYCL (CPU fallback).
+**Sparse attention on, MTP off (2026-12-04).** llama.cpp runs QSA as dense flash
+attention under a mask, reading the whole cache for ~2k selected cells. SYCL has
+an opt-in path (`GGML_SYCL_SPARSE_FA=1`, off by default) that gathers only the
+selected cells for decode. It takes single-row batches only, and MTP verify
+batches have 3 rows, so it never applied with MTP on. Coding-agent prompts
+(LAI's own sources and a task, the entry's sampler, 1500 tokens generated, two
+seeds each), SYCL0, fixed build, `-ub 2048`, decode in tok/s:
 
-To measure: decode and prefill against `qwen36-moe-c1-mtp` on the same card,
-VRAM at 64k, and the long-prefill smoke rung. The sparse path only runs above
-2048 tokens.
+| | ~22k context | ~44k context |
+|---|---|---|
+| MTP2, dense (the previous config) | 58.5 / 58.5 | 50.9 / 49.0 |
+| MTP2, sparse (multi-row patch, not in the build used) | 64.1 / 62.8 | 62.1 / 57.2 |
+| No MTP, dense | 65.9 / 66.0 | 58.4 / 58.4 |
+| **No MTP, sparse** | **72.3 / 72.4** | **70.1 / 69.6** |
+
+MTP accepted 46–53% of drafts here and was slower than no MTP with either
+attention. Live opencode requests on the previous config accepted 59–66% and
+decoded 57–71 tok/s averaged over requests ending at 21k–54k context: about the
+no-MTP dense figures, still below no-MTP sparse. Confirm on live traffic after
+the switch. Sparse decode holds nearly flat with depth because it reads a fixed
+selection. Outputs differ from dense at temp 0 from near-ties onward (the
+single-row path, which is unchanged code, does too); the op tests below are the
+correctness check.
+
+`test-backend-ops -o FLASH_ATTN_EXT` on SYCL0 with sparse on: all sparse cases
+pass except two with head sizes 72 and 80, which fail with sparse **off** as well
+(a dense SYCL flash-attention bug, not Qwen4's head size 256). A multi-row
+extension of the sparse path (branch `sycl-sparse-fa-multirow`, uncommitted)
+passes the existing and new 2–4-row cases; it is only needed with MTP.
+
+Other measurements: decode 74–83 tok/s with MTP2 on short chat prompts (draft
+acceptance 60–73%); cold load ~4–8 s. The load log disables `fused top-k mask` on
+SYCL; the unfused path builds an `n_kv x n_tokens` mask per QSA layer.
 
 ### Inkling 2 Mini (`inkling2-mini-c1`)
 

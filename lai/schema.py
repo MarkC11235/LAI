@@ -138,6 +138,11 @@ class Model:
     """Appended to the llama-server command, one argv token per item, exactly as
     subprocess would take them: ["-ot", r"blk\\.0\\.=CPU"]. Flags that a field
     above already controls are rejected by `lai check`."""
+    env: dict[str, str] = field(default_factory=dict)
+    """Environment variables for this model's llama-server process only, set by
+    llama-swap (its per-model `env`): backend switches that have no CLI flag,
+    e.g. {"GGML_SYCL_SPARSE_FA": "1"}. They do not reach a vLLM container; put
+    those in its launcher's `docker run -e`."""
 
     # --- vLLM (engine="vllm") -----------------------------------------------------------
     launcher: str | None = None
