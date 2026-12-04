@@ -1,0 +1,397 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Qwen4-35B-A3B architecture</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;700&display=swap">
+<style>
+/* VOICE work: a technical reference for the person who runs this model
+   IDEA an architect's monograph sheet: one exact drawing of the layer stack, then where it got faster, then the parts list
+   PICTURE the 40-layer strip with numbered black markers on the places we changed; the sparse-attention layer opened into its four steps
+   COLOUR white, black, concrete planes for the delta-net layers, safety yellow only on sparse attention; markers are solid ink
+   TYPE Hanken Grotesk throughout
+   LAYOUT title across the top, the drawing full width beneath; on a phone the block and the flows turn vertical */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#1a1a19);--ink:light-dark(#121212,#ecebe7);--mute:light-dark(#5b5b57,#a8a7a1);--plane:light-dark(#d8d8d4,#3a3a37);--rule:light-dark(#c9c9c4,#3f3f3b);--hi:#ffe600;--onhi:#121212}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-size:clamp(32px,4.4vw,48px);line-height:1.05;letter-spacing:-.02em;font-weight:700;margin:0 0 14px;text-wrap:balance;max-width:22ch}
+.lede{font-size:17px;max-width:70ch;margin:0;color:var(--ink)}
+.key{display:flex;flex-wrap:wrap;gap:8px 22px;margin:22px 0 6px;font-size:14px;color:var(--mute)}
+.key span{display:inline-flex;align-items:center;gap:8px}
+.sw{width:14px;height:14px;display:inline-block;border:1px solid var(--ink);flex:none}
+.fig{position:relative;height:330px;margin-top:8px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{font-family:"Hanken Grotesk",system-ui,sans-serif;paint-order:stroke;stroke:var(--bg);stroke-width:4px;stroke-linejoin:round}
+svg text.in{stroke:none}
+figcaption{font-size:14px;color:var(--mute);max-width:80ch;margin-top:10px}
+h2{font-size:26px;line-height:1.1;letter-spacing:-.01em;margin:0 0 10px;font-weight:700}
+h2+.intro{margin:0 0 22px;max-width:72ch;color:var(--mute)}
+h3.sub{font-size:19px;margin:40px 0 12px;display:flex;align-items:center;gap:10px}
+.parts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:0;border-top:1px solid var(--ink)}
+.part{padding:18px 20px 20px 0;border-bottom:1px solid var(--rule)}
+.part h3{font-size:18px;margin:0 0 4px;display:flex;align-items:center;gap:10px}
+.part p{margin:0 0 10px;color:var(--mute);font-size:15px}
+dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:0;font-size:15px}
+dt{color:var(--mute)}
+dd{margin:0;font-variant-numeric:tabular-nums}
+.plane{background:var(--plane)}
+.hi{background:var(--hi);color:var(--onhi)}
+.hatch{background:repeating-linear-gradient(135deg,var(--plane) 0 3px,transparent 3px 6px)}
+.machine{background:light-dark(#f2f2ef,#222220)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 12px 10px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:700;border-bottom:1px solid var(--ink)}
+td.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+th.n{text-align:right}
+tr.total td{border-top:1px solid var(--ink);font-weight:700}
+.speed{display:grid;grid-template-columns:repeat(auto-fit,minmax(11em,1fr));gap:18px;margin-top:26px}
+.speed b{display:block;font-size:clamp(28px,3.4vw,38px);line-height:1.05;letter-spacing:-.02em;white-space:nowrap}
+.speed span{font-size:14px;color:var(--mute)}
+.speed s{color:var(--mute);font-weight:400;font-size:.55em;letter-spacing:0;margin-left:6px}
+.src{font-size:14px;color:var(--mute);margin-top:26px;max-width:80ch}
+.src a{color:var(--ink)}
+.badge{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--ink);color:var(--bg);font-weight:700;font-size:13px;line-height:1;flex:none;font-variant-numeric:tabular-nums}
+.off{text-decoration:line-through}
+.how{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));gap:4px 32px;margin-top:18px}
+.how h4{font-size:15px;margin:0 0 6px}
+.how ol,.how ul{margin:0 0 12px;padding-left:20px;font-size:15px}
+.how li{margin-bottom:6px}
+.how li::marker{font-variant-numeric:tabular-nums;color:var(--mute)}
+code{font-size:.9em}
+.warn{border-left:4px solid var(--hi);padding:14px 18px;margin-top:26px;max-width:80ch;background:var(--bg)}
+.warn h3{margin:0 0 6px;font-size:18px}
+.warn p,.warn li{font-size:15px;margin:0 0 8px}
+.warn ul{margin:0;padding-left:20px}
+.ruled{border-top:1px solid var(--rule)}
+.hi .badge{background:#121212;color:#fff}
+/* flows: boxes joined by arrows, vertical on a phone */
+.flow{display:flex;align-items:stretch;gap:0}
+.step{flex:1 1 0;border:1px solid var(--ink);padding:12px 14px 14px;position:relative}
+.step h4{margin:0 0 4px;font-size:16px;display:flex;align-items:center;gap:8px;justify-content:space-between}
+.step p{margin:0;font-size:14px;line-height:1.45}
+.step .was{color:var(--mute);margin-top:6px}
+.step.hi .was{color:#4a4a44}
+.step.ghost{border-style:dashed}
+.arr{flex:0 0 28px;display:grid;place-items:center;font-size:18px;color:var(--ink)}
+@media(max-width:760px){.flow{flex-direction:column}.arr{flex-basis:24px;transform:rotate(90deg)}}
+.bars{display:grid;grid-template-columns:minmax(0,15em) minmax(0,1fr) minmax(0,12em);gap:10px 16px;align-items:center;margin-top:22px;font-size:14px}
+.bars .lab{font-weight:700}
+.bars .lab span{display:block;font-weight:400;color:var(--mute)}
+.bars .val{font-variant-numeric:tabular-nums}
+.bars svg{width:100%;height:30px;display:block}
+@media(max-width:760px){.bars{grid-template-columns:1fr}.bars .val{margin-bottom:12px}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--rule)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0;text-align:right}.stack td::before{content:attr(data-l);color:var(--mute);text-align:left}}
+</style>
+</head>
+<body>
+<section class="band">
+<div class="wrap">
+<h1>Qwen4-35B-A3B, and the four places it got faster</h1>
+<p class="lede">Three gated-delta-net layers, then one sparse-attention layer, repeated ten times. Every layer feeds a 256-expert MoE, layers talk through four parallel residual streams, and a 20B-parameter n-gram table (the engram) joins from outside the stack. The numbered markers are the four things we changed on the Arc Pro B70: decode went from 58.5 to 74 tokens a second at 22k context, and from 50 to 71 at 44k. Overnight, under a ShinkaEvolve run, it held 73–79 tokens a second all the way to the full 131k context.</p>
+<div class="key">
+<span><i class="sw plane"></i>Gated DeltaNet: fixed-size state, no KV cache</span>
+<span><i class="sw hi"></i>Qwen Sparse Attention: KV cache, attends to at most 2,048 chosen tokens</span>
+<span><i class="sw hatch"></i>Engram n-gram table</span>
+<span><i class="badge">1</i>A change we made, numbered as in the table below</span>
+</div>
+<figure style="margin:0">
+<div class="fig"><svg id="arch" role="img" aria-label="Qwen4-35B-A3B layer stack: 40 layers in ten blocks of three gated delta-net layers and one sparse-attention layer, each followed by a mixture-of-experts layer, all reading and writing four residual streams. Marker 1 is on the engram where it joins at layer 2, marker 3 on the MTP head, which is now off, and markers 2 and 4 on the sparse-attention layer."></svg></div>
+<figcaption>Top: all 40 layers plus the MTP head, in order. Bottom: one block opened up. Each mixer and each MoE reads from and writes back to the four residual streams. Only the yellow layers store past tokens, so the full 128k context needs about 2.7 GB of KV cache rather than tens of GB.</figcaption>
+</figure>
+</div>
+</section>
+
+<section class="band machine">
+<div class="wrap">
+<h2>Where the speed came from</h2>
+<p class="intro">Each change was measured on SYCL0, the twin of the card the model is served from, with a coding-agent prompt built from the LAI repository, the model's own sampler, 1,500 generated tokens and two seeds. Decode figures are the mean of the two seeds.</p>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th></th><th>Change</th><th>Where</th><th class="n">Prefill</th><th class="n">Decode, ~22k context</th><th class="n">Decode, ~44k context</th></tr></thead>
+<tbody>
+<tr><td data-l="Marker"><i class="badge">1</i></td><td data-l="Change">Engram convolution rewritten</td><td data-l="Where">Layer 2, engram input</td><td data-l="Prefill" class="n">2,101 → 2,229 tok/s<br>batch 1,016 → 2,048</td><td data-l="Decode, ~22k" class="n">unchanged</td><td data-l="Decode, ~44k" class="n">unchanged</td></tr>
+<tr><td data-l="Marker"><i class="badge">2</i></td><td data-l="Change">Sparse attention switched on</td><td data-l="Where">10 sparse-attention layers</td><td data-l="Prefill" class="n">decode only</td><td data-l="Decode, ~22k" class="n">66.0 → 72.4 (+10%)</td><td data-l="Decode, ~44k" class="n">58.4 → 69.9 (+20%)</td></tr>
+<tr><td data-l="Marker"><i class="badge">3</i></td><td data-l="Change">MTP drafting switched off</td><td data-l="Where">MTP head</td><td data-l="Prefill" class="n">no change</td><td data-l="Decode, ~22k" class="n">63.5 → 72.4 (+14%)</td><td data-l="Decode, ~44k" class="n">59.7 → 69.9 (+17%)</td></tr>
+<tr><td data-l="Marker"><i class="badge">4</i></td><td data-l="Change">Top-k mask kernel for SYCL</td><td data-l="Where">Sparse-attention mask</td><td data-l="Prefill" class="n">2,028 → 2,150 tok/s</td><td data-l="Decode, ~22k" class="n">72.4 → 74.0 (+2%)</td><td data-l="Decode, ~44k" class="n">69.9 → 71.1 (+2%)</td></tr>
+<tr class="total"><td data-l=""></td><td data-l="Total">All four together</td><td data-l="Against">the first working setup</td><td data-l="Prefill" class="n">batch 1,016 → 2,048</td><td data-l="Decode, ~22k" class="n">58.5 → 74.0 (+26%)</td><td data-l="Decode, ~44k" class="n">50.0 → 71.1 (+42%)</td></tr>
+</tbody>
+</table>
+</div>
+<p class="src">Prefill for <i class="badge" style="width:18px;height:18px;font-size:11px">1</i> is a 14.9k-token prompt without MTP; for <i class="badge" style="width:18px;height:18px;font-size:11px">4</i> it is 21.6k new tokens (24.6k on a 19.5k cache: 1,411 → 1,463). The "before" for <i class="badge" style="width:18px;height:18px;font-size:11px">3</i> is MTP with sparse attention, measured with a multi-row patch we later dropped; without that patch MTP gets no sparse benefit at all. The changes overlap, so the rows don't multiply into the total.</p>
+
+<h3 class="sub"><i class="sw hi"></i>Inside one sparse-attention layer, during decode <i class="badge">2</i><i class="badge">4</i></h3>
+<div class="flow">
+<div class="step"><h4>Indexer</h4><p>4 small heads score every cached token against the new one.</p></div>
+<div class="arr" aria-hidden="true">→</div>
+<div class="step"><h4>Top-k</h4><p>Keeps the best 512 blocks of 4 tokens: 2,048 tokens.</p></div>
+<div class="arr" aria-hidden="true">→</div>
+<div class="step hi"><h4>Mask <i class="badge">4</i></h4><p>−∞ everywhere except the picks, built on the GPU by a new SYCL kernel.</p><p class="was">Was: no SYCL kernel, so llama.cpp built it from generic ops.</p></div>
+<div class="arr" aria-hidden="true">→</div>
+<div class="step hi"><h4>Attention <i class="badge">2</i></h4><p>Gathers only the picked K/V rows, then runs flash attention over them.</p><p class="was">Was: ran over the whole cache with the mask applied.</p></div>
+</div>
+<div class="bars" id="bars" role="img" aria-label="KV-cache reads per decoded token at 44k context: dense attention reads all 44,000 cached tokens, about 0.9 GB across the ten layers; sparse attention gathers 2,048 of them, about 42 MB.">
+<div class="lab">Before: dense<span>reads every cached token</span></div><svg id="bar-dense" viewBox="0 0 1000 30" preserveAspectRatio="none" aria-hidden="true"></svg><div class="val">44,000 tokens<br>~0.9 GB a token</div>
+<div class="lab">Now: sparse<span>reads the picks (positions illustrative)</span></div><svg id="bar-sparse" viewBox="0 0 1000 30" preserveAspectRatio="none" aria-hidden="true"></svg><div class="val">2,048 tokens<br>~42 MB a token</div>
+</div>
+<p class="src">KV-cache bytes read per decoded token at 44k context, across the 10 sparse-attention layers (2 KV heads × 256 × K and V × f16 = 2 KB a token a layer). Attention's reads drop about twentyfold but decode only rises 20%, because each token also streams the active expert and layer weights, roughly 2 GB (an estimate). The gather only pays off once the cache is at least twice the selection, so it starts above roughly 5k tokens of context.</p>
+<div class="how">
+<div><h4>How the sparse path works <i class="badge" style="width:18px;height:18px;font-size:11px">2</i></h4>
+<ol>
+<li><b>Compact.</b> One GPU thread per cached token checks the mask; each token that was picked appends its position to a list through an atomic counter. The order is random, which is fine: attention's softmax doesn't care about order.</li>
+<li><b>Gather.</b> Copies those tokens' K and V rows into a small buffer, padded to a multiple of 256 slots with zeros. It's a plain byte copy, so it works for any cache type.</li>
+<li><b>Gather the mask</b> for the same slots; padding slots get −∞ so they count for nothing.</li>
+<li><b>Re-run</b> llama.cpp's ordinary flash-attention kernel on the small tensors. No new attention maths, so the answers come from code that's already tested.</li>
+</ol>
+<p class="src" style="margin-top:0">This code was already in llama.cpp, off by default. It only runs for one query row at a time (plain decode) and once the cache is at least twice the selection. LAI gained a per-model <code>env</code> setting so <code>GGML_SYCL_SPARSE_FA=1</code> reaches this model's server and no other.</p></div>
+<div><h4>How the mask kernel works <i class="badge" style="width:18px;height:18px;font-size:11px">4</i></h4>
+<ol>
+<li><b>Why it was slow.</b> At load, llama.cpp checks that each fused op runs on the same device as its layer. SYCL had no <code>TOP_K_MASK</code> kernel, so it landed on the CPU, and llama.cpp switched the fused path off for the whole model and built each mask from a chain of generic ops instead.</li>
+<li><b>Fill.</b> The new kernel gives each mask row a group of 512 GPU threads, which first fill the row with −∞ using 16-byte stores.</li>
+<li><b>Copy the picks.</b> After a barrier, each thread takes one pick, looks up its block's 4 token positions and copies their values from the original causal mask, so a pick can never see the future.</li>
+<li><b>Checked</b> against the CPU by llama.cpp's own 38 test cases, f16 and f32. It's a port of the existing CUDA kernel.</li>
+</ol></div>
+</div>
+
+<h3 class="sub"><i class="sw hatch"></i>The engram input at layer 2 <i class="badge">1</i></h3>
+<div class="flow">
+<div class="step"><h4>Engram lookup</h4><p>The 10M-entry n-gram table sits in host RAM; recent n-grams pick its rows.</p></div>
+<div class="arr" aria-hidden="true">→</div>
+<div class="step hi"><h4>4-tap convolution <i class="badge">1</i></h4><p>Per channel, over tokens 3 apart. Now four multiply-adds of shifted views.</p><p class="was">Was: im2col then a batched GEMM of 8,192 tiny matrices, whose kernel overflowed at 1,024+ tokens and crashed the server.</p></div>
+<div class="arr" aria-hidden="true">→</div>
+<div class="step"><h4>Into the streams</h4><p>Added to the four residual streams at layer 2.</p></div>
+</div>
+<p class="src">Same outputs as before, within the difference the old code itself showed between CPU and GPU. Fixing the crash let the prompt batch go back to 2,048 tokens, which is where most of the prefill gain comes from.</p>
+<div class="how">
+<div><h4>What the convolution computes</h4>
+<p class="src" style="margin-top:0">For each of the 8,192 channels <i>c</i> and each token <i>t</i>, over an input padded on the left so no token sees ahead: <b>y[t, c] = Σ<sub>k=0..3</sub> w[k, c] · x[t + 3k, c]</b>. Four taps, three tokens apart, a separate weight for every channel.</p></div>
+<div><h4>Before and after <i class="badge" style="width:18px;height:18px;font-size:11px">1</i></h4>
+<ul>
+<li><b>Before:</b> <code>im2col</code> copied the input out four times into a [4 × tokens × 8,192] tensor, then a matrix multiply treated every channel as its own tiny product. On SYCL that became one oneMKL batched GEMM of 8,192 products. With 1,024 tokens or more, its launch size overflowed a 32-bit integer and SYCL aborted the server.</li>
+<li><b>After:</b> four views of the same input, each shifted three tokens further, are each multiplied by one weight column and summed: 4 multiplies and 3 adds, all simple elementwise kernels with no copies.</li>
+<li><b>The catch:</b> the weight is stored as [4, 1, 8,192]. A first version transposed it as if it were 2D, which used the wrong taps but still produced fluent text. Only comparing against the CPU caught it.</li>
+</ul></div>
+</div>
+
+<h3 class="sub"><i class="sw" style="background:var(--bg);border-style:dashed"></i>The MTP head <i class="badge">3</i></h3>
+<div class="flow">
+<div class="step ghost"><h4><span class="off">Draft</span></h4><p>The head guesses the next 2 tokens.</p></div>
+<div class="arr" aria-hidden="true">→</div>
+<div class="step ghost"><h4><span class="off">Verify</span></h4><p>The full model checks all 3 rows in one batch.</p></div>
+<div class="arr" aria-hidden="true">→</div>
+<div class="step"><h4>Off <i class="badge">3</i></h4><p>On coding prompts only 46–53% of drafts were accepted (59–66% in live sessions), too few to pay for 3-row verify steps. One token a step is faster here.</p></div>
+</div>
+<p class="src">MTP and sparse attention also clash. Each MTP step verifies 3 query rows, and the sparse path only takes one, so with MTP on every step fell back to dense attention. We wrote a multi-row version of the sparse path and it worked, but MTP with sparse (64 and 60 tok/s) still lost to plain decoding with sparse (72 and 70), so we dropped both.</p>
+
+<div class="speed">
+<div><b>74 tok/s<s>was 58.5</s></b><span>decode at ~22k context</span></div>
+<div><b>71 tok/s<s>was 50</s></b><span>decode at ~44k context</span></div>
+<div><b>2,150 tok/s</b><span>prefill of 21.6k new tokens</span></div>
+<div><b>2,048<s>was 1,016</s></b><span>tokens per prompt batch, no crash</span></div>
+</div>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap">
+<h2>Overnight, in real use</h2>
+<p class="intro">From 02:30 to 08:14 on 4 December, a ShinkaEvolve run sent the model long coding requests on SYCL1. These numbers come from llama-swap's request log, set against the previous night on the old setup (MTP with dense attention).</p>
+<div class="speed" style="margin-top:0">
+<div><b>26</b><span>requests; 25 completed, 1 cancelled by the client</span></div>
+<div><b>1.55M</b><span>tokens generated</span></div>
+<div><b>5.7 h</b><span>of generation</span></div>
+<div><b>76 tok/s</b><span>average decode across the night</span></div>
+</div>
+<div class="scroll" style="margin-top:26px">
+<table class="stack">
+<thead><tr><th>Context when the request ended</th><th class="n">Old setup</th><th class="n">Now</th><th class="n">Gain</th></tr></thead>
+<tbody>
+<tr><td data-l="Context">30–60k tokens</td><td data-l="Old setup" class="n">62.2 tok/s (5)</td><td data-l="Now" class="n"><b>78.8</b> tok/s (9)</td><td data-l="Gain" class="n">+27%</td></tr>
+<tr><td data-l="Context">60–90k tokens</td><td data-l="Old setup" class="n">55.6 tok/s (2)</td><td data-l="Now" class="n"><b>77.3</b> tok/s (6)</td><td data-l="Gain" class="n">+39%</td></tr>
+<tr><td data-l="Context">90–120k tokens</td><td data-l="Old setup" class="n">not reached</td><td data-l="Now" class="n"><b>75.6</b> tok/s (8)</td><td data-l="Gain" class="n"></td></tr>
+<tr><td data-l="Context">120–131k tokens</td><td data-l="Old setup" class="n">not reached</td><td data-l="Now" class="n"><b>73.6</b> tok/s (2)</td><td data-l="Gain" class="n"></td></tr>
+</tbody>
+</table>
+</div>
+<p class="src">Mean decode speed per request, with the number of requests in brackets. Speed falls only 7% between 50k and 131k of context, where dense attention kept getting slower as the cache grew. Prefill of new prompts (6k–25k tokens) ran at 2,100–2,540 tok/s, and repeated prompts came almost entirely from the cache. Live decode beats the SYCL0 benchmark (79 against 71 at 44k), probably because SYCL1 doesn't also drive the display.</p>
+<div class="warn">
+<h3>The requests grew until one filled the context</h3>
+<ul>
+<li>Prompts grew from about 6k tokens to about 25k over the night.</li>
+<li>Outputs were huge: a median of 63,700 tokens, mostly reasoning, so a typical request took about 14 minutes and the longest 24.</li>
+<li>The 07:53 request ended at exactly 131,072 tokens, the full context, so it was almost certainly cut off before it finished. The next reached 121.5k.</li>
+</ul>
+<p style="margin-top:8px">The fixes are on the client side: send these requests to the low-effort entry (<code>qwen4-35b-c1-low</code>), or set a lower <code>max_tokens</code> in ShinkaEvolve, so a request stops cleanly before the context runs out.</p>
+</div>
+</div>
+</section>
+
+<section class="band machine">
+<div class="wrap">
+<h2>The parts</h2>
+<div class="parts">
+<div class="part"><h3><i class="sw plane"></i>Gated DeltaNet, 30 layers</h3><p>Linear attention with a fixed-size memory, so its cost per token does not grow with context.</p>
+<dl><dt>Value heads</dt><dd>32</dd><dt>Query/key heads</dt><dd>16</dd><dt>Head size</dt><dd>128</dd><dt>KV cache</dt><dd>none</dd></dl></div>
+<div class="part"><h3><i class="sw hi"></i>Qwen Sparse Attention, 10 layers <i class="badge">2</i><i class="badge">4</i></h3><p>An indexer scores past tokens and full attention runs only over the ones it picks. Below 2,048 tokens it is plain dense attention.</p>
+<dl><dt>Query heads</dt><dd>16</dd><dt>KV heads</dt><dd>2, head size 256</dd><dt>RoPE</dt><dd>64 of 256 dims</dd><dt>Indexer</dt><dd>4 query heads, 1 key head, size 128</dd><dt>Budget</dt><dd>2,048 tokens (512 blocks)</dd><dt>Here</dt><dd>sparse path on (<code>GGML_SYCL_SPARSE_FA=1</code>), mask on the GPU</dd></dl></div>
+<div class="part"><h3><i class="sw" style="background:var(--bg)"></i>Mixture of experts, every layer</h3><p>This is where the parameter count lives and why only a few billion are active per token. It is also most of what each decoded token costs now.</p>
+<dl><dt>Experts</dt><dd>256, width 512</dd><dt>Active</dt><dd>8 routed + 1 shared</dd><dt>Parameters</dt><dd>35B total, 3B active</dd></dl></div>
+<div class="part"><h3><i class="sw" style="background:var(--bg)"></i>Gated residual</h3><p>Four residual streams instead of one, mixed through a low-rank gate (the <code>hc_*</code> tensors in the GGUF).</p>
+<dl><dt>Streams</dt><dd>4</dd><dt>Bottleneck rank</dt><dd>256</dd><dt>Hidden size</dt><dd>2,048</dd></dl></div>
+<div class="part"><h3><i class="sw hatch"></i>Engram <i class="badge">1</i></h3><p>A huge lookup table keyed on recent n-grams, added to the stream at layer 2. It is looked up, not multiplied, so it can sit in host RAM.</p>
+<dl><dt>Entries</dt><dd>10,000,000</dd><dt>Parameters</dt><dd>about 20B</dd><dt>This GGUF</dt><dd>IQ4_NL, 11.5 GB (shard 2)</dd><dt>Convolution</dt><dd>4 taps, dilation 3, 8,192 channels</dd></dl></div>
+<div class="part"><h3><i class="sw" style="background:var(--bg);border-style:dashed"></i>MTP head and output <i class="badge">3</i></h3><p>One extra layer predicts the token after next, for drafting in speculative decoding. It is loaded with the model but not used here.</p>
+<dl><dt>MTP</dt><dd>1 layer (block 40 in the GGUF), off</dd><dt>Vocabulary</dt><dd>248,320</dd><dt>Native context</dt><dd>1,048,576 tokens</dd></dl></div>
+<div class="part"><h3><i class="sw" style="background:var(--bg)"></i>Vision encoder</h3><p>A separate ViT; its output tokens join the text stream before layer 1.</p>
+<dl><dt>Blocks</dt><dd>27, width 1,152, 16 heads</dd><dt>Patches</dt><dd>16 px, merged 2×2</dd><dt>Projector</dt><dd>qwen3vl_merger to 2,048</dd></dl></div>
+</div>
+</div>
+</section>
+
+<section class="band">
+<div class="wrap">
+<h2>Where each part runs on this machine</h2>
+<div class="scroll">
+<table class="stack">
+<thead><tr><th>Part</th><th class="n">Size</th><th>Runs on</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td data-l="Part">40 layers (and the unused MTP head)</td><td data-l="Size" class="n">24.7 GB</td><td data-l="Runs on">SYCL1 (Arc Pro B70)</td><td data-l="Why">GGUF shard 1</td></tr>
+<tr><td data-l="Part">Engram</td><td data-l="Size" class="n">11.5 GB</td><td data-l="Runs on">Host RAM, memory-mapped</td><td data-l="Why"><code>-ot per_layer_token_embd=CPU</code>; pinning it would waste RAM</td></tr>
+<tr><td data-l="Part">KV cache, 10 layers</td><td data-l="Size" class="n">~2.7 GB</td><td data-l="Runs on">SYCL1</td><td data-l="Why">Estimate at the full 128k context, f16</td></tr>
+<tr><td data-l="Part">Vision encoder</td><td data-l="Size" class="n">0.9 GB</td><td data-l="Runs on">CPU</td><td data-l="Why">On SYCL it misreads colours with this llama.cpp build</td></tr>
+<tr><td data-l="Part">Context</td><td data-l="Size" class="n">131,072 tokens</td><td data-l="Runs on">SYCL1</td><td data-l="Why">One request at a time; ShinkaEvolve filled all of it overnight</td></tr>
+<tr><td data-l="Part">Prompt batch</td><td data-l="Size" class="n">2,048 tokens</td><td data-l="Runs on">SYCL1</td><td data-l="Why">Was 1,016 until the engram fix <i class="badge" style="width:18px;height:18px;font-size:11px">1</i></td></tr>
+<tr><td data-l="Part">llama.cpp</td><td data-l="Size" class="n">b12973 + 2</td><td data-l="Runs on">~/llama.cpp-qwen4</td><td data-l="Why">Branch <code>sycl-top-k-mask</code>: the engram fix (<code>70b9b7359</code>) and the top-k mask kernel (<code>e701fdb22</code>)</td></tr>
+</tbody>
+</table>
+</div>
+<p class="src">Architecture figures are from the Qwen4 model card as published on <a href="https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF">Hugging Face</a> on 4 December 2026, the <a href="https://huggingface.co/blog/qwen4">Hugging Face blog</a> and <a href="https://unsloth.ai/docs/models/qwen4">Unsloth's guide</a>, plus the GGUF headers read on this machine. The HF blog gives 3.8B active parameters and 20.5B for the engram, where the model card gives 3B and 20B. Speeds were measured on one Arc Pro B70 with patched llama.cpp b12973.</p>
+</div>
+</section>
+
+<script>
+{
+const s = document.getElementById('arch');
+const esc = t => String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const txt = (x, y, t, o = {}) => `<text x="${x}" y="${y}" font-size="${o.size || 13}" font-weight="${o.w || 400}" text-anchor="${o.a || 'start'}" fill="${o.fill || 'var(--ink)'}" class="${o.cls || ''}">${esc(t)}</text>`;
+const badge = (x, y, n) => `<circle cx="${x}" cy="${y}" r="9" fill="var(--ink)"/>` + txt(x, y + 4, n, {size: 12, w: 700, a: 'middle', fill: 'var(--bg)', cls: 'in'});
+const stations = [
+  {k:'gdn', name:'DeltaNet', sub:'no KV'},
+  {k:'moe', name:'MoE', sub:'8+1 of 256'},
+  {k:'gdn', name:'DeltaNet', sub:'no KV'},
+  {k:'moe', name:'MoE', sub:'8+1 of 256'},
+  {k:'gdn', name:'DeltaNet', sub:'no KV'},
+  {k:'moe', name:'MoE', sub:'8+1 of 256'},
+  {k:'qsa', name:'Sparse attn', sub:'KV cache', badges:['2','4']},
+  {k:'moe', name:'MoE', sub:'8+1 of 256'}
+];
+const fillOf = k => k === 'gdn' ? 'var(--plane)' : k === 'qsa' ? 'var(--hi)' : 'var(--bg)';
+const inkOf = k => k === 'qsa' ? 'var(--onhi)' : 'var(--ink)';
+const draw = () => {
+  const W = s.clientWidth;
+  if (!W) return;
+  const pad = 2, narrow = W < 720;
+  const want = narrow ? '600px' : '330px';
+  if (s.parentNode.style.height !== want) s.parentNode.style.height = want;
+  let o = `<defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="var(--ink)"/></marker>
+  <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="var(--bg)"/><rect width="3" height="6" fill="var(--plane)"/></pattern></defs>`;
+  /* strip of 40 layers + MTP */
+  const gap = W < 500 ? 1.5 : 3, n = 41;
+  const cw = (W - 2 * pad - gap * (n - 1)) / n;
+  const sy = 34, sh = narrow ? 30 : 40;
+  for (let i = 0; i < n; i++) {
+    const x = pad + i * (cw + gap);
+    if (i === 40) {
+      o += `<rect x="${x}" y="${sy}" width="${cw}" height="${sh}" fill="var(--bg)" stroke="var(--ink)" stroke-dasharray="3 2"/>`;
+      o += `<line x1="${x}" y1="${sy + sh}" x2="${x + cw}" y2="${sy}" stroke="var(--ink)"/>`;
+    } else {
+      const k = i % 4 === 3 ? 'qsa' : 'gdn';
+      o += `<rect x="${x}" y="${sy}" width="${cw}" height="${sh}" fill="${fillOf(k)}" stroke="var(--ink)" stroke-width="${k === 'qsa' ? 1 : .5}"/>`;
+    }
+  }
+  const cx = i => pad + i * (cw + gap) + cw / 2;
+  /* engram arrow onto layer 2, with marker 1 */
+  o += `<rect x="${cx(1) - 7}" y="4" width="14" height="12" fill="url(#hatch)" stroke="var(--ink)" stroke-width=".8"/>`;
+  o += `<line x1="${cx(1)}" y1="16" x2="${cx(1)}" y2="${sy - 2}" stroke="var(--ink)" marker-end="url(#ar)"/>`;
+  o += badge(cx(1) + 22, 11, '1');
+  o += txt(cx(1) + 36, 15, narrow ? 'engram, layer 2' : 'engram joins at layer 2', {size: 12});
+  /* MTP label, with marker 3 */
+  o += badge(W - pad - 9, 11, '3');
+  o += txt(W - pad - 24, 15, narrow ? 'MTP, off' : 'MTP head, off', {size: 12, a: 'end'});
+  o += `<line x1="${cx(40)}" y1="21" x2="${cx(40)}" y2="${sy - 2}" stroke="var(--ink)" marker-end="url(#ar)"/>`;
+  /* layer numbers */
+  if (!narrow) for (let i = 3; i < 40; i += 4) o += txt(cx(i), sy + sh + 16, String(i + 1), {size: 12, a: 'middle', fill: 'var(--mute)'});
+  /* bracket under block 1 */
+  const by = sy + sh + (narrow ? 10 : 26);
+  const bx0 = pad, bx1 = pad + 4 * (cw + gap) - gap;
+  o += `<path d="M${bx0} ${by - 5}V${by}H${bx1}V${by - 5}" fill="none" stroke="var(--ink)"/>`;
+  o += txt(bx0, by + 16, 'one block, opened up below (×10)', {size: 12});
+  /* expanded block */
+  const top = by + 44;
+  if (!narrow) {
+    const g = 16, sw = (W - 2 * pad - g * 7) / 8, bh = 64;
+    const y0 = top, rs = y0 + bh + 34;
+    for (let k = 0; k < 4; k++) {
+      const y = rs + k * 7;
+      o += `<line x1="${pad}" y1="${y}" x2="${W - pad}" y2="${y}" stroke="var(--ink)" stroke-width="1"/>`;
+    }
+    stations.forEach((st, i) => {
+      const x = pad + i * (sw + g), mx = x + sw / 2;
+      o += `<line x1="${mx - 6}" y1="${y0 + bh}" x2="${mx - 6}" y2="${rs - 3}" stroke="var(--ink)"/>`;
+      o += `<line x1="${mx + 6}" y1="${rs - 3}" x2="${mx + 6}" y2="${y0 + bh + 2}" stroke="var(--ink)" marker-end="url(#ar)"/>`;
+      o += `<rect x="${x}" y="${y0}" width="${sw}" height="${bh}" fill="${fillOf(st.k)}" stroke="var(--ink)" stroke-width="${st.k === 'qsa' ? 1.5 : 1}"/>`;
+      const fs = sw < 84 ? 12 : 14;
+      o += txt(mx, y0 + bh / 2 + 5, st.name, {size: fs, w: 700, a: 'middle', fill: inkOf(st.k), cls: 'in'});
+      (st.badges || []).forEach((b, j) => { o += badge(x + sw - 12 - j * 22, y0 - 1, b); });
+      o += txt(mx, rs + 3 * 7 + 20, st.sub, {size: 12, a: 'middle', fill: 'var(--mute)'});
+      if (i < 7) o += `<line x1="${x + sw + 2}" y1="${y0 + bh / 2}" x2="${x + sw + g - 2}" y2="${y0 + bh / 2}" stroke="var(--ink)" marker-end="url(#ar)"/>`;
+    });
+    o += txt(pad, rs + 3 * 7 + 44, 'four residual streams: each layer reads (down) and writes back (up)', {size: 12, fill: 'var(--mute)'});
+  } else {
+    const rowH = 54, bh = 40, bw = Math.min(170, W * 0.46), x0 = pad;
+    const rx = x0 + bw + 30;
+    const yEnd = top + 8 * rowH - (rowH - bh);
+    for (let k = 0; k < 4; k++) {
+      const x = rx + k * 7;
+      o += `<line x1="${x}" y1="${top}" x2="${x}" y2="${yEnd}" stroke="var(--ink)"/>`;
+    }
+    stations.forEach((st, i) => {
+      const y = top + i * rowH, my = y + bh / 2;
+      o += `<line x1="${x0 + bw}" y1="${my - 5}" x2="${rx - 3}" y2="${my - 5}" stroke="var(--ink)" marker-end="url(#ar)"/>`;
+      o += `<line x1="${rx - 3}" y1="${my + 5}" x2="${x0 + bw + 2}" y2="${my + 5}" stroke="var(--ink)" marker-end="url(#ar)"/>`;
+      o += `<rect x="${x0}" y="${y}" width="${bw}" height="${bh}" fill="${fillOf(st.k)}" stroke="var(--ink)" stroke-width="${st.k === 'qsa' ? 1.5 : 1}"/>`;
+      o += txt(x0 + 12, my + 5, st.name, {size: 14, w: 700, fill: inkOf(st.k), cls: 'in'});
+      o += txt(rx + 3 * 7 + 12, my + 5, st.sub, {size: 12, fill: 'var(--mute)'});
+      (st.badges || []).forEach((b, j) => { o += badge(rx + 3 * 7 + 90 + j * 22, my, b); });
+      if (i < 7) o += `<line x1="${x0 + 24}" y1="${y + bh + 1}" x2="${x0 + 24}" y2="${y + rowH - 2}" stroke="var(--ink)" marker-end="url(#ar)"/>`;
+    });
+    o += txt(pad, yEnd + 28, 'four residual streams, read and written by every layer', {size: 12, fill: 'var(--mute)'});
+  }
+  s.innerHTML = o;
+};
+const ro = new ResizeObserver(draw);
+ro.observe(s);
+draw();
+
+/* KV-read bars: 44,000 cached tokens; the sparse one marks 512 picked blocks */
+const N = 44000;
+document.getElementById('bar-dense').innerHTML =
+  `<rect x="0" y="2" width="1000" height="26" fill="var(--ink)"/>`;
+let seed = 7;
+const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+const picks = new Set();
+for (let b = N - 256; b < N; b += 4) picks.add(b);            /* the recent window */
+while (picks.size < 512) picks.add(Math.floor(Math.pow(rnd(), 0.6) * (N / 4)) * 4);
+let ticks = `<rect x="0" y="2" width="1000" height="26" fill="none" stroke="var(--ink)" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
+picks.forEach(p => { const x = (p / N * 1000).toFixed(2); ticks += `<line x1="${x}" y1="3" x2="${x}" y2="27" stroke="var(--hi)" stroke-width="2" vector-effect="non-scaling-stroke"/><line x1="${x}" y1="3" x2="${x}" y2="27" stroke="var(--ink)" stroke-width=".6" vector-effect="non-scaling-stroke"/>`; });
+document.getElementById('bar-sparse').innerHTML = ticks;
+}
+</script>
+</body>
+</html>

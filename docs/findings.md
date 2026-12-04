@@ -331,6 +331,9 @@ which makes it the fastest model for plumbing tests.
 
 ### Qwen4-35B-A3B (`qwen4-35b-c1*`)
 
+Diagram of the architecture and of where the speedups below came from, with the
+overnight numbers: [`qwen4-architecture.html`](qwen4-architecture.html) (open it in a browser).
+
 Added 2026-12-04, the day the GGUFs were published. Architecture `qwen4exp`, the same as Flash-Next: 40 layers in
 blocks of three gated delta-net layers and one Qwen Sparse Attention layer, 256
 experts (8 routed + 1 shared), 3B active, a 10M-entry n-gram ("engram")
