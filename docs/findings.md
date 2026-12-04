@@ -435,8 +435,17 @@ extension of the sparse path (branch `sycl-sparse-fa-multirow`, uncommitted)
 passes the existing and new 2–4-row cases; it is only needed with MTP.
 
 Other measurements: decode 74–83 tok/s with MTP2 on short chat prompts (draft
-acceptance 60–73%); cold load ~4–8 s. The load log disables `fused top-k mask` on
-SYCL; the unfused path builds an `n_kv x n_tokens` mask per QSA layer.
+acceptance 60–73%); cold load ~4–8 s.
+
+**SYCL `TOP_K_MASK` kernel (2026-12-04).** b12973 has no SYCL kernel for the
+fused top-k mask, so llama.cpp disabled it (`resolve_fused_ops: ... fused top-k
+mask is assigned to device CPU`) and built each QSA layer's mask from generic
+ops. A port of the CUDA kernel (llama.cpp commit `e701fdb22`, branch
+`sycl-top-k-mask`, on top of the conv fix) passes all 38 `TOP_K_MASK` op tests on
+SYCL0, and the warning is gone. Same agent benchmark, no MTP, sparse on: prefill
+2028 → 2150 tok/s (21.6k new tokens) and 1411 → 1463 (24.6k on a 19.5k cache);
+decode 72.3 → 74.0 tok/s at ~22k and 69.9 → 71.1 at ~44k (means of two seeds).
+The baseline is the earlier run, since llama.cpp has no switch to disable the op.
 
 ### Inkling 2 Mini (`inkling2-mini-c1`)
 

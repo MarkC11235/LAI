@@ -314,8 +314,9 @@ def qwen4_35b(level: str) -> Model:
         # apply (ubatch <= 2048, f16 KV, mmap).
         arch="qwen4exp",
         # Patched llama.cpp: b12973 (59b716523, which has Qwen4 support, PR #33626)
-        # plus the PLE-conv fix on branch qwen4-ple-conv-elementwise (70b9b7359).
-        # Unpatched, any ubatch of 1024+ tokens crashes the server (docs/findings.md).
+        # plus the PLE-conv fix (70b9b7359) and a SYCL TOP_K_MASK kernel (e701fdb22),
+        # branch sycl-top-k-mask. Unpatched, any ubatch of 1024+ tokens crashes the
+        # server (docs/findings.md).
         # ARCH_MIN_BUILD keys on the arch, which Flash-Next shares, so it can't
         # enforce this; the pin here does.
         llama_server=HOME / "llama.cpp-qwen4/build-host/bin/llama-server",
@@ -348,7 +349,7 @@ def qwen4_35b(level: str) -> Model:
             *IMAGE_TOKEN_ARGS,
         ],
         notes=(
-            "Patched llama.cpp (~/llama.cpp-qwen4, PLE-conv fix). Sparse attention on via "
+            "Patched llama.cpp (~/llama.cpp-qwen4: PLE-conv fix, SYCL top-k mask). Sparse attention on via "
             "GGML_SYCL_SPARSE_FA=1; no MTP (slower on agent prompts). Vision encoder on "
             "CPU: SYCL misreads colours on this build. vram_gb is an estimate."
         ),
