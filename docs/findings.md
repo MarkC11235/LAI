@@ -329,6 +329,71 @@ exactly that size; the practical ceiling is 261,888). The registry uses 65,536;
 The batch-size, KV-type and split-mode measurements above. Cold load ~16.6 s,
 which makes it the fastest model for plumbing tests.
 
+### Qwen4-35B-A3B (`qwen4-35b-c1-mtp*`)
+
+Added 2026-12-04, the day the GGUFs were published; **nothing here is measured
+on B70 yet.** Architecture `qwen4exp`, the same as Flash-Next: 40 layers in
+blocks of three gated delta-net layers and one Qwen Sparse Attention layer, 256
+experts (8 routed + 1 shared), 3B active, a 10M-entry n-gram ("engram")
+embedding, and 1M native context. Support is llama.cpp PR #33626 (74e7f4465,
+2026-12-03): b11783 lacks it, b12973 has it, so the entries use the per-model
+build that Inkling uses. `ARCH_MIN_BUILD` can't enforce this, because Flash-Next
+shares the arch and runs on b11783.
+
+Unsloth UD-Q4_K_XL in two shards: 24.7 GB of model on the card, plus the
+11.5 GB IQ4_NL engram in shard 2, held in host RAM by
+`-ot per_layer_token_embd\.weight=CPU` and left memory-mapped (as with
+Flash-Next). Projector `mmproj-F16.gguf`. Only the 10 sparse-attention layers
+keep a KV cache, so 64k of f16 KV is estimated at ~1.3 GB; `vram_gb=29` is an
+estimate.
+
+The model card's thinking preset is temp 1.0, top-p 0.95, top-k 20, min-p 0,
+with no separate coding preset. Reasoning efforts are `xhigh`, `high` (the
+default), `low` and `off`, and any other value raises in the template. Tool calls
+go through llama.cpp's `qwen3-coder` parser, which the Qwen4 PR extended.
+
+**MTP head is embedded.** Shard 1's header has `nextn_predict_layers = 1` and
+six `blk.40.nextn.*` tensors, so `--spec-type draft-mtp` needs no `-md`.
+Unsloth's separate `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` and ggml-org's sidecars
+are for other files. Acceptance and speedup are unmeasured.
+
+**A ubatch of 1024 or more crashes it (2026-12-04, b12973).** Any batch of
+1024 tokens or more killed llama-server with `The kernel was compiled with
+-fsycl-id-queries-range=int, but the provided range/offset exceeds the maximum
+value storable in an int`, caught in the batched f16 `mul_mat`
+(`ggml-sycl.cpp:4352`). It is not context-dependent: `-ub 1024` crashed at both
+65,536 and 32,768 context, and without MTP. At the default `-ub 2048`, the first
+prompt over ~1024 new tokens crashed (1015 passed, ~1027 failed). The smoke
+ladder's image rung was simply the first prompt that large. Text-only, 14.9k-token
+prompt, 64k context, no MTP:
+
+| `-ub` / `-b` | Prefill |
+|---|---|
+| 512 | 1809 tok/s |
+| 768 | 1973 tok/s |
+| **1016** | **2042 tok/s** |
+| 1024 / 2048 | crash |
+
+The entries use 1016. This is not an arch-wide `lai check` rule, because Flash-Next
+(same arch, b11783) runs at 2048.
+
+**The SYCL vision encoder gives wrong answers (b12973).** With
+`mmproj-F16.gguf` on SYCL1, at temp 0, a solid red image was read correctly
+but blue came back as "White", green as "Pink", and yellow as empty, consistently.
+`--no-mmproj-offload` (encoder on CPU) answered all five correctly, at about 5 s
+per image. The same projector type (`qwen3vl_merger`) passes on b11783 with
+Qwen3.8-27B, so it is probably a b12973 SYCL regression; #32109 ("optimize mtmd
+image processing") is a candidate, not confirmed. The entries run the encoder
+on CPU.
+
+Measured with the entry's flags (MTP2, `-ub 1016`): decode 74–83 t/s, draft
+acceptance 60–73%; prefill 1902 tok/s at 14.9k with MTP; cold load ~4–8 s. The
+load log disables `fused top-k mask` on SYCL (CPU fallback).
+
+To measure: decode and prefill against `qwen36-moe-c1-mtp` on the same card,
+VRAM at 64k, and the long-prefill smoke rung. The sparse path only runs above
+2048 tokens.
+
 ### Inkling 2 Mini (`inkling2-mini-c1`)
 
 Architecture `inkling2_loop`, **requires a build newer than b11783**. b11783

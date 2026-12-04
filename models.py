@@ -289,6 +289,73 @@ QWEN36_MOE = Model(
 )
 
 # ===========================================================================
+# Qwen4-35B-A3B (MoE, arch qwen4exp), UD-Q4_K_XL, one card, MTP
+# ===========================================================================
+
+# Thinking-mode preset from the Qwen4 model card (2026-12-04). It publishes no
+# separate coding preset and says to use thinking mode for coding and agents.
+QWEN4_THINKING_SAMPLER = {
+    "temp": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repeat_penalty": 1.0,
+}
+
+
+def qwen4_35b(level: str) -> Model:
+    """Efforts are xhigh, high (the template's default), low, off. High carries no suffix."""
+    suffix = "" if level == "high" else f"-{level}"
+    return Model(
+        id=f"qwen4-35b-c1-mtp{suffix}",
+        name=f"Qwen4-35B-A3B Q4_K_XL · SYCL1 · MTP · {level}",
+        # Same architecture as Flash-Next, so its qwen4exp rules in `lai check`
+        # apply (ubatch <= 2048, f16 KV, mmap). Unmeasured on B70 for this model.
+        arch="qwen4exp",
+        # Qwen4 support is llama.cpp PR #33626 (2026-12-03): the shared b11783
+        # lacks it. b12973 has it (the same per-model build as Inkling).
+        # ARCH_MIN_BUILD keys on the arch, which Flash-Next shares, so it can't
+        # enforce this; the pin here does.
+        llama_server=HOME / "llama.cpp-master/build-inkling/bin/llama-server",
+        # Shard 1 (24.7 GB) is the model; shard 2 (11.5 GB) is the IQ4_NL engram
+        # (n-gram/PLE table), kept in host RAM by the -ot below.
+        weights="Qwen4-35B-A3B/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        mmproj="Qwen4-35B-A3B/mmproj-F16.gguf",
+        vision=True,
+        context=65536,
+        max_output=32768,
+        # Estimate: 24.7 GB shard 1 + 0.9 projector + ~1.3 GB f16 KV at 64k (only
+        # the 10 sparse-attention layers of 40 keep a KV cache) + compute buffers.
+        vram_gb=29,
+        device="SYCL1",
+        # A ubatch of 1024 or more crashes llama-server on b12973 (a SYCL kernel
+        # range overflowing int in batched mul_mat), at 64k and 32k context alike.
+        # 1016 runs a 14.9k prompt at 2042 tok/s prefill; 768 at 1973; 512 at 1809.
+        ubatch=1016,
+        batch=1016,
+        ttl=3600,
+        reasoning_field="reasoning_content",
+        sampler=QWEN4_THINKING_SAMPLER,
+        request_params=effort(level),
+        extra_args=[
+            "-ot", r"per_layer_token_embd\.weight=CPU",
+            # The vision encoder gives wrong colours on SYCL with b12973 (solid
+            # blue -> "White", green -> "Pink" at temp 0) and correct ones on CPU.
+            # Costs ~5 s per image.
+            "--no-mmproj-offload",
+            *MTP_ARGS,
+            *IMAGE_TOKEN_ARGS,
+        ],
+        notes=(
+            "Per-model llama.cpp build (build-inkling, b12973). Unmeasured on B70: "
+            "vram_gb is an estimate. The MTP head is embedded in shard 1 (block 40, "
+            "nextn_predict_layers=1); Unsloth's separate MTP/ file is not needed."
+        ),
+    )
+
+
+# ===========================================================================
 # Inkling 2 Mini (MoE, 26.4B / 3.4B active, middle 12 layers looped 3x), Q5_K_M
 # ===========================================================================
 
@@ -338,5 +405,7 @@ MODELS: list[Model] = [
     qwen38_27b("SYCL0", "medium"),
     qwen38_27b("SYCL1", "medium"),
     QWEN36_MOE,
+    qwen4_35b("high"),
+    qwen4_35b("low"),
     INKLING2_MINI,
 ]
