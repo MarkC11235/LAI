@@ -71,7 +71,10 @@ def has_errors(findings: Iterable[Finding]) -> bool:
 # ===========================================================================
 
 # Architectures newer than some builds: the first llama.cpp build that has them.
-ARCH_MIN_BUILD = {"qwen4exp": 10664}
+ARCH_MIN_BUILD = {
+    "qwen4exp": 10664,
+    "inkling2_loop": 12973,  # first build verified here; b11783 lacks the arch
+}
 
 
 def toolchain_present(registry: Registry, host: Host) -> Iterable[Finding]:

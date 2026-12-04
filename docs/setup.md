@@ -137,10 +137,19 @@ source /opt/intel/oneapi/setvars.sh
 cmake -B build-new -DGGML_SYCL=ON -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_C_COMPILER=icx -DCMAKE_CXX_COMPILER=icpx \
   -DGGML_SYCL_F16=ON -DGGML_SYCL_DEVICE_ARCH=bmg \
-  -DGGML_SYCL_SUPPORT_LEVEL_ZERO_API=ON
+  -DGGML_SYCL_SUPPORT_LEVEL_ZERO_API=ON -DGGML_SYCL_DNN=OFF \
+  -DLLAMA_USE_PREBUILT_UI=OFF
 cmake --build build-new --config Release -j "$(nproc)" \
   --target llama-server llama-bench llama-cli llama-completion llama-mtmd-cli
 ```
+
+`GGML_SYCL_DNN=OFF` matches every build measured here: oneDNN isn't installed,
+older llama.cpp skipped it silently, and newer llama.cpp stops at configure time
+without the flag.
+
+`LLAMA_USE_PREBUILT_UI=OFF` skips llama-server's own web UI. Every client goes
+through llama-swap (whose UI is `lai ui`), and the prebuilt UI download has
+failed validation when its version didn't match the source.
 
 `GGML_SYCL_DEVICE_ARCH=bmg` compiles kernels ahead of time for Battlemage
 **[GPU]**; without it the first start of every model spends minutes JIT

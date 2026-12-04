@@ -117,7 +117,8 @@ The full runbook, including troubleshooting, is [docs/operations.md](docs/operat
 ## Repository layout
 
 ```
-models.py              the registry: the only file edited to change models
+models.py              the registry for the B70 workstation (the fallback)
+hosts/<hostname>.py    per-machine registries; chosen by hostname, or $LAI_REGISTRY
 ldr.env                Local Deep Research configuration
 bin/lai                CLI launcher (stdlib-only; no install step)
 bin/ldr                starts Local Deep Research after checking its dependencies

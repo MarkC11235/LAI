@@ -40,7 +40,8 @@ documenting that two values must match.
 
 ```
 bin/lai          puts the repo on sys.path, calls lai.cli.main
-models.py        SETTINGS and MODELS
+models.py        SETTINGS and MODELS (the fallback registry)
+hosts/*.py       per-machine registries, same shape; paths.registry_file() picks one
 
 lai/
   schema.py      Settings, Model, allowed values. No I/O.

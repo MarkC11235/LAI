@@ -329,6 +329,45 @@ exactly that size; the practical ceiling is 261,888). The registry uses 65,536;
 The batch-size, KV-type and split-mode measurements above. Cold load ~16.6 s,
 which makes it the fastest model for plumbing tests.
 
+### Inkling 2 Mini (`inkling2-mini-c1`)
+
+Architecture `inkling2_loop`, **requires a build newer than b11783**. b11783
+(339f3242c, 2026-10-20) has no `inkling2_loop` in `src/llama-arch.cpp` and no
+Inkling symbols in `libllama`; upstream added the model in llama.cpp PR #32694
+(2026-11-20). b12973 (59b716523, 2026-12-03) has both, and is the build
+`ARCH_MIN_BUILD` names. It is a per-model binary
+(`~/llama.cpp-master/build-inkling`), so the other models stay on the build
+they were measured with.
+
+bartowski's Q5_K_M (21.2 GB) plus `mmproj-Inkling-2-Mini-f16.gguf`. MoE, 128
+experts with 8 routed, 24 layers with layers 6–17 looped three times. One layer
+in six is full attention; the others slide over 1024 tokens, so f16 KV at 64k is
+estimated at ~2 GiB.
+
+The chat template takes `reasoning_effort` as a name (`none` 0.0, `minimal` 0.1,
+`low` 0.2, `medium` 0.7, `high` 0.9 = default, `xhigh`/`max` 0.99) or a number in
+[0, 0.99]. The model card warns of repetitive reasoning loops and publishes no
+sampler; the GGUF sets only `temp 1.0`.
+
+Building it on b12973 took two flags the documented build lacked (now in
+[setup](setup.md#4-llamacpp-sycl)): `-DGGML_SYCL_DNN=OFF`, because configure now
+fails without oneDNN instead of skipping it, and `-DLLAMA_USE_PREBUILT_UI=OFF`,
+because the downloaded web UI failed the source's asset validation.
+
+**Parked (2026-12-04): too slow on B70.** It passes every smoke rung (tool
+calls, image input, 24k prefill), but on SYCL1 with b12973:
+
+| Context | Prefill | Decode |
+|---|---|---|
+| ~2.8k (`tokrate.py`, 2 runs, 256 out) | 217 tok/s | 10.9 tok/s |
+| 24k (smoke long-prefill rung) | 167 tok/s | ~6 tok/s (20 tokens only) |
+
+Qwen3.8-27B Q5_K_XL on the same card and setup: ~300 tok/s prefill at 20k and
+39 tok/s decode. With 3.4B active parameters (5.4B effective with the loop),
+Inkling should be faster, so its looped or relative-attention ops are probably
+not on a fast SYCL path yet. Not profiled. Worth retrying after llama.cpp
+updates: re-enable the entry and run `tokrate.py`.
+
 ### Retired or parked configurations
 
 **gpt-oss-120b** (117B, 5.1B active, UD-Q8_K_XL, 60 GiB). 31–33 t/s decode at

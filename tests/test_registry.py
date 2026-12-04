@@ -13,8 +13,8 @@ from lai import LaiError, checks, paths, registry
 # this set should be a deliberate edit to this test, never a side effect.
 ROUTING_KEYS = {
     "qwen38-vllm",
-#    "qwen38-flash-next-medium",
-#    "qwen38-flash-next-low",
+    "qwen38-flash-next-medium",
+    "qwen38-flash-next-low",
     "qwen38-27b-c0-mtp-xhigh",
     "qwen38-27b-c1-mtp-xhigh",
     "qwen38-27b-c0-mtp",
@@ -33,7 +33,10 @@ def test_routing_keys_are_stable(repo_registry):
 
 
 def test_repo_registry_passes_every_check(repo_registry):
-    found = checks.run(repo_registry, FakeHost(repo_registry.settings, build=10729))
+    # The installed builds: the shared one, and any per-model binary.
+    host = FakeHost(repo_registry.settings, build=11783)
+    host.builds = {m.llama_server: 12973 for m in repo_registry.active() if m.llama_server}
+    found = checks.run(repo_registry, host)
     assert [str(f) for f in found if f.severity is checks.Severity.ERROR] == []
 
 
