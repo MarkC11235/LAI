@@ -394,6 +394,48 @@ INKLING2_MINI = Model(
 )
 
 # ===========================================================================
+# Nanbeige4.3-3B (dense, looped transformer, 3B non-embedding), Q8_0, one card
+# ===========================================================================
+
+# "Agentic and tool-use" preset from the model card (2026-12-09). The card's
+# chat/reasoning preset is temp 0.6; it publishes no min_p or penalties, so
+# those are pinned to neutral values like the Qwen presets.
+NANBEIGE_AGENT_SAMPLER = {
+    "temp": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repeat_penalty": 1.0,
+}
+
+NANBEIGE43_3B = Model(
+    id="nanbeige43-3b-c0",
+    name="Nanbeige4.3-3B Q8_0 · SYCL0",
+    arch="nanbeige",
+    weights="Nanbeige4.3-3B/Nanbeige4.3-3B-Q8_0.gguf",
+    # The card claims 512K; start at 128k until long prefill is measured here.
+    context=131072,
+    max_output=65536,  # the card's agentic max_new_tokens
+    # Estimate: 4.4 GB weights + f16 KV + compute buffers. The card suggests a
+    # q8_0/q5_1 KV cache; f16 is kept because 4-bit KV broke tool-call JSON
+    # here (docs/findings.md) and the cache is cheap at 3B.
+    vram_gb=9,
+    device="SYCL0",
+    reasoning_field="reasoning_content",
+    sampler=NANBEIGE_AGENT_SAMPLER,
+    # Card: preserve_thinking=True for multi-turn tool use and coding agents.
+    # Thinking is on by default (enable_thinking).
+    request_params={"chat_template_kwargs": {"preserve_thinking": True}},
+    # Shared b11783 build loads it and passes every smoke rung (2026-12-09):
+    # decode 61 tok/s short, 24 at 20k; prefill 646 tok/s at 20k (docs/findings.md).
+    notes=(
+        "Passes smoke on the shared build. Decode 61 tok/s short, 24 at 20k; prefill "
+        "646 tok/s at 20k. vram_gb is an estimate (not yet read)."
+    ),
+)
+
+# ===========================================================================
 # The registry. Order is display order in `lai ls` and the opencode picker.
 # ===========================================================================
 
@@ -409,4 +451,5 @@ MODELS: list[Model] = [
     qwen4_35b("high"),
     qwen4_35b("low"),
     INKLING2_MINI,
+    NANBEIGE43_3B,
 ]

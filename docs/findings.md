@@ -489,6 +489,35 @@ Inkling should be faster, so its looped or relative-attention ops are probably
 not on a fast SYCL path yet. Not profiled. Worth retrying after llama.cpp
 updates: re-enable the entry and run `tokrate.py`.
 
+### Nanbeige4.3-3B (`nanbeige43-3b-c0`)
+
+Official `Nanbeige/Nanbeige4.3-3B-GGUF` Q8_0 (4.43 GB). Dense, 3B
+non-embedding parameters, a looped transformer distilled from Nanbeige4.3-33B.
+Text only. Architecture `nanbeige`. The card's "llama.cpp >= v0.4.0"
+matches no llama.cpp version scheme, but **the shared b11783 build
+(339f3242c) loads it** and passes every smoke rung (2026-12-09), so no
+per-model binary is needed.
+
+The card's agentic preset is temp 1.0, top_p 0.95, top_k 20, with the
+template kwarg `preserve_thinking=True`. The card suggests a q8_0/q5_1 KV
+cache. The entry keeps f16 (see the 4-bit KV finding above), so the q8_0 KV
+cache is not measured here.
+
+SYCL0, b11783, `-ub 2048 -b 4096`, f16 KV, 131,072 context, from the
+smoke run's server log:
+
+| Prompt | Prefill | Decode |
+|---|---|---|
+| 40 tokens | 222 tok/s | 62.4 tok/s (50 out) |
+| 291 tokens | 854 tok/s | 61.4 tok/s (64 out) |
+| 20,010 tokens (long-prefill rung) | 646 tok/s (31.0 s) | 24.2 tok/s (20 tokens only) |
+
+For a 3B model this is slow. Qwen3.6-35B-A3B reaches ~2500 tok/s prefill on
+one card. Decode falls from 61 to 24 tok/s between 0.3k and 20k context. The
+looped layers repeat attention over the whole cache, so the likely cause is
+attention work multiplied by the loop count. Not profiled. VRAM was not
+read: `vram_gb=9` is still an estimate (4.4 GB weights + f16 KV + buffers).
+
 ### Retired or parked configurations
 
 **gpt-oss-120b** (117B, 5.1B active, UD-Q8_K_XL, 60 GiB). 31–33 t/s decode at
