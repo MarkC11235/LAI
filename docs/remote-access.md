@@ -98,7 +98,8 @@ lai mcpo --install-service
 bash ~/projects/LAI/host-setup/08-bind-hotkeys.sh
 ```
 
-Default GNOME shortcuts (customizable via `--opencode-key` / `--mcpo-key`):
+Default GNOME shortcuts (customizable via `--webui-key` / `--opencode-key` / `--mcpo-key`):
+- `Super+Alt+W` → `lai webui` (opens `http://127.0.0.1:3000/` in your browser; starts Open WebUI via Compose first if it's stopped)
 - `Super+Alt+O` → `lai opencode --toggle` (starts `lai-opencode.service`, waits for `:4096`, opens `http://127.0.0.1:4096/` in your browser + toast; press again to stop)
 - `Super+Alt+M` → `lai mcpo --toggle` (starts `lai-mcpo.service`, waits for `:8002`, opens `http://127.0.0.1:8002/docs` in your browser + toast; press again to stop)
 

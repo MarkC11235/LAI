@@ -35,6 +35,7 @@ from lai.schema import Model
 DEFAULT_RUN_PORT = 8080  # kept free on this machine for foreground debugging
 DEFAULT_OPENCODE_PORT = 4096  # matched by host-setup/05-enable-tailscale-serve.sh (:8443 -> :4096)
 DEFAULT_MCPO_PORT = 8002  # MCP-to-HTTP bridge for Open WebUI (gen/mcpo.json)
+DEFAULT_WEBUI_PORT = 3000  # Open WebUI in compose.yaml (loopback-only)
 
 
 class App:
@@ -544,6 +545,23 @@ def cmd_mcpo(app: App, args: argparse.Namespace) -> int:
     return 0  # not reached
 
 
+def cmd_webui(app: App, args: argparse.Namespace) -> int:
+    """Open Open WebUI in the desktop browser, starting it via Compose if down."""
+    host = app.registry.settings.listen_host
+    url = f"http://{host}:{args.port}/"
+    health = f"http://{host}:{args.port}/health"
+    if args.url_only:
+        print(url)
+        return 0
+    if not stack.probe_http(health):
+        stack.notify("LAI Chat", "Starting Open WebUI...")
+        stack.compose_run(paths.COMPOSE_FILE, paths.OPEN_WEBUI_SECRET_FILE, ["up", "-d", "open-webui"])
+        stack.wait_http(health, timeout_s=60.0)
+    if not stack.open_url(url):
+        print(url)
+    return 0
+
+
 def cmd_stack(app: App, args: argparse.Namespace) -> int:
     """Manage the full local AI stack: llama-swap + Docker Compose companions."""
     action = args.stack_action
@@ -666,6 +684,11 @@ def build_parser() -> argparse.ArgumentParser:
     mcpo.add_argument("--install-service", action="store_true", help="install systemd --user unit and exit")
     mcpo.add_argument("--toggle", action="store_true", help="start/stop systemd --user unit (opens UI)")
     mcpo.add_argument("--no-open", action="store_true", help="with --toggle, do not open /docs in a browser")
+
+    webui = add("webui", cmd_webui, "open Open WebUI in your browser (starts Compose if down)",
+                aliases=("chat",))
+    webui.add_argument("--port", type=int, default=DEFAULT_WEBUI_PORT, help="loopback port (default: 3000)")
+    webui.add_argument("--url-only", action="store_true", help="print the local URL without opening browser")
 
     st = add("stack", cmd_stack, "manage full stack: llama-swap + Compose (SearXNG, Open WebUI, Speaches)")
     st.add_argument("stack_action", nargs="?", default="status", choices=("status", "up", "down", "restart"))

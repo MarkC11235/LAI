@@ -128,6 +128,7 @@ def test_parser_knows_every_command():
                  ["opencode", "--install-service"], ["opencode", "--toggle", "--no-open"],
                  ["mcpo"], ["mcpo", "--port", "8003"], ["mcpo", "--install-service"],
                  ["mcpo", "--toggle", "--no-open"],
+                 ["webui"], ["chat", "--url-only"],
                  ["stack"], ["stack", "status"], ["stack", "up"], ["stack", "down", "--keep-proxy"],
                  ["stack", "restart"]):
         assert callable(parser.parse_args(argv).handler)
@@ -314,6 +315,23 @@ def test_mcpo_execs_and_validates(app, tmp_path, monkeypatch):
         str(fake_bin), "--host", "127.0.0.1", "--port", "8002",
         "--config", str(app.gen_dir / "mcpo.json"), "--hot-reload",
     ]]
+
+
+def test_webui_opens_or_starts_compose(app, monkeypatch, capsys):
+    assert cli.cmd_webui(app, argparse.Namespace(port=3000, url_only=True)) == 0
+    assert capsys.readouterr().out.strip() == "http://127.0.0.1:3000/"
+
+    started: list[list[str]] = []
+    opened: list[str] = []
+    monkeypatch.setattr(cli.stack, "probe_http", lambda _url: False)
+    monkeypatch.setattr(cli.stack, "notify", lambda _t, _b: None)
+    monkeypatch.setattr(cli.stack, "compose_run", lambda _cf, _sf, args: started.append(args))
+    monkeypatch.setattr(cli.stack, "wait_http", lambda _url, **kw: True)
+    monkeypatch.setattr(cli.stack, "open_url", lambda u: (opened.append(u), True)[1])
+
+    assert cli.cmd_webui(app, argparse.Namespace(port=3000, url_only=False)) == 0
+    assert started == [["up", "-d", "open-webui"]]
+    assert opened == ["http://127.0.0.1:3000/"]
 
 
 def test_stack_status_and_down_keep_proxy(app, monkeypatch, capsys):
