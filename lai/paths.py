@@ -26,6 +26,10 @@ def registry_file(environ: dict[str, str] | None = None, hostname: str | None = 
 
 
 LDR_ENV_FILE = REPO_ROOT / "ldr.env"
+LDR_SCRIPT = REPO_ROOT / "bin/ldr"
+
+LAI_CONFIG_DIR = Path.home() / ".config/lai"
+OPENCODE_PASSWORD_FILE = LAI_CONFIG_DIR / "opencode.password"
 
 GEN_DIR = REPO_ROOT / "gen"
 """Everything `lai gen` writes. Never edited by hand; not committed."""

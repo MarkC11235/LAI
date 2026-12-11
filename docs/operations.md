@@ -24,7 +24,9 @@ scratch is in [setup.md](setup.md); the evidence behind the rules here is in
 | **9090** | llama-swap | The only inference URL any client uses |
 | 10001+ | backends | Assigned per start by llama-swap (`${PORT}`) |
 | **8888** | SearXNG (Docker) | 8888 rather than 8080, which stays free |
-| **5000** | Local Deep Research UI | |
+| **5000** | Local Deep Research UI | Pinned to `127.0.0.1` in `ldr.env` |
+| **3000** | Open WebUI (Docker) | Optional phone/web chat PWA; loopback-only |
+| **4096** | OpenCode server | Optional remote coding agent (host or `ai-box`) |
 | 8080 | *kept free* | Default port for `lai run` |
 
 All loopback-only. llama-swap has no authentication; do not bind it to
@@ -62,6 +64,8 @@ bin/ldr                                            # only when doing research
 | `lai env` | Run the environment wrapper with `--version` | Fails → no llama.cpp model can start |
 | `lai run <id> [--port P]` | Run one model's generated command in the foreground | Bypasses the proxy; errors reach the terminal |
 | `lai ui` | Print the llama-swap web UI URL | |
+| `lai ldr` | Start the Local Deep Research web UI on `127.0.0.1:5000` | Wraps `bin/ldr` (checks llama-swap + SearXNG) |
+| `lai opencode [dir]` | Start OpenCode web UI on `127.0.0.1:4096` | Auto-manages Basic Auth in `~/.config/lai/opencode.password` (`--show-password`, `--reset-password`, `--serve`, `--no-auth`) |
 
 In opencode, `/models` switches models; llama-swap follows. Restart opencode
 only after `lai gen` adds or removes a model.
@@ -233,13 +237,14 @@ first start after any engine-config change pays the full `torch.compile`
 
 ## Remote access
 
-Keep llama-swap on loopback. To use the stack from a laptop, reach the desktop
-over Tailscale (or plain SSH) and run opencode on the desktop inside tmux or
-mosh. That keeps the single generated `opencode.json` valid; a second copy on
-the laptop would need a different base URL and an MCP block pointing at binaries
-that don't exist there. If a client must run on the laptop, forward ports 9090
-and 8888 over SSH rather than exposing them. Suspend on the desktop ends
-everything.
+Keep every service on loopback (`127.0.0.1`). For phone and remote access over
+private Tailscale HTTPS (`tailscale serve`, never `funnel`)—covering Open WebUI
+chat PWA, remote OpenCode (host or `ai-box`), Local Deep Research, and the
+llama-swap UI—see [remote-access.md](remote-access.md).
+
+For plain terminal access from a laptop, you can also SSH/mosh over Tailscale
+and run opencode on the desktop inside tmux, keeping the single generated
+`opencode.json` valid. Suspend on the desktop ends everything.
 
 ## Troubleshooting
 

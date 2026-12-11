@@ -65,7 +65,8 @@ SETTINGS = Settings(
             # to catch shader/context errors).
             # RUN:
             #   npm install -g @playwright/mcp
-            #   node ~/.npm-global/lib/node_modules/@playwright/mcp/node_modules/playwright/cli.js install chromium
+            #   node ~/.npm-global/lib/node_modules/@playwright/mcp/node_modules/playwright/cli.js \
+            #       install chromium
             "playwright": {
                 "type": "local",
                 "command": [
@@ -77,7 +78,7 @@ SETTINGS = Settings(
                     ],
                 "enabled": True,
                 },
-        },            
+        },
         # Two URL readers make a local model pick the wrong one. The MCP
         # `web_url_read` wins: it has length and section controls, webfetch has none.
         "tools": {"webfetch": False},

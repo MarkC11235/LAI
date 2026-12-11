@@ -120,5 +120,123 @@ def test_parser_knows_every_command():
     parser = cli.build_parser()
     for argv in (["ls"], ["list"], ["check"], ["gen", "--dry-run"], ["up"], ["down"], ["restart"],
                  ["status"], ["ps"], ["service"], ["ui"], ["logs", "-f"], ["load", "a"], ["unload"],
-                 ["run", "a", "--port", "8081"], ["env"], ["smoke", "a", "--timeout", "600"]):
+                 ["run", "a", "--port", "8081"], ["env"], ["smoke", "a", "--timeout", "600"],
+                 ["ldr"], ["ldr", "--", "--debug"],
+                 ["opencode"], ["opencode", "/tmp", "--port", "4097", "--serve", "--no-auth"],
+                 ["opencode", "--show-password"], ["opencode", "--reset-password"]):
         assert callable(parser.parse_args(argv).handler)
+
+
+# --- ldr & opencode subcommands --------------------------------------------------
+
+
+def test_ldr_execs_script_with_passthrough_args(app, tmp_path, monkeypatch):
+    fake_ldr = tmp_path / "ldr"
+    fake_ldr.write_text("#!/bin/sh\n")
+    fake_ldr.chmod(0o755)
+    monkeypatch.setattr(cli.paths, "LDR_SCRIPT", fake_ldr)
+    captured: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(os, "execv", lambda path, argv: captured.append((path, argv)))
+
+    cli.cmd_ldr(app, argparse.Namespace(ldr_args=["--", "--debug"]))
+    assert captured == [(str(fake_ldr), [str(fake_ldr), "--debug"])]
+
+
+def test_ldr_errors_when_script_missing(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.paths, "LDR_SCRIPT", tmp_path / "missing-ldr")
+    with pytest.raises(LaiError, match="missing or not executable"):
+        cli.cmd_ldr(app, argparse.Namespace(ldr_args=[]))
+
+
+def test_opencode_password_created_0600_reused_and_rotated(tmp_path):
+    pw_file = tmp_path / "cfg/opencode.password"
+    pw1, created1 = cli._ensure_opencode_password(pw_file)
+    assert created1 and len(pw1) >= 16
+    assert (pw_file.stat().st_mode & 0o777) == 0o600
+    assert (pw_file.parent.stat().st_mode & 0o777) == 0o700
+
+    pw2, created2 = cli._ensure_opencode_password(pw_file)
+    assert not created2 and pw2 == pw1
+
+    pw3, created3 = cli._ensure_opencode_password(pw_file, reset=True)
+    assert created3 and pw3 != pw1
+    assert pw_file.read_text().strip() == pw3
+
+
+def test_opencode_show_and_reset_password(app, tmp_path, monkeypatch, capsys):
+    pw_file = tmp_path / "opencode.password"
+    monkeypatch.setattr(cli.paths, "OPENCODE_PASSWORD_FILE", pw_file)
+
+    show_args = argparse.Namespace(show_password=True, reset_password=False)
+    with pytest.raises(LaiError, match="no saved password"):
+        cli.cmd_opencode(app, show_args)
+
+    reset_args = argparse.Namespace(show_password=False, reset_password=True)
+    assert cli.cmd_opencode(app, reset_args) == 0
+    saved = pw_file.read_text().strip()
+    assert saved in capsys.readouterr().out
+
+    assert cli.cmd_opencode(app, show_args) == 0
+    assert capsys.readouterr().out.strip() == saved
+
+
+def test_opencode_execs_with_saved_password_and_loopback(app, tmp_path, monkeypatch):
+    pw_file = tmp_path / "opencode.password"
+    fake_bin = tmp_path / "opencode"
+    fake_bin.write_text("#!/bin/sh\n")
+    fake_bin.chmod(0o755)
+    project = tmp_path / "proj"
+    project.mkdir()
+
+    monkeypatch.setattr(cli.paths, "OPENCODE_PASSWORD_FILE", pw_file)
+    monkeypatch.setattr(cli, "_find_opencode", lambda: str(fake_bin))
+    monkeypatch.setattr(app.proxy, "healthy", lambda: True)
+    monkeypatch.delenv("OPENCODE_SERVER_PASSWORD", raising=False)
+
+    chdir_to: list[Path] = []
+    exec_call: list[tuple[str, list[str], dict[str, str]]] = []
+    monkeypatch.setattr(os, "chdir", lambda p: chdir_to.append(Path(p)))
+    monkeypatch.setattr(os, "execve", lambda path, argv, env: exec_call.append((path, argv, env)))
+
+    args = argparse.Namespace(
+        dir=str(project), port=4096, serve=False, no_auth=False,
+        show_password=False, reset_password=False,
+    )
+    cli.cmd_opencode(app, args)
+
+    assert chdir_to == [project.resolve()]
+    assert len(exec_call) == 1
+    path, argv, env = exec_call[0]
+    assert path == str(fake_bin)
+    assert argv == [str(fake_bin), "web", "--hostname", "127.0.0.1", "--port", "4096"]
+    assert env["OPENCODE_SERVER_PASSWORD"] == pw_file.read_text().strip()
+
+
+def test_opencode_no_auth_strips_password_and_serve_flag(app, tmp_path, monkeypatch):
+    fake_bin = tmp_path / "opencode"
+    fake_bin.write_text("#!/bin/sh\n")
+    fake_bin.chmod(0o755)
+    monkeypatch.setattr(cli, "_find_opencode", lambda: str(fake_bin))
+    monkeypatch.setattr(app.proxy, "healthy", lambda: True)
+    monkeypatch.setenv("OPENCODE_SERVER_PASSWORD", "from-env")
+
+    exec_call: list[tuple[str, list[str], dict[str, str]]] = []
+    monkeypatch.setattr(os, "chdir", lambda _p: None)
+    monkeypatch.setattr(os, "execve", lambda path, argv, env: exec_call.append((path, argv, env)))
+
+    args = argparse.Namespace(
+        dir=str(tmp_path), port=4097, serve=True, no_auth=True,
+        show_password=False, reset_password=False,
+    )
+    cli.cmd_opencode(app, args)
+    _, argv, env = exec_call[0]
+    assert argv == [str(fake_bin), "serve", "--hostname", "127.0.0.1", "--port", "4097"]
+    assert "OPENCODE_SERVER_PASSWORD" not in env
+
+
+def test_opencode_refuses_proxy_port_and_missing_dir(app, tmp_path):
+    base = dict(serve=False, no_auth=False, show_password=False, reset_password=False)
+    with pytest.raises(LaiError, match="listen port"):
+        cli.cmd_opencode(app, argparse.Namespace(dir=str(tmp_path), port=9090, **base))
+    with pytest.raises(LaiError, match="not a directory"):
+        cli.cmd_opencode(app, argparse.Namespace(dir=str(tmp_path / "nope"), port=4096, **base))

@@ -16,6 +16,7 @@ import argparse
 import difflib
 import json
 import os
+import secrets
 import shutil
 import signal
 import subprocess
@@ -31,6 +32,7 @@ from lai.registry import Registry
 from lai.schema import Model
 
 DEFAULT_RUN_PORT = 8080  # kept free on this machine for foreground debugging
+DEFAULT_OPENCODE_PORT = 4096  # matched by host-setup/05-enable-tailscale-serve.sh (:8443 -> :4096)
 
 
 class App:
@@ -341,6 +343,108 @@ def cmd_smoke(app: App, args: argparse.Namespace) -> int:
 
 
 # ===========================================================================
+# Companion web apps (Local Deep Research, remote OpenCode)
+# ===========================================================================
+
+
+def cmd_ldr(app: App, args: argparse.Namespace) -> int:
+    """Start the Local Deep Research web UI via bin/ldr (loopback-only)."""
+    script = paths.LDR_SCRIPT
+    if not os.access(script, os.X_OK):
+        raise LaiError(f"{script} is missing or not executable")
+    extra = args.ldr_args[1:] if args.ldr_args[:1] == ["--"] else args.ldr_args
+    argv = [str(script), *extra]
+    os.execv(argv[0], argv)
+    return 0  # not reached
+
+
+def _find_opencode() -> str:
+    candidates = [
+        shutil.which("opencode"),
+        str(Path.home() / ".opencode/bin/opencode"),
+        str(Path.home() / ".local/bin/opencode"),
+    ]
+    for candidate in candidates:
+        if candidate and os.access(candidate, os.X_OK):
+            return candidate
+    raise LaiError("opencode not found on PATH (or in ~/.opencode/bin, ~/.local/bin)")
+
+
+def _ensure_opencode_password(path: Path, *, reset: bool = False) -> tuple[str, bool]:
+    """Read or generate the Basic Auth password at `path` (0600, out of git).
+
+    Returns (password, created_or_rotated).
+    """
+    if not reset and path.exists():
+        existing = path.read_text().strip()
+        if existing:
+            path.chmod(0o600)
+            return existing, False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.chmod(0o700)
+    password = secrets.token_urlsafe(18)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(password + "\n")
+    return password, True
+
+
+def opencode_argv(binary: str, *, host: str, port: int, serve_only: bool = False) -> list[str]:
+    subcommand = "serve" if serve_only else "web"
+    return [binary, subcommand, "--hostname", host, "--port", str(port)]
+
+
+def cmd_opencode(app: App, args: argparse.Namespace) -> int:
+    """Start the OpenCode web/API server on loopback with managed Basic Auth."""
+    pw_file = paths.OPENCODE_PASSWORD_FILE
+    if args.show_password:
+        if not pw_file.exists() or not pw_file.read_text().strip():
+            raise LaiError(f"no saved password at {pw_file}; run `lai opencode` once to generate one")
+        print(pw_file.read_text().strip())
+        return 0
+    if args.reset_password:
+        pw, _ = _ensure_opencode_password(pw_file, reset=True)
+        term.info(f"rotated password in {pw_file} (username: opencode):")
+        print(f"    {pw}")
+        return 0
+
+    settings = app.registry.settings
+    if args.port == settings.listen_port:
+        raise LaiError(f"port {args.port} is llama-swap's own listen port")
+
+    target_dir = Path(args.dir).expanduser().resolve()
+    if not target_dir.is_dir():
+        raise LaiError(f"not a directory: {target_dir}")
+
+    binary = _find_opencode()
+    env = dict(os.environ)
+    if args.no_auth:
+        env.pop("OPENCODE_SERVER_PASSWORD", None)
+        term.warn("running OpenCode without authentication (--no-auth)")
+    elif env.get("OPENCODE_SERVER_PASSWORD"):
+        term.info("using OPENCODE_SERVER_PASSWORD from environment (username: opencode)")
+    else:
+        pw, created = _ensure_opencode_password(pw_file)
+        env["OPENCODE_SERVER_PASSWORD"] = pw
+        if created:
+            term.info(f"generated password in {pw_file} (username: opencode):")
+            print(f"    {pw}")
+            term.info("save it in your password manager; view later with `lai opencode --show-password`")
+        else:
+            term.info(f"auth enabled from {pw_file} (username: opencode; `--show-password` to view)")
+
+    if not app.proxy.healthy():
+        term.warn(f"llama-swap is not answering on {app.proxy.base_url}; start it with `lai up`")
+
+    argv = opencode_argv(binary, host=settings.listen_host, port=args.port, serve_only=args.serve)
+    term.info(f"starting OpenCode in {target_dir} on http://{settings.listen_host}:{args.port}")
+    print(f"{term.DIM}{render.shell_join(argv)}{term.RESET}\n", flush=True)
+    os.chdir(target_dir)
+    os.execve(argv[0], argv, env)
+    return 0  # not reached
+
+
+# ===========================================================================
 # Parser and main
 # ===========================================================================
 
@@ -392,6 +496,17 @@ def build_parser() -> argparse.ArgumentParser:
     smoke_cmd = add("smoke", cmd_smoke, "acceptance ladder; run before any client uses a model")
     smoke_cmd.add_argument("model")
     smoke_cmd.add_argument("--timeout", type=int, default=300, help="seconds for the long-prefill rung")
+
+    ldr = add("ldr", cmd_ldr, "start Local Deep Research web UI on loopback (via bin/ldr)")
+    ldr.add_argument("ldr_args", nargs=argparse.REMAINDER, help="extra arguments passed through to LDR")
+
+    oc = add("opencode", cmd_opencode, "start OpenCode web server on loopback for remote/phone access")
+    oc.add_argument("dir", nargs="?", default=".", help="project directory to serve (default: current dir)")
+    oc.add_argument("--port", type=int, default=DEFAULT_OPENCODE_PORT, help="loopback port (default: 4096)")
+    oc.add_argument("--serve", action="store_true", help="use `opencode serve` instead of `opencode web`")
+    oc.add_argument("--no-auth", action="store_true", help="disable HTTP Basic Auth (not recommended)")
+    oc.add_argument("--show-password", action="store_true", help="print saved OpenCode password and exit")
+    oc.add_argument("--reset-password", action="store_true", help="rotate saved OpenCode password and exit")
     return parser
 
 
