@@ -25,8 +25,10 @@ scratch is in [setup.md](setup.md); the evidence behind the rules here is in
 | 10001+ | backends | Assigned per start by llama-swap (`${PORT}`) |
 | **8888** | SearXNG (Docker) | 8888 rather than 8080, which stays free |
 | **5000** | Local Deep Research UI | Pinned to `127.0.0.1` in `ldr.env` |
-| **3000** | Open WebUI (Docker) | Optional phone/web chat PWA; loopback-only |
-| **4096** | OpenCode server | Optional remote coding agent (host or `ai-box`) |
+| **3000** | Open WebUI (Docker Compose) | Phone/web chat + vision + voice PWA; loopback-only |
+| **8001** | Speaches (Docker Compose) | CPU AVX-512 Whisper STT + Kokoro TTS (0 GB GPU VRAM) |
+| **8002** | `mcpo` (host venv) | Bridges local MCP tools (`gen/mcpo.json`) to Open WebUI |
+| **4096** | OpenCode server | Remote coding agent (`lai opencode` / hotkey toggle) |
 | 8080 | *kept free* | Default port for `lai run` |
 
 All loopback-only. llama-swap has no authentication; do not bind it to
@@ -65,7 +67,9 @@ bin/ldr                                            # only when doing research
 | `lai run <id> [--port P]` | Run one model's generated command in the foreground | Bypasses the proxy; errors reach the terminal |
 | `lai ui` | Print the llama-swap web UI URL | |
 | `lai ldr` | Start the Local Deep Research web UI on `127.0.0.1:5000` | Wraps `bin/ldr` (checks llama-swap + SearXNG) |
-| `lai opencode [dir]` | Start OpenCode web UI on `127.0.0.1:4096` | Auto-manages Basic Auth in `~/.config/lai/opencode.password` (`--show-password`, `--reset-password`, `--serve`, `--no-auth`) |
+| `lai opencode [dir]` | Start OpenCode web UI on `127.0.0.1:4096` | Managed Basic Auth in `~/.config/lai/opencode.password`; supports `--install-service`, `--toggle` (hotkeys), `--show-password`, `--reset-password`, `--serve`, `--no-auth` |
+| `lai mcpo` | Start `mcpo` MCP-to-HTTP bridge on `127.0.0.1:8002` | Reads `gen/mcpo.json`; supports `--install-service`, `--toggle` (hotkeys) |
+| `lai stack [status\|up\|down\|restart]` | Full stack view & lifecycle | Manages `llama-swap` + `compose.yaml` (`searxng`, `open-webui`, `speaches`) and probes all loopback services + Tailscale URLs |
 
 In opencode, `/models` switches models; llama-swap follows. Restart opencode
 only after `lai gen` adds or removes a model.
@@ -316,8 +320,11 @@ Search and research failures are covered in
   gen/llama-env.sh                   environment wrapper for every llama-server (generated)
   gen/vllm-<id>.sh                   container launchers (generated)
   gen/opencode.json                  copy of what was installed (generated)
+  gen/mcpo.json                      mcpo MCP bridge config (generated)
   gen/llama-swap.{pid,log}           only when started without systemd
-  ldr-data/  .venv-ldr/  searxng/    research layer state (not committed)
+  compose.yaml                       SearXNG, Open WebUI, and Speaches (loopback-only)
+  ldr-data/  .venv-ldr/  .venv-mcpo/  searxng/    companion state (not committed)
+~/.config/lai/                       local secrets (chmod 600, out of git)
 ~/.config/opencode/opencode.json     installed by `lai gen`
 ~/.config/opencode/AGENTS.md         personal model instructions (not managed)
 ~/.config/systemd/user/llama-swap.service   installed by `lai service`

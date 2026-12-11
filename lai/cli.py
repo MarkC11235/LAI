@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import getpass
 import json
 import os
 import secrets
@@ -25,7 +26,7 @@ import time
 from functools import cached_property
 from pathlib import Path
 
-from lai import LaiError, checks, paths, registry, render, smoke, term
+from lai import LaiError, checks, paths, registry, render, smoke, stack, term
 from lai.host import Host
 from lai.proxy import Proxy, ProxyService, parse_running
 from lai.registry import Registry
@@ -33,6 +34,7 @@ from lai.schema import Model
 
 DEFAULT_RUN_PORT = 8080  # kept free on this machine for foreground debugging
 DEFAULT_OPENCODE_PORT = 4096  # matched by host-setup/05-enable-tailscale-serve.sh (:8443 -> :4096)
+DEFAULT_MCPO_PORT = 8002  # MCP-to-HTTP bridge for Open WebUI (gen/mcpo.json)
 
 
 class App:
@@ -142,7 +144,7 @@ def cmd_gen(app: App, args: argparse.Namespace) -> int:
     for artifact in artifacts:
         if _write_if_changed(artifact.path, artifact.content, executable=artifact.executable):
             term.info(f"wrote {artifact.path}")
-            swap_config_changed |= artifact.path.name != "opencode.json"
+            swap_config_changed |= artifact.path.name not in ("opencode.json", "mcpo.json")
     _remove_stale_launchers(app.gen_dir, {a.path for a in artifacts})
 
     if args.no_opencode:
@@ -370,6 +372,14 @@ def _find_opencode() -> str:
     raise LaiError("opencode not found on PATH (or in ~/.opencode/bin, ~/.local/bin)")
 
 
+def _write_opencode_password(path: Path, password: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.chmod(0o700)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(password + "\n")
+
+
 def _ensure_opencode_password(path: Path, *, reset: bool = False) -> tuple[str, bool]:
     """Read or generate the Basic Auth password at `path` (0600, out of git).
 
@@ -380,12 +390,8 @@ def _ensure_opencode_password(path: Path, *, reset: bool = False) -> tuple[str, 
         if existing:
             path.chmod(0o600)
             return existing, False
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.parent.chmod(0o700)
     password = secrets.token_urlsafe(18)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as handle:
-        handle.write(password + "\n")
+    _write_opencode_password(path, password)
     return password, True
 
 
@@ -407,6 +413,26 @@ def cmd_opencode(app: App, args: argparse.Namespace) -> int:
         term.info(f"rotated password in {pw_file} (username: opencode):")
         print(f"    {pw}")
         return 0
+    if args.set_password:
+        pw = getpass.getpass("New OpenCode password (username: opencode): ").strip()
+        if not pw:
+            raise LaiError("password cannot be empty")
+        confirm = getpass.getpass("Confirm password: ").strip()
+        if pw != confirm:
+            raise LaiError("passwords did not match")
+        _write_opencode_password(pw_file, pw)
+        term.info(f"saved password in {pw_file} (restart lai-opencode if running)")
+        return 0
+    if args.toggle:
+        settings = app.registry.settings
+        url = f"http://{settings.listen_host}:{args.port}/"
+        active = stack.toggle_user_unit(
+            "lai-opencode", "OpenCode", paths.OPENCODE_SYSTEMD_UNIT,
+            open_on_start=None if args.no_open else url,
+            ready_url=url,
+        )
+        term.info(f"lai-opencode {'started' if active else 'stopped'}")
+        return 0
 
     settings = app.registry.settings
     if args.port == settings.listen_port:
@@ -415,6 +441,22 @@ def cmd_opencode(app: App, args: argparse.Namespace) -> int:
     target_dir = Path(args.dir).expanduser().resolve()
     if not target_dir.is_dir():
         raise LaiError(f"not a directory: {target_dir}")
+
+    if args.install_service:
+        if not args.no_auth:
+            pw, created = _ensure_opencode_password(pw_file)
+            if created:
+                term.info(f"generated password in {pw_file} (username: opencode):")
+                print(f"    {pw}")
+        unit_text = render.opencode_systemd_unit(
+            paths.LAI_BIN, target_dir, args.port,
+            serve_only=args.serve, no_auth=args.no_auth,
+            path_env=os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        )
+        _install_user_unit(paths.OPENCODE_SYSTEMD_UNIT, "lai-opencode", unit_text)
+        term.info("toggle on demand (or bind to a hotkey): `lai opencode --toggle`")
+        term.info("or enable at login: `systemctl --user enable --now lai-opencode`")
+        return 0
 
     binary = _find_opencode()
     env = dict(os.environ)
@@ -442,6 +484,113 @@ def cmd_opencode(app: App, args: argparse.Namespace) -> int:
     os.chdir(target_dir)
     os.execve(argv[0], argv, env)
     return 0  # not reached
+
+
+def _find_mcpo() -> str:
+    venv_bin = paths.MCPO_VENV / "bin/mcpo"
+    if os.access(venv_bin, os.X_OK):
+        return str(venv_bin)
+    found = shutil.which("mcpo")
+    if found and os.access(found, os.X_OK):
+        return found
+    raise LaiError("mcpo not installed; run `bash host-setup/07-install-mcpo.sh`")
+
+
+def cmd_mcpo(app: App, args: argparse.Namespace) -> int:
+    """Start the mcpo MCP-to-HTTP bridge for Open WebUI from gen/mcpo.json."""
+    if args.toggle:
+        settings = app.registry.settings
+        base = f"http://{settings.listen_host}:{args.port}"
+        active = stack.toggle_user_unit(
+            "lai-mcpo", "mcpo", paths.MCPO_SYSTEMD_UNIT,
+            open_on_start=None if args.no_open else f"{base}/docs",
+            ready_url=f"{base}/openapi.json",
+        )
+        term.info(f"lai-mcpo {'started' if active else 'stopped'}")
+        return 0
+
+    settings = app.registry.settings
+    if args.port == settings.listen_port:
+        raise LaiError(f"port {args.port} is llama-swap's own listen port")
+
+    config = app.gen_dir / "mcpo.json"
+    if not config.exists():
+        raise LaiError(f"{config} not found; run `lai gen` first")
+
+    if args.install_service:
+        unit_text = render.mcpo_systemd_unit(
+            paths.LAI_BIN, args.port,
+            path_env=os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        )
+        _install_user_unit(paths.MCPO_SYSTEMD_UNIT, "lai-mcpo", unit_text)
+        term.info("toggle on demand (or bind to a hotkey): `lai mcpo --toggle`")
+        term.info("or enable at login: `systemctl --user enable --now lai-mcpo`")
+        return 0
+
+    binary = _find_mcpo()
+    argv = [
+        binary,
+        "--host", settings.listen_host,
+        "--port", str(args.port),
+        "--config", str(config),
+        "--hot-reload",
+    ]
+    servers = list(json.loads(config.read_text()).get("mcpServers", {}))
+    term.info(f"starting mcpo on http://{settings.listen_host}:{args.port}")
+    for name in servers:
+        print(f"  {term.DIM}http://{settings.listen_host}:{args.port}/{name}{term.RESET}")
+    print(f"{term.DIM}{render.shell_join(argv)}{term.RESET}\n", flush=True)
+    os.execv(argv[0], argv)
+    return 0  # not reached
+
+
+def cmd_stack(app: App, args: argparse.Namespace) -> int:
+    """Manage the full local AI stack: llama-swap + Docker Compose companions."""
+    action = args.stack_action
+    if action == "up":
+        if not app.proxy.healthy():
+            app.service.start()
+        stack.compose_run(paths.COMPOSE_FILE, paths.OPEN_WEBUI_SECRET_FILE, ["up", "-d"])
+        return _print_stack_status(app)
+    if action == "down":
+        stack.compose_run(paths.COMPOSE_FILE, paths.OPEN_WEBUI_SECRET_FILE, ["stop"])
+        if not args.keep_proxy:
+            app.service.stop()
+        return 0
+    if action == "restart":
+        stack.compose_run(paths.COMPOSE_FILE, paths.OPEN_WEBUI_SECRET_FILE, ["restart"])
+        app.service.stop()
+        time.sleep(1)
+        app.service.start()
+        return _print_stack_status(app)
+    return _print_stack_status(app)
+
+
+def _print_stack_status(app: App) -> int:
+    settings = app.registry.settings
+    rows = stack.collect_status(
+        app.proxy,
+        host=settings.listen_host,
+        listen_port=settings.listen_port,
+        opencode_port=DEFAULT_OPENCODE_PORT,
+        mcpo_port=DEFAULT_MCPO_PORT,
+    )
+    print(f"{term.BOLD}{'SERVICE':<14}{'STATE':<8}{'LOCAL URL':<26}DETAIL{term.RESET}")
+    for row in rows:
+        if row.up:
+            state = _cell("up", 8, term.GREEN)
+        else:
+            colour = term.RED if row.name == "llama-swap" else term.DIM
+            state = _cell("down", 8, colour)
+        detail = f"{term.DIM}{row.detail}{term.RESET}" if row.detail else ""
+        print(f"{row.name:<14}{state}{row.url:<26}{detail}")
+
+    dns = stack.tailscale_dns_name()
+    if dns:
+        print(f"\n{term.DIM}tailscale ({dns}):{term.RESET}")
+        print(f"  {term.DIM}chat: https://{dns}/   code: https://{dns}:8443/   "
+              f"ldr: https://{dns}:5443/   swap: https://{dns}:9443/ui{term.RESET}")
+    return 0 if rows[0].up else 1
 
 
 # ===========================================================================
@@ -506,7 +655,21 @@ def build_parser() -> argparse.ArgumentParser:
     oc.add_argument("--serve", action="store_true", help="use `opencode serve` instead of `opencode web`")
     oc.add_argument("--no-auth", action="store_true", help="disable HTTP Basic Auth (not recommended)")
     oc.add_argument("--show-password", action="store_true", help="print saved OpenCode password and exit")
+    oc.add_argument("--set-password", action="store_true", help="prompt for a custom password and exit")
     oc.add_argument("--reset-password", action="store_true", help="rotate saved OpenCode password and exit")
+    oc.add_argument("--install-service", action="store_true", help="install systemd --user unit and exit")
+    oc.add_argument("--toggle", action="store_true", help="start/stop systemd --user unit (opens UI)")
+    oc.add_argument("--no-open", action="store_true", help="with --toggle, do not open the UI in a browser")
+
+    mcpo = add("mcpo", cmd_mcpo, "start mcpo MCP-to-HTTP bridge for Open WebUI (gen/mcpo.json)")
+    mcpo.add_argument("--port", type=int, default=DEFAULT_MCPO_PORT, help="loopback port (default: 8002)")
+    mcpo.add_argument("--install-service", action="store_true", help="install systemd --user unit and exit")
+    mcpo.add_argument("--toggle", action="store_true", help="start/stop systemd --user unit (opens UI)")
+    mcpo.add_argument("--no-open", action="store_true", help="with --toggle, do not open /docs in a browser")
+
+    st = add("stack", cmd_stack, "manage full stack: llama-swap + Compose (SearXNG, Open WebUI, Speaches)")
+    st.add_argument("stack_action", nargs="?", default="status", choices=("status", "up", "down", "restart"))
+    st.add_argument("--keep-proxy", action="store_true", help="with `down`, leave llama-swap running")
     return parser
 
 
@@ -566,6 +729,13 @@ def _remove_stale_launchers(gen_dir: Path, current: set[Path]) -> None:
         if launcher not in current:
             launcher.unlink()
             term.info(f"removed {launcher} (model no longer enabled)")
+
+
+def _install_user_unit(unit_path: Path, unit_name: str, content: str) -> None:
+    unit_path.parent.mkdir(parents=True, exist_ok=True)
+    unit_path.write_text(content)
+    term.info(f"wrote {unit_path}")
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
 
 
 def _install_opencode(dest: Path, content: str) -> None:

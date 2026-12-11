@@ -16,6 +16,7 @@ from pathlib import Path
 from lai.schema import Model, Settings
 
 HOME = Path.home()
+REPO_ROOT = Path(__file__).resolve().parent
 
 # ===========================================================================
 # Machine and client settings
@@ -63,6 +64,26 @@ SETTINGS = Settings(
                     "--isolated",
                 ],
                 "enabled": True,
+            },
+            # Local Deep Research MCP server (quick_research, generate_report).
+            # Invoked via `.venv-ldr/bin/python -m` rather than the `ldr-mcp`
+            # wrapper script so a renamed repo path cannot break its shebang.
+            "ldr": {
+                "type": "local",
+                "command": [
+                    str(REPO_ROOT / ".venv-ldr/bin/python"),
+                    "-m", "local_deep_research.mcp",
+                ],
+                "enabled": True,
+                "environment": {
+                    "LDR_LLM_PROVIDER": "openai_endpoint",
+                    "LDR_LLM_OPENAI_ENDPOINT_URL": "http://127.0.0.1:9090/v1",
+                    "LDR_LLM_OPENAI_ENDPOINT_API_KEY": "dummy",
+                    "LDR_LLM_MODEL": "qwen38-27b-c1-mtp",
+                    "LDR_SEARCH_TOOL": "searxng",
+                    "LDR_SEARCH_ENGINE_WEB_SEARXNG_DEFAULT_PARAMS_INSTANCE_URL": "http://127.0.0.1:8888",
+                    "LDR_DATA_DIR": str(REPO_ROOT / "ldr-data"),
+                },
             },
         },
         # Two URL readers make a local model pick the wrong one. The MCP

@@ -123,7 +123,13 @@ def test_parser_knows_every_command():
                  ["run", "a", "--port", "8081"], ["env"], ["smoke", "a", "--timeout", "600"],
                  ["ldr"], ["ldr", "--", "--debug"],
                  ["opencode"], ["opencode", "/tmp", "--port", "4097", "--serve", "--no-auth"],
-                 ["opencode", "--show-password"], ["opencode", "--reset-password"]):
+                 ["opencode", "--show-password"], ["opencode", "--set-password"],
+                 ["opencode", "--reset-password"],
+                 ["opencode", "--install-service"], ["opencode", "--toggle", "--no-open"],
+                 ["mcpo"], ["mcpo", "--port", "8003"], ["mcpo", "--install-service"],
+                 ["mcpo", "--toggle", "--no-open"],
+                 ["stack"], ["stack", "status"], ["stack", "up"], ["stack", "down", "--keep-proxy"],
+                 ["stack", "restart"]):
         assert callable(parser.parse_args(argv).handler)
 
 
@@ -167,17 +173,30 @@ def test_opencode_show_and_reset_password(app, tmp_path, monkeypatch, capsys):
     pw_file = tmp_path / "opencode.password"
     monkeypatch.setattr(cli.paths, "OPENCODE_PASSWORD_FILE", pw_file)
 
-    show_args = argparse.Namespace(show_password=True, reset_password=False)
+    show_args = argparse.Namespace(
+        show_password=True, set_password=False, reset_password=False, toggle=False,
+    )
     with pytest.raises(LaiError, match="no saved password"):
         cli.cmd_opencode(app, show_args)
 
-    reset_args = argparse.Namespace(show_password=False, reset_password=True)
+    reset_args = argparse.Namespace(
+        show_password=False, set_password=False, reset_password=True, toggle=False,
+    )
     assert cli.cmd_opencode(app, reset_args) == 0
     saved = pw_file.read_text().strip()
     assert saved in capsys.readouterr().out
 
     assert cli.cmd_opencode(app, show_args) == 0
     assert capsys.readouterr().out.strip() == saved
+
+    answers = iter(["my-custom-pw", "my-custom-pw"])
+    monkeypatch.setattr(cli.getpass, "getpass", lambda _prompt: next(answers))
+    set_args = argparse.Namespace(
+        show_password=False, set_password=True, reset_password=False, toggle=False,
+    )
+    assert cli.cmd_opencode(app, set_args) == 0
+    assert pw_file.read_text().strip() == "my-custom-pw"
+    assert (pw_file.stat().st_mode & 0o777) == 0o600
 
 
 def test_opencode_execs_with_saved_password_and_loopback(app, tmp_path, monkeypatch):
@@ -200,7 +219,8 @@ def test_opencode_execs_with_saved_password_and_loopback(app, tmp_path, monkeypa
 
     args = argparse.Namespace(
         dir=str(project), port=4096, serve=False, no_auth=False,
-        show_password=False, reset_password=False,
+        show_password=False, set_password=False, reset_password=False,
+        install_service=False, toggle=False,
     )
     cli.cmd_opencode(app, args)
 
@@ -226,7 +246,8 @@ def test_opencode_no_auth_strips_password_and_serve_flag(app, tmp_path, monkeypa
 
     args = argparse.Namespace(
         dir=str(tmp_path), port=4097, serve=True, no_auth=True,
-        show_password=False, reset_password=False,
+        show_password=False, set_password=False, reset_password=False,
+        install_service=False, toggle=False,
     )
     cli.cmd_opencode(app, args)
     _, argv, env = exec_call[0]
@@ -235,8 +256,82 @@ def test_opencode_no_auth_strips_password_and_serve_flag(app, tmp_path, monkeypa
 
 
 def test_opencode_refuses_proxy_port_and_missing_dir(app, tmp_path):
-    base = dict(serve=False, no_auth=False, show_password=False, reset_password=False)
+    base = dict(
+        serve=False, no_auth=False, show_password=False, set_password=False,
+        reset_password=False, install_service=False, toggle=False,
+    )
     with pytest.raises(LaiError, match="listen port"):
         cli.cmd_opencode(app, argparse.Namespace(dir=str(tmp_path), port=9090, **base))
     with pytest.raises(LaiError, match="not a directory"):
         cli.cmd_opencode(app, argparse.Namespace(dir=str(tmp_path / "nope"), port=4096, **base))
+
+
+def test_opencode_install_service_and_toggle(app, tmp_path, monkeypatch):
+    unit = tmp_path / "systemd/lai-opencode.service"
+    pw_file = tmp_path / "cfg/opencode.password"
+    monkeypatch.setattr(cli.paths, "OPENCODE_SYSTEMD_UNIT", unit)
+    monkeypatch.setattr(cli.paths, "OPENCODE_PASSWORD_FILE", pw_file)
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: None)
+
+    args = argparse.Namespace(
+        dir=str(tmp_path), port=4096, serve=False, no_auth=False,
+        show_password=False, set_password=False, reset_password=False,
+        install_service=True, toggle=False,
+    )
+    assert cli.cmd_opencode(app, args) == 0
+    assert unit.exists() and "opencode --port 4096" in unit.read_text()
+    assert pw_file.exists()
+
+    toggled: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(
+        cli.stack, "toggle_user_unit",
+        lambda name, label, path, **kw: (toggled.append((name, kw.get("open_on_start"))), True)[1],
+    )
+    toggle_args = argparse.Namespace(
+        **{**vars(args), "install_service": False, "toggle": True, "no_open": False},
+    )
+    assert cli.cmd_opencode(app, toggle_args) == 0
+    assert toggled == [("lai-opencode", "http://127.0.0.1:4096/")]
+
+
+def test_mcpo_execs_and_validates(app, tmp_path, monkeypatch):
+    with pytest.raises(LaiError, match="listen port"):
+        cli.cmd_mcpo(app, argparse.Namespace(port=9090, install_service=False, toggle=False))
+    with pytest.raises(LaiError, match=r"mcpo\.json"):
+        cli.cmd_mcpo(app, argparse.Namespace(port=8002, install_service=False, toggle=False))
+
+    app.gen_dir.mkdir(parents=True, exist_ok=True)
+    (app.gen_dir / "mcpo.json").write_text('{"mcpServers": {"ldr": {"command": "/bin/true", "args": []}}}\n')
+    fake_bin = tmp_path / "mcpo"
+    fake_bin.write_text("#!/bin/sh\n")
+    fake_bin.chmod(0o755)
+    monkeypatch.setattr(cli, "_find_mcpo", lambda: str(fake_bin))
+
+    seen: list[list[str]] = []
+    monkeypatch.setattr(os, "execv", lambda _path, argv: seen.append(argv))
+    cli.cmd_mcpo(app, argparse.Namespace(port=8002, install_service=False, toggle=False))
+    assert seen == [[
+        str(fake_bin), "--host", "127.0.0.1", "--port", "8002",
+        "--config", str(app.gen_dir / "mcpo.json"), "--hot-reload",
+    ]]
+
+
+def test_stack_status_and_down_keep_proxy(app, monkeypatch, capsys):
+    rows = [
+        cli.stack.ServiceStatus("llama-swap", "http://127.0.0.1:9090", True, "idle"),
+        cli.stack.ServiceStatus("open-webui", "http://127.0.0.1:3000", True),
+    ]
+    monkeypatch.setattr(cli.stack, "collect_status", lambda *a, **kw: rows)
+    monkeypatch.setattr(cli.stack, "tailscale_dns_name", lambda: "box.tail.ts.net")
+
+    assert cli.cmd_stack(app, argparse.Namespace(stack_action="status", keep_proxy=False)) == 0
+    out = capsys.readouterr().out
+    assert "llama-swap" in out and "open-webui" in out and "https://box.tail.ts.net/" in out
+
+    compose_calls: list[list[str]] = []
+    stopped: list[bool] = []
+    monkeypatch.setattr(cli.stack, "compose_run", lambda _cf, _sf, args: compose_calls.append(args))
+    monkeypatch.setattr(app.service, "stop", lambda: stopped.append(True))
+
+    assert cli.cmd_stack(app, argparse.Namespace(stack_action="down", keep_proxy=True)) == 0
+    assert compose_calls == [["stop"]] and stopped == []

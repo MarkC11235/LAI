@@ -9,6 +9,7 @@ Module map (each module's docstring has the details):
     render      `lai gen`: pure functions from registry to generated files
     yamlout     minimal YAML emitter, so the runtime stays stdlib-only
     proxy       llama-swap HTTP client and process control
+    stack       `lai stack`: companion Compose lifecycle, health probes, hotkey toggles
     smoke       `lai smoke`: live acceptance ladder for one model
     cli         argument parsing and command handlers
 """

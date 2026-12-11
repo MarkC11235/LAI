@@ -8,6 +8,7 @@ network. `artifacts()` is the whole output of `lai gen`; cli.py only writes it.
     gen/llama-env-<id>.sh  the same, for a model with its own llama_server binary
     gen/vllm-<id>.sh       container launcher per engine="vllm" model
     gen/opencode.json      client config, installed to Settings.opencode_config
+    gen/mcpo.json          MCP-to-HTTP bridge config for Open WebUI (when MCPs exist)
 
 Because the proxy config and the client config come from the same registry, a
 model's routing key cannot drift between them. That drift has no error message:
@@ -60,6 +61,9 @@ def artifacts(registry: Registry, host: Host, gen_dir: Path) -> list[Artifact]:
     ]
     opencode = json.dumps(opencode_config(registry), indent=2, ensure_ascii=False) + "\n"
     files.append(Artifact(gen_dir / "opencode.json", opencode))
+    mcpo = mcpo_config(registry)
+    if mcpo["mcpServers"]:
+        files.append(Artifact(gen_dir / "mcpo.json", json.dumps(mcpo, indent=2, ensure_ascii=False) + "\n"))
     return files
 
 
@@ -269,6 +273,47 @@ def systemd_unit(settings: Settings, swap_binary: str, swap_config: Path) -> str
     return fill_template("llama-swap.service", EXEC_START=exec_start, HOME=str(Path.home()))
 
 
+def opencode_systemd_unit(
+    lai_bin: Path,
+    work_dir: Path,
+    port: int,
+    *,
+    serve_only: bool = False,
+    no_auth: bool = False,
+    path_env: str = "/usr/local/bin:/usr/bin:/bin",
+) -> str:
+    """systemd --user unit running `lai opencode` so the saved 0600 password
+    is read at start time rather than embedded in the unit file."""
+    parts = [str(lai_bin), "opencode", "--port", str(port)]
+    if serve_only:
+        parts.append("--serve")
+    if no_auth:
+        parts.append("--no-auth")
+    parts.append(str(work_dir))
+    return fill_template(
+        "opencode.service",
+        EXEC_START=shell_join(parts),
+        HOME=str(Path.home()),
+        PATH=path_env,
+    )
+
+
+def mcpo_systemd_unit(
+    lai_bin: Path,
+    port: int,
+    *,
+    path_env: str = "/usr/local/bin:/usr/bin:/bin",
+) -> str:
+    """systemd --user unit running `lai mcpo` against gen/mcpo.json."""
+    exec_start = shell_join([str(lai_bin), "mcpo", "--port", str(port)])
+    return fill_template(
+        "mcpo.service",
+        EXEC_START=exec_start,
+        HOME=str(Path.home()),
+        PATH=path_env,
+    )
+
+
 # ===========================================================================
 # opencode
 # ===========================================================================
@@ -313,6 +358,30 @@ def opencode_model_entry(model: Model) -> dict:
         entry["attachment"] = True
         entry["modalities"] = {"input": ["text", "image"], "output": ["text"]}
     return entry
+
+
+def mcpo_config(registry: Registry) -> dict:
+    """Translate enabled local MCP entries from Settings.opencode_extra into
+    mcpo's `{"mcpServers": ...}` schema so OpenCode and Open WebUI share one
+    source of truth in models.py."""
+    servers: dict[str, dict] = {}
+    mcp = registry.settings.opencode_extra.get("mcp", {})
+    if not isinstance(mcp, dict):
+        return {"mcpServers": servers}
+    for name, spec in mcp.items():
+        if not isinstance(spec, dict) or not spec.get("enabled", True):
+            continue
+        if spec.get("type") != "local":
+            continue
+        cmd = spec.get("command")
+        if not isinstance(cmd, (list, tuple)) or not cmd:
+            continue
+        entry: dict = {"command": str(cmd[0]), "args": [str(a) for a in cmd[1:]]}
+        env = spec.get("environment")
+        if isinstance(env, dict) and env:
+            entry["env"] = {str(k): str(v) for k, v in env.items()}
+        servers[str(name)] = entry
+    return {"mcpServers": servers}
 
 
 def deep_merge(base: dict, override: dict) -> dict:

@@ -298,11 +298,14 @@ the instinct is always to reach for a bigger model first.
   at-rest encryption on an already-encrypted drive,
   `LDR_BOOTSTRAP_ALLOW_UNENCRYPTED=true` uses plain SQLite.
 
-## Next step: research as an opencode tool
+## Research as an MCP tool (OpenCode & Open WebUI)
 
-LDR ships an MCP server (`pip install "local-deep-research[mcp]"`, binary
-`ldr-mcp`) exposing tools such as `quick_research` and `generate_report`. The
-earlier blocker, that `lai gen` would overwrite a hand-edited `opencode.json`, is
-gone: add an entry beside `searxng` in `Settings.opencode_extra["mcp"]`, with an
-absolute path to `.venv-ldr/bin/ldr-mcp` and the `ldr.env` values in its
-`environment`, then `lai gen` and `opencode mcp list`. Not yet done or tested.
+LDR's MCP server (`quick_research`, `generate_report`) is wired into
+`Settings.opencode_extra["mcp"]["ldr"]` in `models.py`, invoked via
+`.venv-ldr/bin/python -m local_deep_research.mcp` (rather than the `ldr-mcp`
+wrapper script, whose shebang can break if the repo moves).
+
+`lai gen` emits it into both `~/.config/opencode/opencode.json` (direct stdio
+MCP for OpenCode) and `gen/mcpo.json` (HTTP bridge for Open WebUI via
+`lai mcpo`; see [remote-access.md](remote-access.md)). Verify in OpenCode with
+`opencode mcp list`.

@@ -1,141 +1,146 @@
-# Remote & phone access
+# Remote & unified workstation access
 
-Access every LAI web surface from your phone over a private, encrypted
-Tailscale network while keeping every backend bound strictly to `127.0.0.1`.
+Access your unified local AI stack—Chat + Vision + Voice (Open WebUI), Coding
+Agent (OpenCode), Deep Research (LDR MCP + optional UI), and `llama-swap` ops—
+from your phone over private Tailscale HTTPS while every backend stays strictly
+on `127.0.0.1`.
 
 ## Architecture
 
-```
-Phone (Tailscale app)
-  │  private WireGuard + Let's Encrypt HTTPS (tailscale serve, NEVER funnel)
-  ▼
-Workstation (<host>.<tailnet>.ts.net)
-  ├── :443  ──► 127.0.0.1:3000   Open WebUI (Docker, chat PWA + vision)
-  │                ├──► 127.0.0.1:9090/v1   llama-swap
-  │                └──► 127.0.0.1:8888      SearXNG (web search)
-  ├── :8443 ──► 127.0.0.1:4096   OpenCode remote (host OR ai-box mode)
-  ├── :5443 ──► 127.0.0.1:5000   Local Deep Research (bin/ldr)
-  └── :9443 ──► 127.0.0.1:9090   llama-swap ops UI (/ui)
-```
+![LAI Unified Local AI Architecture](architecture.png)
 
-SearXNG (`127.0.0.1:8888`) is never exposed to the tailnet; Open WebUI,
-OpenCode, and Local Deep Research call it locally on loopback.
+Internal services (`searxng` `:8888`, `speaches` `:8001`, `mcpo` `:8002`) are
+never exposed to the tailnet—Open WebUI, OpenCode, and LDR talk to them
+strictly on `127.0.0.1`.
 
 ## Ports & auth layers
 
-| Service | Local bind | Tailscale HTTPS URL | App-level auth (beyond Tailscale) |
-|---|---|---|---|
-| **Open WebUI** | `127.0.0.1:3000` | `https://<host>.<tailnet>.ts.net/` | Local account (`ENABLE_SIGNUP=false`) |
-| **OpenCode** | `127.0.0.1:4096` | `https://<host>.<tailnet>.ts.net:8443/` | Pairing token or `OPENCODE_SERVER_PASSWORD` |
-| **Local Deep Research** | `127.0.0.1:5000` | `https://<host>.<tailnet>.ts.net:5443/` | Encrypted-DB login |
-| **`llama-swap` UI** | `127.0.0.1:9090` | `https://<host>.<tailnet>.ts.net:9443/ui` | Tailnet-only for now (see [Deferred hardening](#deferred-hardening)) |
+| Service | Local bind | Managed by | Tailscale HTTPS URL | App-level auth |
+|---|---|---|---|---|
+| **Open WebUI** (Chat + Vision + Voice PWA) | `127.0.0.1:3000` | Docker Compose (`lai stack`) | `https://<host>.<tailnet>.ts.net/` | Local account (`ENABLE_SIGNUP=false`) |
+| **OpenCode** (Coding agent) | `127.0.0.1:4096` | `lai opencode` / hotkey | `https://<host>.<tailnet>.ts.net:8443/` | Basic Auth (`~/.config/lai/opencode.password`) |
+| **Local Deep Research** (optional UI) | `127.0.0.1:5000` | `lai ldr` | `https://<host>.<tailnet>.ts.net:5443/` | Encrypted-DB login |
+| **`llama-swap` UI** (ops) | `127.0.0.1:9090` | `systemd --user` (`lai up`) | `https://<host>.<tailnet>.ts.net:9443/ui` | Tailnet-only (see [Deferred hardening](#deferred-hardening)) |
+| **Speaches** (Whisper STT + Kokoro TTS) | `127.0.0.1:8001` | Docker Compose (`lai stack`) | *(loopback only)* | — |
+| **`mcpo`** (shared MCP bridge) | `127.0.0.1:8002` | `lai mcpo` / hotkey | *(loopback only)* | — |
+| **SearXNG** (meta-search) | `127.0.0.1:8888` | Docker Compose (`lai stack`) | *(loopback only)* | — |
 
-Separate HTTPS ports are used instead of sub-paths (`/chat`, `/ldr`, etc.)
-because several of these apps assume they own `/` and break asset or WebSocket
-paths behind a sub-path prefix.
+Separate HTTPS ports avoid breaking apps that assume they own `/` (asset paths
+and WebSockets).
 
 ## Setup (on the host)
 
-Run the scripts in [host-setup/](../host-setup/README.md) in order:
+### 1. Tailscale + private HTTPS
 
 ```bash
-# 1. Install Tailscale (signed APT repo, no curl | bash)
 bash ~/projects/LAI/host-setup/03-install-tailscale.sh
 sudo tailscale up
 sudo tailscale set --operator="$USER"
 ```
 
-In the [Tailscale Admin Console](https://login.tailscale.com/admin/dns) (**DNS**
-tab), enable **MagicDNS** and **HTTPS Certificates**, and install the
-Tailscale app on your phone (signed in to the same account, with MFA enabled
-on your identity provider).
+In the [Tailscale Admin Console → DNS](https://login.tailscale.com/admin/dns),
+enable **MagicDNS** and **HTTPS Certificates**, then sign into the Tailscale
+app on your phone (with MFA enabled).
+
+### 2. Unified Docker Compose (SearXNG + Open WebUI + Speaches Voice)
 
 ```bash
-# 2. Start Open WebUI on 127.0.0.1:3000 (wired to llama-swap + SearXNG)
-bash ~/projects/LAI/host-setup/04-setup-open-webui.sh
-
-# 3. Publish the four loopback ports over private Tailscale HTTPS
+bash ~/projects/LAI/host-setup/06-migrate-to-compose.sh
 bash ~/projects/LAI/host-setup/05-enable-tailscale-serve.sh
+lai stack status
 ```
 
-After visiting Open WebUI once and creating your admin account, lock down
-signups immediately:
+`06-migrate-to-compose.sh` adopts any existing `searxng/` config and
+`open-webui` Docker volume without losing accounts or chats, starts **Speaches**
+on CPU AVX-512 (0 GB GPU VRAM), and verifies with `ss` that ports `3000`,
+`8001`, and `8888` are strictly `127.0.0.1`.
+
+#### One-time Audio check in Open WebUI (for existing volumes)
+
+Open **Admin Panel → Settings → Audio** and confirm:
+- **Speech-to-Text (STT):** Engine `OpenAI`, Base URL `http://127.0.0.1:8001/v1`,
+  API Key `dummy`, Model `Systran/faster-distil-whisper-large-v3`
+- **Text-to-Speech (TTS):** Engine `OpenAI`, Base URL `http://127.0.0.1:8001/v1`,
+  API Key `dummy`, Model `speaches-ai/Kokoro-82M-v1.0-ONNX`, Voice `af_heart`
+
+### 3. Shared MCP tools (SearXNG + Playwright + LDR in both OpenCode & Open WebUI)
+
+`models.py` defines all three local MCP servers once (`searxng`, `playwright`,
+`ldr`), and `lai gen` emits both `~/.config/opencode/opencode.json` and
+`gen/mcpo.json`:
 
 ```bash
-bash ~/projects/LAI/host-setup/04-setup-open-webui.sh --lock-signups
+bash ~/projects/LAI/host-setup/07-install-mcpo.sh
+lai check && lai gen
+opencode mcp list     # searxng, playwright, ldr
+lai mcpo              # serves http://127.0.0.1:8002/{searxng,playwright,ldr}
 ```
 
-### Installing Open WebUI as a phone app (PWA)
+In Open WebUI (**Admin Panel → Settings → External Tools**), click **`+`** to
+add **OpenAPI** connections (not Streamable HTTP — `mcpo` translates stdio MCP
+to OpenAPI) for `http://127.0.0.1:8002/ldr`, `http://127.0.0.1:8002/searxng`,
+and `http://127.0.0.1:8002/playwright` (ensure your model's Function Calling
+mode is set to **Native**).
 
-1. Connect Tailscale on your phone.
-2. Open `https://<host>.<tailnet>.ts.net/` in Safari (iOS) or Chrome (Android).
-3. **iOS:** Share → **Add to Home Screen**. **Android:** Menu (⋮) → **Install app**.
+### 4. Terminal commands AND desktop hotkeys
 
-Because Tailscale Serve provisions a trusted Let's Encrypt certificate, the
-PWA runs full-screen and allows camera/photo uploads (for vision models like
-`qwen38-27b-*` and `qwen4-35b-*`) and microphone/voice input.
+Both `lai opencode` and `lai mcpo` work directly in any terminal **and** as
+toggleable background services bound to Ubuntu/GNOME hotkeys:
 
-## Day-to-day tips
+```bash
+# Terminal (foreground, Ctrl-C to stop):
+lai opencode ~/projects/foo
+lai mcpo
 
+# Background user services + desktop hotkey toggles (one-time install):
+lai opencode --install-service ~/projects
+lai mcpo --install-service
+bash ~/projects/LAI/host-setup/08-bind-hotkeys.sh
+```
+
+Default GNOME shortcuts (customizable via `--opencode-key` / `--mcpo-key`):
+- `Super+Alt+O` → `lai opencode --toggle` (starts `lai-opencode.service`, waits for `:4096`, opens `http://127.0.0.1:4096/` in your browser + toast; press again to stop)
+- `Super+Alt+M` → `lai mcpo --toggle` (starts `lai-mcpo.service`, waits for `:8002`, opens `http://127.0.0.1:8002/docs` in your browser + toast; press again to stop)
+
+*(Pass `--no-open` to `--toggle` if you only want the service toggled without opening a browser tab.)*
+
+If you prefer either service always-on at login instead of hotkey-toggled:
+```bash
+systemctl --user enable --now lai-opencode
+systemctl --user enable --now lai-mcpo
+```
+
+## Day-to-day workflow
+
+- **One-screen health check:** `lai stack status` (or `lai stack up|down|restart`).
+- **Phone home-screen folder:** Add each URL you use as a PWA (Safari Share →
+  *Add to Home Screen* / Chrome `⋮` → *Install app*) and place them in one
+  "LAI" folder so Chat and OpenCode stay open side-by-side in your app switcher.
 - **Avoid evicting desktop sessions:** Every model in `models.py` runs with
-  `parallel=1`. Because this workstation has two B70 cards (`SYCL0` and
-  `SYCL1`), pick a `SYCL0` model (e.g. `qwen38-27b-c0-mtp` or
-  `nanbeige43-3b-c0`) as your default phone chat model while desktop coding
-  uses `SYCL1` (`qwen4-35b-c1` / `qwen38-27b-c1-mtp`). Both stay resident at
-  once without queueing or evicting each other.
-- **Cold loads:** Open WebUI is configured with `AIOHTTP_CLIENT_TIMEOUT=900`
-  (matching `Settings.health_timeout_s`) so loading an 82 GB model like
-  `qwen38-flash-next-*` or a cold vLLM container does not drop the phone
-  request.
-- **Local Deep Research:** `ldr.env` pins `LDR_WEB_HOST=127.0.0.1` and
-  `LDR_WEB_PORT=5000`. Start `lai ldr` (from any directory) when you want LDR
-  available on `:5443`.
-- **Remote OpenCode:** Run `lai opencode [dir]` (defaults to the current
-  directory) to start `opencode web` on `127.0.0.1:4096` (reachable at `:8443`).
-  On first run it generates a `chmod 600` Basic Auth password at
-  `~/.config/lai/opencode.password` (username: `opencode`) and prints it once so
-  you can save it in your phone's password manager. Use `--show-password`,
-  `--reset-password`, `--serve`, or `--no-auth` as needed.
+  `parallel=1`. Pin your phone's default Open WebUI model to `SYCL0` (e.g.
+  `qwen38-27b-c0-mtp` or `nanbeige43-3b-c0`) while desktop coding uses `SYCL1`
+  (`qwen4-35b-c1` / `qwen38-27b-c1-mtp`). Speaches runs on the CPU (AVX-512), so
+  voice never touches GPU VRAM.
 - **Desktop sleep:** Suspend kills all services and drops Tailscale reachability.
-
-## Remote OpenCode (host vs `ai-box`)
-
-Both modes bind `127.0.0.1:4096` (mutually exclusive) so the phone URL
-`https://<host>.<tailnet>.ts.net:8443/` stays identical:
-
-- **Host mode:** Full access to `~/projects/`, `~/.config/opencode/opencode.json`,
-  and local MCP tools (`searxng`, `playwright`). Carries host-level + `docker`
-  group privileges.
-- **`ai-box` mode:** Runs inside the container sandbox without host `docker`
-  group access, limiting blast radius from remote sessions or hasty phone-screen
-  approvals.
-
-*(Dual-mode launcher script to be added once host `opencode` version and
-`ai-box` invocation flags are confirmed.)*
 
 ## Security model
 
 - **Private tailnet only:** Always use `tailscale serve`, **never**
-  `tailscale funnel` (which opens ports to the public internet).
-- **Loopback enforcement:** Open WebUI runs with `--network=host` +
-  `HOST=127.0.0.1` (not `-p 3000:8080`, which binds `0.0.0.0` and bypasses UFW)
-  and `04-setup-open-webui.sh` aborts if `ss` shows a non-loopback listener.
+  `tailscale funnel` (public internet).
+- **Loopback enforcement:** Every container and local daemon binds strictly to
+  `127.0.0.1`; `06-migrate-to-compose.sh` and `05-enable-tailscale-serve.sh`
+  audit column 4 of `ss -tlnH` to catch accidental `0.0.0.0` listeners.
 - **Secrets out of git:** Runtime secrets live under `~/.config/lai/` with
-  `chmod 600` (`open-webui.secret`, and future OpenCode/llama-swap credentials).
-- **Instant phone revocation:** If your phone is lost or stolen, revoke it in
-  the Tailscale Admin Console to immediately cut off all four services.
+  `chmod 600` (`open-webui.secret`, `opencode.password`).
+- **Instant phone revocation:** Revoke a lost/stolen phone in the Tailscale
+  Admin Console to cut off all endpoints immediately.
 
-## Deferred hardening (TODO)
+## Deferred hardening & follow-ups (TODO)
 
 - [ ] **Add `llama-swap` `apiKeys` authentication (defense-in-depth):**
-  Currently `127.0.0.1:9090` is unauthenticated and relies solely on Tailscale
-  device membership when exposed via `:9443`. To add belt-and-suspenders auth
-  later:
-  1. Generate a random key in `~/.config/lai/llama-swap.key` (`chmod 600`, out
-     of git).
-  2. Emit `apiKeys` in `gen/llama-swap.yaml` (from `Settings` / secret file in
-     `lai/render.py`, keeping secrets out of `models.py`).
-  3. Pass the Bearer token in `lai/proxy.py`, generated `opencode.json`,
-     `bin/ldr`, and `host-setup/04-setup-open-webui.sh`.
-  4. Accessing `https://<host>.<tailnet>.ts.net:9443/ui` will then prompt for
-     HTTP Basic Auth (key as password).
+  Generate a key in `~/.config/lai/llama-swap.key` (`chmod 600`), emit `apiKeys`
+  in `gen/llama-swap.yaml`, and pass the Bearer token in `lai/proxy.py`,
+  `opencode.json`, `bin/ldr`, and `compose.yaml`.
+- [ ] **Dual-mode remote OpenCode (`host` vs `ai-box`):**
+  Add a containerized `ai-box` launch mode on `127.0.0.1:4096` for isolated
+  remote coding without host `docker` group privileges.

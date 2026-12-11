@@ -1,0 +1,15 @@
+# @BANNER@
+[Unit]
+Description=LAI mcpo MCP-to-HTTP bridge for Open WebUI (loopback, managed by lai)
+After=network.target llama-swap.service
+
+[Service]
+Type=simple
+ExecStart=@EXEC_START@
+Restart=on-failure
+RestartSec=5
+Environment=HOME=@HOME@
+Environment=PATH=@PATH@
+
+[Install]
+WantedBy=default.target

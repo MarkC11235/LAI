@@ -27,19 +27,27 @@ def registry_file(environ: dict[str, str] | None = None, hostname: str | None = 
 
 LDR_ENV_FILE = REPO_ROOT / "ldr.env"
 LDR_SCRIPT = REPO_ROOT / "bin/ldr"
+LAI_BIN = REPO_ROOT / "bin/lai"
+COMPOSE_FILE = REPO_ROOT / "compose.yaml"
+MCPO_VENV = REPO_ROOT / ".venv-mcpo"
 
 LAI_CONFIG_DIR = Path.home() / ".config/lai"
 OPENCODE_PASSWORD_FILE = LAI_CONFIG_DIR / "opencode.password"
+OPEN_WEBUI_SECRET_FILE = LAI_CONFIG_DIR / "open-webui.secret"
 
 GEN_DIR = REPO_ROOT / "gen"
 """Everything `lai gen` writes. Never edited by hand; not committed."""
 SWAP_CONFIG = GEN_DIR / "llama-swap.yaml"
 ENV_WRAPPER = GEN_DIR / "llama-env.sh"
 OPENCODE_GENERATED = GEN_DIR / "opencode.json"
+MCPO_CONFIG = GEN_DIR / "mcpo.json"
 PROXY_PIDFILE = GEN_DIR / "llama-swap.pid"
 PROXY_LOG = GEN_DIR / "llama-swap.log"
 
-SYSTEMD_UNIT = Path.home() / ".config/systemd/user/llama-swap.service"
+SYSTEMD_USER_DIR = Path.home() / ".config/systemd/user"
+SYSTEMD_UNIT = SYSTEMD_USER_DIR / "llama-swap.service"
+OPENCODE_SYSTEMD_UNIT = SYSTEMD_USER_DIR / "lai-opencode.service"
+MCPO_SYSTEMD_UNIT = SYSTEMD_USER_DIR / "lai-mcpo.service"
 
 def wrapper_path(gen_dir: Path, model_id: str | None = None) -> Path:
     """The shared wrapper, or the one generated for a model with its own binary."""

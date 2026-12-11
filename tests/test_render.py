@@ -257,5 +257,57 @@ def test_each_model_starts_through_its_own_wrapper(host_for):
         "/repo/gen/llama-env-forked.sh"
 
 
+# --- mcpo config and companion systemd units -------------------------------------
+
+
+def test_mcpo_config_translates_enabled_local_mcps(host_for):
+    reg = make_registry(
+        make_model(id="a"),
+        opencode_extra={
+            "mcp": {
+                "searxng": {
+                    "type": "local",
+                    "command": ["/usr/bin/node", "/opt/searxng.js"],
+                    "enabled": True,
+                    "environment": {"SEARXNG_URL": "http://127.0.0.1:8888"},
+                },
+                "disabled": {
+                    "type": "local",
+                    "command": ["/bin/true"],
+                    "enabled": False,
+                },
+                "remote": {
+                    "type": "remote",
+                    "url": "https://example.invalid/mcp",
+                    "enabled": True,
+                },
+            }
+        },
+    )
+    cfg = render.mcpo_config(reg)
+    assert cfg == {
+        "mcpServers": {
+            "searxng": {
+                "command": "/usr/bin/node",
+                "args": ["/opt/searxng.js"],
+                "env": {"SEARXNG_URL": "http://127.0.0.1:8888"},
+            }
+        }
+    }
+    files = {f.path.name: f for f in render.artifacts(reg, host_for(reg), GEN)}
+    assert "mcpo.json" in files and not files["mcpo.json"].executable
+    assert json.loads(files["mcpo.json"].content) == cfg
+
+
+def test_companion_systemd_units_fill_all_placeholders():
+    oc_unit = render.opencode_systemd_unit(Path("/repo/bin/lai"), Path("/home/u/proj"), 4096)
+    assert "ExecStart=/repo/bin/lai opencode --port 4096 /home/u/proj" in oc_unit
+    assert "@" not in oc_unit
+
+    mcpo_unit = render.mcpo_systemd_unit(Path("/repo/bin/lai"), 8002)
+    assert "ExecStart=/repo/bin/lai mcpo --port 8002" in mcpo_unit
+    assert "@" not in mcpo_unit
+
+
 
 
