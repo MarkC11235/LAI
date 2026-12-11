@@ -61,6 +61,7 @@ def collect_status(
         ("searxng",    f"http://{host}:8888",             f"http://{host}:8888/search?q=test&format=json"),
         ("open-webui", f"http://{host}:3000",             f"http://{host}:3000/health"),
         ("speaches",   f"http://{host}:8001",             f"http://{host}:8001/health"),
+        ("jarvis-tts", f"http://{host}:8003",             f"http://{host}:8003/v1/models"),
         ("mcpo",       f"http://{host}:{mcpo_port}",      f"http://{host}:{mcpo_port}/openapi.json"),
         ("opencode",   f"http://{host}:{opencode_port}",  f"http://{host}:{opencode_port}/"),
         ("ldr",        f"http://{host}:5000",             f"http://{host}:5000/"),

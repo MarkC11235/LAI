@@ -47,7 +47,7 @@ fi
 
 echo "== auditing local listeners (expecting 127.0.0.1 only)"
 non_loopback=false
-for port in 3000 4096 5000 8001 8002 8888 9090; do
+for port in 3000 4096 5000 8001 8002 8003 8888 9090; do
   lines="$(ss -tlnH "sport = :${port}" || true)"
   local_addrs="$(awk '{print $4}' <<<"$lines")"
   if [[ -n "$local_addrs" ]] && grep -qvE '^(127\.0\.0\.1|\[::1\]):' <<<"$local_addrs"; then

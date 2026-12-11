@@ -1,0 +1,27 @@
+# OpenedAI-Speech (Piper CPU) voice map for J.A.R.V.I.S.
+# Weights live in tts/voices/ (gitignored, downloaded by host-setup/09-setup-jarvis-tts.sh).
+#
+# - jarvis    : Laso244/jarvis-piper-checkpoints (20.6h F5-TTS distilled, smoother prosody)
+# - jarvis-v1 : jgkawell/jarvis (raw game audio rips, kept for A/B comparison)
+
+tts-1:
+  jarvis:
+    model: voices/en_GB-jarvis-medium.onnx
+    speaker:
+  jarvis-v1:
+    model: voices/jarvis-high.onnx
+    speaker:
+  alloy:
+    model: voices/en_GB-jarvis-medium.onnx
+    speaker:
+
+tts-1-hd:
+  jarvis:
+    model: voices/en_GB-jarvis-medium.onnx
+    speaker:
+  jarvis-v1:
+    model: voices/jarvis-high.onnx
+    speaker:
+  alloy:
+    model: voices/en_GB-jarvis-medium.onnx
+    speaker:

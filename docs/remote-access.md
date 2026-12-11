@@ -22,6 +22,7 @@ strictly on `127.0.0.1`.
 | **Local Deep Research** (optional UI) | `127.0.0.1:5000` | `lai ldr` | `https://<host>.<tailnet>.ts.net:5443/` | Encrypted-DB login |
 | **`llama-swap` UI** (ops) | `127.0.0.1:9090` | `systemd --user` (`lai up`) | `https://<host>.<tailnet>.ts.net:9443/ui` | Tailnet-only (see [Deferred hardening](#deferred-hardening)) |
 | **Speaches** (Whisper STT + Kokoro TTS) | `127.0.0.1:8001` | Docker Compose (`lai stack`) | *(loopback only)* | — |
+| **`jarvis-tts`** (Piper J.A.R.V.I.S. TTS) | `127.0.0.1:8003` | Docker Compose (`lai stack`) | *(loopback only)* | — |
 | **`mcpo`** (shared MCP bridge) | `127.0.0.1:8002` | `lai mcpo` / hotkey | *(loopback only)* | — |
 | **SearXNG** (meta-search) | `127.0.0.1:8888` | Docker Compose (`lai stack`) | *(loopback only)* | — |
 
@@ -60,8 +61,10 @@ on CPU AVX-512 (0 GB GPU VRAM), and verifies with `ss` that ports `3000`,
 Open **Admin Panel → Settings → Audio** and confirm:
 - **Speech-to-Text (STT):** Engine `OpenAI`, Base URL `http://127.0.0.1:8001/v1`,
   API Key `dummy`, Model `Systran/faster-distil-whisper-large-v3`
-- **Text-to-Speech (TTS):** Engine `OpenAI`, Base URL `http://127.0.0.1:8001/v1`,
-  API Key `dummy`, Model `speaches-ai/Kokoro-82M-v1.0-ONNX`, Voice `af_heart`
+- **Text-to-Speech (TTS — J.A.R.V.I.S.):** Run `bash ~/projects/LAI/host-setup/09-setup-jarvis-tts.sh`,
+  then set Engine `OpenAI`, Base URL `http://127.0.0.1:8003/v1`, API Key `dummy`,
+  Model `tts-1`, Voice `jarvis` *(or point at `:8001/v1` with `speaches-ai/Kokoro-82M-v1.0-ONNX`
+  and `bm_george`/`af_heart` to use Kokoro)*
 
 ### 3. Shared MCP tools (SearXNG + Playwright + LDR in both OpenCode & Open WebUI)
 
@@ -76,7 +79,7 @@ opencode mcp list     # searxng, playwright, ldr
 lai mcpo              # serves http://127.0.0.1:8002/{searxng,playwright,ldr}
 ```
 
-In Open WebUI (**Admin Panel → Settings → External Tools**), click **`+`** to
+In Open WebUI (**Settings → 🔍 `Integrations`** admin tab), click **`+`** to
 add **OpenAPI** connections (not Streamable HTTP — `mcpo` translates stdio MCP
 to OpenAPI) for `http://127.0.0.1:8002/ldr`, `http://127.0.0.1:8002/searxng`,
 and `http://127.0.0.1:8002/playwright` (ensure your model's Function Calling
@@ -145,3 +148,9 @@ systemctl --user enable --now lai-mcpo
 - [ ] **Dual-mode remote OpenCode (`host` vs `ai-box`):**
   Add a containerized `ai-box` launch mode on `127.0.0.1:4096` for isolated
   remote coding without host `docker` group privileges.
+- [ ] **Movie-grade zero-shot J.A.R.V.I.S. TTS (Chatterbox Turbo / F5-TTS):**
+  If Piper's F5-distilled checkpoint (`Laso244/jarvis-piper-checkpoints`) ever
+  feels too synthetic, evaluate a zero-shot voice cloner (e.g. Chatterbox
+  Turbo via OpenAI-compatible `/v1/audio/speech`) from a clean 10–15 s clip —
+  either on CPU (~3–6 s/sentence) or on one B70 via PyTorch XPU (~2–3 GB VRAM,
+  sub-second).

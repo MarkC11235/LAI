@@ -1,6 +1,7 @@
 # Unified loopback-only companion containers for LAI:
 #   - searxng    (127.0.0.1:8888)  meta-search backend
 #   - speaches   (127.0.0.1:8001)  CPU AVX-512 Whisper STT + Kokoro TTS (0 GB GPU VRAM)
+#   - jarvis-tts (127.0.0.1:8003)  Piper CPU J.A.R.V.I.S. TTS (0 GB GPU VRAM)
 #   - open-webui (127.0.0.1:3000)  chat + vision + voice PWA
 #
 # Managed via `lai stack up|down|restart|status` (which loads WEBUI_SECRET_KEY
@@ -32,6 +33,21 @@ services:
       # Physical cores on Ryzen 9 7900X (leave headroom for llama.cpp / OS).
       WHISPER__CPU_THREADS: "8"
       PRELOAD_MODELS: '["Systran/faster-distil-whisper-large-v3","speaches-ai/Kokoro-82M-v1.0-ONNX"]'
+
+  jarvis-tts:
+    image: ghcr.io/matatonic/openedai-speech-min
+    container_name: jarvis-tts
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8003:8000"
+    volumes:
+      - ./tts/voices:/app/voices
+      - ./tts/config:/app/config
+    environment:
+      TTS_HOME: voices
+      HF_HOME: voices
+      PORT: "8000"
+      VOICE_TO_SPEAKER_PATH: config/voice_to_speaker.yaml
 
   open-webui:
     image: ghcr.io/open-webui/open-webui:main
@@ -66,10 +82,10 @@ services:
       AUDIO_STT_OPENAI_API_KEY: "dummy"
       AUDIO_STT_MODEL: "Systran/faster-distil-whisper-large-v3"
       AUDIO_TTS_ENGINE: "openai"
-      AUDIO_TTS_OPENAI_API_BASE_URL: "http://127.0.0.1:8001/v1"
+      AUDIO_TTS_OPENAI_API_BASE_URL: "http://127.0.0.1:8003/v1"
       AUDIO_TTS_OPENAI_API_KEY: "dummy"
-      AUDIO_TTS_MODEL: "speaches-ai/Kokoro-82M-v1.0-ONNX"
-      AUDIO_TTS_VOICE: "af_heart"
+      AUDIO_TTS_MODEL: "tts-1"
+      AUDIO_TTS_VOICE: "jarvis"
 
 volumes:
   # Explicit unprefixed names adopt existing standalone volumes without data loss.
