@@ -28,10 +28,16 @@ function isSafeLinkHref(href: string | null | undefined): boolean {
   );
 }
 
-function isSafeImageSrc(href: string | null | undefined): boolean {
+/**
+ * Only images that load without contacting a third party: same-origin paths and inline
+ * base64 rasters. A remote <img> would fire a GET the moment the message renders, so a
+ * prompt-injected reply could smuggle chat or file contents out in the URL with no click.
+ * Remote images are shown as an ordinary link instead.
+ */
+function isInlineImageSrc(href: string | null | undefined): boolean {
   if (!href) return false;
   const trimmed = href.trim().toLowerCase();
-  if (trimmed.startsWith("https://") || trimmed.startsWith("http://") || trimmed.startsWith("/")) {
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) {
     return true;
   }
   return /^data:image\/(png|jpeg|jpg|webp|gif);base64,/.test(trimmed);
@@ -57,8 +63,12 @@ const safeMarked = new Marked({
     },
     image(token: Tokens.Image): string {
       const alt = escapeHtml(token.text || "");
-      if (!isSafeImageSrc(token.href)) {
-        return alt;
+      if (!isInlineImageSrc(token.href)) {
+        if (!isSafeLinkHref(token.href)) {
+          return alt;
+        }
+        const label = alt || "image";
+        return `<a href="${escapeHtml(token.href)}" target="_blank" rel="noopener noreferrer">[${label}]</a>`;
       }
       const safeHref = escapeHtml(token.href);
       const titleAttr = token.title ? ` title="${escapeHtml(token.title)}"` : "";

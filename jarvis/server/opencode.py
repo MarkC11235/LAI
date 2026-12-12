@@ -89,27 +89,46 @@ class OpenCodeClient:
 
     @staticmethod
     def resolve_project_dir(project: str, projects_root: str) -> str:
+        """Resolve `project` to a directory inside `projects_root`.
+
+        The argument comes from the model, so it is confined to the root:
+        absolute paths, `..` and symlinks that land outside it are refused.
+        Callers check file paths against the result, so this is the boundary
+        that keeps tools from reading the rest of the filesystem.
+        """
+        root = Path(projects_root).expanduser().resolve()
         raw = project.strip()
         if not raw:
-            return str(Path(projects_root).expanduser().resolve())
-        candidate = Path(raw).expanduser()
-        if candidate.is_absolute() and candidate.is_dir():
-            return str(candidate.resolve())
+            return str(root)
 
-        root = Path(projects_root).expanduser()
-        direct = root / raw
-        if direct.is_dir():
-            return str(direct.resolve())
+        def _inside_root(path: Path) -> Path | None:
+            resolved = path.resolve()
+            return resolved if resolved.is_dir() and resolved.is_relative_to(root) else None
+
+        candidate = Path(raw).expanduser()
+        if candidate.is_absolute():
+            inside = _inside_root(candidate)
+            if inside is None:
+                raise OpenCodeError(
+                    f"Project directory '{project}' is outside the projects root ({root})."
+                )
+            return str(inside)
+
+        direct = _inside_root(root / raw)
+        if direct is not None:
+            return str(direct)
 
         # Case-insensitive match inside projects_root
         if root.is_dir():
             lowered = raw.lower()
-            for child in root.iterdir():
-                if child.is_dir() and child.name.lower() == lowered:
-                    return str(child.resolve())
-            for child in root.iterdir():
-                if child.is_dir() and lowered in child.name.lower():
-                    return str(child.resolve())
+            children = sorted(root.iterdir())
+            for matches in (
+                lambda name: name == lowered,
+                lambda name: lowered in name,
+            ):
+                for child in children:
+                    if matches(child.name.lower()) and (inside := _inside_root(child)):
+                        return str(inside)
 
         raise OpenCodeError(
             f"Project directory '{project}' not found (checked exact path and under {root})."

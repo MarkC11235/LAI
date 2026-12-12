@@ -294,8 +294,23 @@ async def respond_coding_permission(
     *,
     thread_id: str | None = None,
 ) -> dict[str, Any]:
+    """Reject a pending permission on the model's behalf; never approve one.
+
+    The model's context holds web pages, search results and file contents, any of
+    which can carry injected instructions, and an approval lets OpenCode run shell
+    commands on the host. So granting stays with a human click in the HUD
+    (POST /api/coding/sessions/{sid}/permissions/{pid}); the model may only refuse.
+    """
+    decision = str(args.get("decision") or "reject")
+    if decision != "reject":
+        return {
+            "ok": False,
+            "error": (
+                "Approving OpenCode permissions requires the user to click Approve in the HUD's "
+                "coding panel. Tell the user the request is waiting there; do not retry."
+            ),
+        }
     sid, directory, _tracked = resolve_coding_session(db, args, thread_id=thread_id)
     pid = str(args["permission_id"])
-    decision = str(args["decision"])
     await opencode.ensure_running()
     return await opencode.reply_permission(sid, pid, decision, directory=directory)

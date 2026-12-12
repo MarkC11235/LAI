@@ -139,6 +139,13 @@ systemctl --user enable --now lai-mcpo
   `chmod 600` (`open-webui.secret`, `opencode.password`).
 - **Instant phone revocation:** Revoke a lost/stolen phone in the Tailscale
   Admin Console to cut off all endpoints immediately.
+- **J.A.R.V.I.S. tool limits:** the model reads web pages and search results, so
+  its tools assume injected instructions. File and git tools only see folders
+  inside `projects_root`. `fetch_webpage` refuses anything that isn't a global
+  unicast address, which includes the tailnet (`100.64.0.0/10`). Rendered chat
+  shows remote images as links instead of loading them. The model can reject an
+  OpenCode permission prompt but never approve one: approval is the **Approve**
+  button in the HUD's coding panel.
 
 ## Deferred hardening & follow-ups (TODO)
 

@@ -19,7 +19,10 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
                 "properties": {
                     "project": {
                         "type": "string",
-                        "description": "Project folder name under projects_root (e.g. 'LAI') or full path.",
+                        "description": (
+                            "Project folder name under projects_root (e.g. 'LAI'), "
+                            "or an absolute path inside it."
+                        ),
                     },
                     "task": {
                         "type": "string",
@@ -117,14 +120,16 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "respond_coding_permission",
             "description": (
-                "Approve ('once' or 'always') or reject ('reject') a pending OpenCode permission prompt."
+                "Reject a pending OpenCode permission prompt. You cannot approve one: approvals "
+                "need the user's own click on Approve in the HUD's coding panel, so when asked to "
+                "approve, point the user there."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "session_id": {"type": "string"},
                     "permission_id": {"type": "string"},
-                    "decision": {"type": "string", "enum": ["once", "always", "reject"]},
+                    "decision": {"type": "string", "enum": ["reject"]},
                 },
                 "required": ["permission_id", "decision"],
             },
@@ -151,7 +156,10 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
                 "properties": {
                     "project": {
                         "type": "string",
-                        "description": "Project folder name under projects_root (e.g. 'LAI') or full path.",
+                        "description": (
+                            "Project folder name under projects_root (e.g. 'LAI'), "
+                            "or an absolute path inside it."
+                        ),
                     },
                     "path": {
                         "type": "string",
@@ -183,7 +191,10 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
                 "properties": {
                     "project": {
                         "type": "string",
-                        "description": "Project folder name under projects_root (e.g. 'LAI') or full path.",
+                        "description": (
+                            "Project folder name under projects_root (e.g. 'LAI'), "
+                            "or an absolute path inside it."
+                        ),
                     },
                     "diff_file": {
                         "type": "string",

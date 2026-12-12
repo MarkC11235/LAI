@@ -57,15 +57,16 @@ _WMO_CODES: dict[int, str] = {
 
 
 def _is_disallowed_ip(addr: str) -> bool:
-    ip = ipaddress.ip_address(addr)
-    return (
-        ip.is_loopback
-        or ip.is_private
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_reserved
-        or ip.is_unspecified
-    )
+    """Anything that is not a globally routable unicast address.
+
+    `is_global` rather than `is_private`: the private ranges omit 100.64.0.0/10
+    (CGNAT), which is where Tailscale puts this host and every tailnet device.
+    IPv4-mapped IPv6 is unwrapped so ::ffff:10.0.0.1 is judged as 10.0.0.1.
+    """
+    ip = ipaddress.ip_address(addr.split("%", 1)[0])
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return not ip.is_global or ip.is_multicast
 
 
 def assert_public_url(url: str) -> str:

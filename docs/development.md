@@ -151,7 +151,17 @@ pytest
 ruff check .
 ```
 
-CI (`.github/workflows/ci.yml`) runs both on Python 3.11 and 3.13.
+CI (`.github/workflows/ci.yml`) runs both on Python 3.11 and 3.14 with only the
+dev extras, so the J.A.R.V.I.S. tests skip there and the job proves `lai` stays
+stdlib-only. Two more jobs cover J.A.R.V.I.S.: `jarvis-server` installs
+`jarvis/server/requirements.txt` and fails if any of its tests skip, and
+`jarvis-web` runs `tsc --noEmit` and a Vite build. Locally:
+
+```bash
+pip install -r jarvis/server/requirements.txt
+pytest -rs tests/test_jarvis_server.py
+(cd jarvis/web && npm ci && npx tsc --noEmit -p .)
+```
 `ruff format` is not enforced: several tables (for example `FIELD_OWNED_FLAGS`)
 are aligned by hand for reading.
 

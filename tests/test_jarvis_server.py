@@ -156,7 +156,7 @@ def test_fastapi_auth_and_settings_endpoints(tmp_path: Path):
 
 def test_read_project_file_and_session_resolution(tmp_path: Path):
     pytest.importorskip("httpx")
-    from jarvis.server.opencode import OpenCodeClient
+    from jarvis.server.opencode import OpenCodeClient, OpenCodeError
     from jarvis.server.tools import ToolRuntime
 
     proj_root = tmp_path / "projects"
@@ -206,6 +206,25 @@ def test_read_project_file_and_session_resolution(tmp_path: Path):
     # Path traversal must be rejected
     with pytest.raises(ValueError, match="outside the project"):
         rt._tool_read_project_file({"project": "DemoRepo", "path": "../../outside.txt"})
+
+    # The project itself is confined to projects_root: absolute paths and symlinked
+    # folders that land outside it would let `path` reach any file on the machine.
+    (tmp_path / "home" / ".ssh").mkdir(parents=True)
+    (tmp_path / "home" / ".ssh" / "id_test").write_text("key")
+    with pytest.raises(OpenCodeError, match="outside the projects root"):
+        rt._tool_read_project_file({"project": str(tmp_path / "home"), "path": ".ssh/id_test"})
+    with pytest.raises(OpenCodeError, match="outside the projects root"):
+        rt._tool_read_project_file({"project": "/", "path": "etc/hostname"})
+    (proj_root / "escape").symlink_to(tmp_path / "home")
+    with pytest.raises(OpenCodeError, match="not found"):
+        rt._tool_read_project_file({"project": "escape", "path": ".ssh/id_test"})
+    with pytest.raises(OpenCodeError, match="not found"):
+        rt._tool_read_project_file({"project": "ESCAPE", "path": ".ssh/id_test"})
+    with pytest.raises(OpenCodeError):
+        rt._tool_read_project_file({"project": "../home", "path": ".ssh/id_test"})
+    # ...while an absolute path inside the root still works.
+    res_abs = rt._tool_read_project_file({"project": str(demo), "path": "hello.py"})
+    assert "1: line1" in res_abs["content"]
 
     # Smart session resolution by thread or project name without explicit session_id
     sid, pdir, _ = rt._resolve_coding_session({}, thread_id=thread["id"])
@@ -420,6 +439,12 @@ def test_fetch_webpage_ssrf_guard_blocks_loopback_and_private_ips():
         "http://10.0.0.1/",
         "http://192.168.1.1/",
         "http://[::1]:9090/",
+        # Tailscale: CGNAT space is neither private nor global, so is_private missed it
+        "https://100.113.45.84:9443/logs",
+        "http://100.100.100.100/",
+        "http://[fd7a:115c:a1e0::1]/",
+        "http://[::ffff:10.0.0.1]/",
+        "http://[::ffff:100.64.0.1]/",
         "file:///etc/passwd",
         "ftp://example.com/file",
     ):
@@ -586,3 +611,42 @@ def test_calendar_and_todo_tools_and_rest_api(tmp_path: Path):
     assert with_done["count"] == 1
 
     assert client.delete(f"/api/todos/{todo['id']}", headers=headers).status_code == 200
+
+
+def test_model_can_reject_but_never_approve_coding_permissions(tmp_path: Path):
+    """An approval lets OpenCode run commands on the host, so only the HUD's own
+    button may grant one; the model's tool is limited to rejecting."""
+    import asyncio
+
+    from jarvis.server.tools import coding
+    from jarvis.server.tools.schemas import BUILTIN_SCHEMAS
+
+    schema = next(s for s in BUILTIN_SCHEMAS if s["function"]["name"] == "respond_coding_permission")
+    assert schema["function"]["parameters"]["properties"]["decision"]["enum"] == ["reject"]
+
+    class FakeOpenCode:
+        def __init__(self) -> None:
+            self.replies: list[tuple[str, str, str]] = []
+
+        async def ensure_running(self) -> None:
+            return None
+
+        async def reply_permission(self, sid, pid, decision, *, directory=None):
+            self.replies.append((sid, pid, decision))
+            return {"ok": True, "permission_id": pid, "decision": decision}
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    oc = FakeOpenCode()
+    for decision in ("once", "always", "ONCE", "approve"):
+        res = asyncio.run(coding.respond_coding_permission(
+            db, oc, {"session_id": "ses_1", "permission_id": "per_1", "decision": decision},
+        ))
+        assert res["ok"] is False
+        assert "Approve in the HUD" in res["error"]
+    assert oc.replies == []
+
+    res = asyncio.run(coding.respond_coding_permission(
+        db, oc, {"session_id": "ses_1", "permission_id": "per_1", "decision": "reject"},
+    ))
+    assert res["ok"] is True
+    assert oc.replies == [("ses_1", "per_1", "reject")]

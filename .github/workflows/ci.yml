@@ -8,6 +8,8 @@ jobs:
   test:
     # Checks and rendering are pure functions of the registry, so the whole
     # suite runs without GPUs, model files, oneAPI, or a running proxy.
+    # Only the dev extras are installed: the J.A.R.V.I.S. tests skip here, which
+    # also proves `lai` itself imports nothing outside the stdlib.
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -20,3 +22,33 @@ jobs:
       - run: pip install -e '.[dev]'
       - run: ruff check .
       - run: pytest -q  # includes shellcheck of the generated scripts (preinstalled on the runner)
+
+  jarvis-server:
+    # The HUD server's own dependencies, so its tests (auth, path confinement,
+    # SSRF guard, permission gating) actually run instead of skipping.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: pip install -e '.[dev]' -r jarvis/server/requirements.txt
+      # -rs lists skips; any skip in this file means a dependency went missing.
+      - run: pytest -q -rs tests/test_jarvis_server.py | tee pytest.out
+      - run: "! grep -q '^SKIPPED' pytest.out"
+
+  jarvis-web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: jarvis/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: jarvis/web/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit -p .
+      - run: npx vite build --outDir "$RUNNER_TEMP/jarvis-dist"
