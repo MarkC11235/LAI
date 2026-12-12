@@ -28,6 +28,7 @@ def registry_file(environ: dict[str, str] | None = None, hostname: str | None = 
 LDR_ENV_FILE = REPO_ROOT / "ldr.env"
 LDR_SCRIPT = REPO_ROOT / "bin/ldr"
 LAI_BIN = REPO_ROOT / "bin/lai"
+NO_OPEN_BIN_DIR = PACKAGE_DIR / "no-open-bin"
 COMPOSE_FILE = REPO_ROOT / "compose.yaml"
 MCPO_VENV = REPO_ROOT / ".venv-mcpo"
 JARVIS_DIR = REPO_ROOT / "jarvis"

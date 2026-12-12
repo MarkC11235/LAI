@@ -96,6 +96,7 @@ export function App() {
   const voiceRef = useRef<VoiceEngine | null>(null);
   const activeThreadIdRef = useRef<string | null>(null);
   const rightRailOpenRef = useRef<boolean>(true);
+  const creatingThreadRef = useRef<boolean>(false);
   const sendRef = useRef<(text: string, images?: string[], spoken?: boolean) => Promise<void>>(
     async () => {},
   );
@@ -224,7 +225,14 @@ export function App() {
         );
       } else if (ev === "thread_deleted" && payload.id) {
         const id = String(payload.id);
-        setThreads((prev) => prev.filter((x) => x.id !== id));
+        setThreads((prev) => {
+          const next = prev.filter((x) => x.id !== id);
+          if (activeThreadIdRef.current === id) {
+            setActiveThreadId(next[0]?.id ?? null);
+            if (!next[0]) setMessages([]);
+          }
+          return next;
+        });
       } else if (ev === "message_added" && payload.message && payload.thread_id) {
         const tid = String(payload.thread_id);
         const msg = payload.message as ChatMessage;
@@ -715,19 +723,33 @@ export function App() {
                 if (found?.model_id) setActiveModelId(found.model_id);
               }}
               onNewThread={async () => {
-                const created = await api.createThread("New Session", settings.default_model);
-                setThreads((prev) => [created, ...prev]);
-                setActiveThreadId(created.id);
-                setActiveModelId(created.model_id);
-                setMessages([]);
+                if (creatingThreadRef.current) return;
+                creatingThreadRef.current = true;
+                try {
+                  const created = await api.createThread("New Session", settings.default_model);
+                  setThreads((prev) =>
+                    prev.some((x) => x.id === created.id) ? prev : [created, ...prev],
+                  );
+                  setActiveThreadId(created.id);
+                  setActiveModelId(created.model_id);
+                  setMessages([]);
+                } finally {
+                  creatingThreadRef.current = false;
+                }
               }}
               onDeleteThread={async (id) => {
-                await api.deleteThread(id);
-                const next = threads.filter((t) => t.id !== id);
-                setThreads(next);
-                if (activeThreadId === id) {
-                  setActiveThreadId(next[0]?.id ?? null);
-                  if (!next[0]) setMessages([]);
+                setThreads((prev) => {
+                  const next = prev.filter((t) => t.id !== id);
+                  if (activeThreadIdRef.current === id) {
+                    setActiveThreadId(next[0]?.id ?? null);
+                    if (!next[0]) setMessages([]);
+                  }
+                  return next;
+                });
+                try {
+                  await api.deleteThread(id);
+                } catch {
+                  /* ignore 404 if already removed from another client */
                 }
               }}
               onSelectModel={(id) => void handleSelectModel(id)}

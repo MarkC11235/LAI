@@ -275,15 +275,17 @@ export function ChatView({
             >
               <span className="thread-title">{t.title}</span>
               <button
+                type="button"
                 className="btn ghost sm"
-                style={{ padding: 2 }}
+                style={{ padding: "4px 6px", flexShrink: 0 }}
                 onClick={(e) => {
+                  e.preventDefault();
                   e.stopPropagation();
                   onDeleteThread(t.id);
                 }}
                 title="Delete thread"
               >
-                <Trash2 size={11} />
+                <Trash2 size={12} />
               </button>
             </div>
           ))}

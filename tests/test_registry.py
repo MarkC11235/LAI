@@ -12,14 +12,8 @@ from lai import LaiError, checks, paths, registry
 # Clients (opencode sessions, ldr.env, scripts) refer to these keys. Changing
 # this set should be a deliberate edit to this test, never a side effect.
 ROUTING_KEYS = {
-    "qwen38-vllm",
     "qwen38-flash-next-medium",
     "qwen38-flash-next-low",
-    "qwen38-27b-c0-mtp-xhigh",
-    "qwen38-27b-c1-mtp-xhigh",
-    "qwen38-27b-c0-mtp",
-    "qwen38-27b-c1-mtp",
-    "qwen36-moe-c1-mtp",
     "qwen4-35b-c0",
     "qwen4-35b-c0-low",
     "qwen4-35b-c1",
@@ -52,14 +46,14 @@ def test_default_models_are_single_card(repo_registry):
 
 
 def test_same_weights_variants_differ_only_where_intended(repo_registry):
-    c0 = repo_registry.get("qwen38-27b-c0-mtp")
-    c1 = repo_registry.get("qwen38-27b-c1-mtp")
-    xhigh = repo_registry.get("qwen38-27b-c1-mtp-xhigh")
+    c0 = repo_registry.get("qwen4-35b-c0")
+    c1 = repo_registry.get("qwen4-35b-c1")
+    low = repo_registry.get("qwen4-35b-c1-low")
     assert (c0.device, c1.device) == ("SYCL0", "SYCL1")
-    assert xhigh.request_params["chat_template_kwargs"]["reasoning_effort"] == "xhigh"
+    assert low.request_params["chat_template_kwargs"]["reasoning_effort"] == "low"
     ignore = {"id", "name", "device", "request_params"}
     assert {k: v for k, v in vars(c1).items() if k not in ignore} == \
-           {k: v for k, v in vars(xhigh).items() if k not in ignore}
+           {k: v for k, v in vars(low).items() if k not in ignore}
 
 
 def test_mcp_search_is_generated(repo_registry):

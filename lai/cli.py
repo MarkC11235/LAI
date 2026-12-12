@@ -481,6 +481,13 @@ def cmd_opencode(app: App, args: argparse.Namespace) -> int:
         term.warn(f"llama-swap is not answering on {app.proxy.base_url}; start it with `lai up`")
 
     argv = opencode_argv(binary, host=settings.listen_host, port=args.port, serve_only=args.serve)
+    # `opencode web` auto-launches the system browser via `xdg-open` with no built-in
+    # flag to disable it. Suppress that under systemd (INVOCATION_ID) or --no-open so
+    # waking OpenCode from J.A.R.V.I.S. stays inside the HUD instead of opening a browser tab.
+    if getattr(args, "no_open", False) or "INVOCATION_ID" in env:
+        existing_path = env.get("PATH", "/usr/local/bin:/usr/bin:/bin")
+        env["PATH"] = f"{paths.NO_OPEN_BIN_DIR}:{existing_path}"
+        env["BROWSER"] = "/bin/true"
     term.info(f"starting OpenCode in {target_dir} on http://{settings.listen_host}:{args.port}")
     print(f"{term.DIM}{render.shell_join(argv)}{term.RESET}\n", flush=True)
     os.chdir(target_dir)

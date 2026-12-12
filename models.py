@@ -29,8 +29,8 @@ SETTINGS = Settings(
     oneapi_setvars=Path("/opt/intel/oneapi/setvars.sh"),
     # 2x Arc Pro B70. SYCL0 drives the display and loses ~1 GiB.
     cards={"SYCL0": 31.0, "SYCL1": 32.0},
-    default_model="qwen38-27b-c1-mtp",
-    small_model="qwen38-27b-c1-mtp",  # session titles; local so nothing leaves the box
+    default_model="qwen4-35b-c1",
+    small_model="qwen4-35b-c0-low",  # session titles on SYCL0 so SYCL1 stays unblocked
     opencode_extra={
         # Web search through the SearXNG container on :8888 (docs/deep-research.md).
         # Direct node invocation with absolute paths: opencode spawns this as a
@@ -79,7 +79,7 @@ SETTINGS = Settings(
                     "LDR_LLM_PROVIDER": "openai_endpoint",
                     "LDR_LLM_OPENAI_ENDPOINT_URL": "http://127.0.0.1:9090/v1",
                     "LDR_LLM_OPENAI_ENDPOINT_API_KEY": "dummy",
-                    "LDR_LLM_MODEL": "qwen38-27b-c1-mtp",
+                    "LDR_LLM_MODEL": "qwen4-35b-c1",
                     "LDR_SEARCH_TOOL": "searxng",
                     "LDR_SEARCH_ENGINE_WEB_SEARXNG_DEFAULT_PARAMS_INSTANCE_URL": "http://127.0.0.1:8888",
                     "LDR_DATA_DIR": str(REPO_ROOT / "ldr-data"),
@@ -114,10 +114,6 @@ QWEN_THINKING_SAMPLER = {
 # legible; the ceiling bounds prefill cost per image.
 IMAGE_TOKEN_ARGS = ["--image-min-tokens", "1024", "--image-max-tokens", "2048"]
 
-# Speculative decoding from the GGUF's own MTP head. Draft length 2: longer
-# drafts from a single MTP layer lose acceptance faster than they gain tokens.
-MTP_ARGS = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "2"]
-
 
 def effort(level: str) -> dict:
     """Per-request reasoning effort, injected by llama-swap into the chat template.
@@ -128,95 +124,6 @@ def effort(level: str) -> dict:
     """
     return {"chat_template_kwargs": {"reasoning_effort": level}}
 
-
-# ===========================================================================
-# Qwen3.8-27B, vLLM XPU (GPTQ-Int4 with MTP speculative decoding)
-# ===========================================================================
-
-QWEN38_VLLM = Model(
-    id="qwen38-vllm",
-    name="Qwen3.8-27B GPTQ-Int4 · vLLM XPU · MTP2",
-    engine="vllm",
-    # Safetensors, not GGUF: llama.cpp's converter drops the mtp.* tensors
-    # this checkpoint exists for. SergiioB's GPTQ-Int4, mtp.* at BF16, rev 9d189a60.
-    weights="Qwen3.8-27B-GPTQ-Int4-MTP/model.safetensors.index.json",
-    context=65536,
-    max_output=32768,
-    # What vLLM claims, not the 16.6 GB of weights: it takes
-    # gpu-memory-utilization of the card at load and holds it.
-    vram_gb=28,
-    # Card 0 on purpose: vLLM's all-or-nothing claim would make it exclusive
-    # with the SYCL1 models. The launcher's ZE_AFFINITY_MASK=0 must agree.
-    device="SYCL0",
-    ttl=3600,  # cold start is ~93 s without the compile cache, 12.7 s with it
-    reasoning_field="reasoning",  # vLLM's field name, not "reasoning_content"
-    # No llama-server CLI to map a sampler onto, so it rides in every request.
-    request_params={"temperature": 1.0, "top_p": 0.95, "top_k": 20},
-    notes=(
-        "vLLM in Docker, not llama.cpp. Confirm 'XPUwNa16LinearKernel for "
-        "AutoGPTQLinearMethod' in the startup log: without it the XMX integer path "
-        "is off and the server runs at half speed with no error. MTP needs the two "
-        "patches in vendor/vllm-xpu-mtp. GPTQ-Int4 quality vs the GGUF is unverified."
-    ),
-    # Plain bash. The generated header defines MODEL_ID, MODEL_DIR, CONTEXT and
-    # REPO_ROOT; the image is pinned by digest because the MTP patches target it.
-    launcher=r"""
-PORT="${1:?usage: $0 PORT}"
-IMAGE=vllm/vllm-openai-xpu@sha256:f01e24f6c7ff01f1e0662234255a1372297d1dbd89d003cf13c8fad3eab1ba4f
-CONTAINER="vllm-$MODEL_ID"
-PATCHES="$REPO_ROOT/vendor/vllm-xpu-mtp"
-
-# MTP on B70 needs two monkeypatches to the nightly image (docs/findings.md).
-for patch in patch_mtp_nightly.py patch_mtp_boundary.py; do
-  if [[ ! -r "$PATCHES/$patch" ]]; then
-    echo "FATAL: $PATCHES/$patch missing; see vendor/vllm-xpu-mtp/README.md" >&2
-    exit 1
-  fi
-done
-
-# A SIGKILLed run leaves the container name taken, and the next start fails
-# with a name conflict that looks nothing like the real problem.
-docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
-
-serve_args=(
-  /model
-  --served-model-name "$MODEL_ID"
-  --max-model-len "$CONTEXT"
-  --port 8000
-  --quantization gptq --dtype float16
-  --kv-cache-dtype fp8
-  --gpu-memory-utilization 0.88     # 0.90 without MTP; the draft buffers need the rest
-  --max-num-seqs 8 --max-num-batched-tokens 8192
-  --language-model-only
-  --enable-auto-tool-choice
-  --tool-call-parser qwen3_coder    # Qwen3.8 emits XML tool calls; "hermes" leaves them in content
-  --reasoning-parser qwen3
-  --speculative-config '{"method":"mtp","num_speculative_tokens":2}'
-)
-
-# /dev/dri is both a device and a bind mount: oneCCL opens it by path and dies
-# in ze_fd_manager without the mount, even at tensor-parallel size 1.
-exec docker run --rm --name "$CONTAINER" \
-  --device /dev/dri -v /dev/dri:/dev/dri:ro \
-  --group-add "$(stat -c %g /dev/dri/renderD128)" \
-  -v "$MODEL_DIR/Qwen3.8-27B-GPTQ-Int4-MTP:/model:ro" \
-  -v "$HOME/.cache/vllm-xpu:/cache" \
-  -v "$PATCHES:/patches:ro" \
-  -p "127.0.0.1:$PORT:8000" \
-  -e VLLM_CACHE_ROOT=/cache \
-  -e VLLM_TARGET_DEVICE=xpu \
-  -e ZE_FLAT_DEVICE_HIERARCHY=COMPOSITE \
-  -e ZE_AFFINITY_MASK=0 \
-  -e B70_MTP_BF16_DRAFT=1 \
-  -e VLLM_XPU_ENABLE_XPU_GRAPH=1 \
-  -e PYTORCH_ALLOC_CONF=expandable_segments:True \
-  --entrypoint bash "$IMAGE" \
-  -lc 'set -e
-       python /patches/patch_mtp_nightly.py
-       python /patches/patch_mtp_boundary.py
-       exec vllm serve "$@"' vllm-serve "${serve_args[@]}"
-""",
-)
 
 # ===========================================================================
 # Qwen3.8 Flash-Next 125B-A6B (arch qwen4exp), UD-IQ3_XXS, both cards
@@ -260,54 +167,6 @@ def flash_next(level: str) -> Model:
         ),
     )
 
-
-# ===========================================================================
-# Qwen3.8-27B (dense), UD-Q5_K_XL, one card, MTP speculative decoding
-# ===========================================================================
-
-
-def qwen38_27b(card: str, level: str) -> Model:
-    """The same 21 GB model pinned to either card, so two can run at once
-    (e.g. an orchestrator and a subagent). Medium effort carries no suffix."""
-    suffix = "" if level == "medium" else f"-{level}"
-    return Model(
-        id=f"qwen38-27b-c{card[-1]}-mtp{suffix}",
-        name=f"Qwen3.8-27B Q5_K_XL · {card} · MTP · {level}",
-        weights="Qwen3.8-27B/Qwen3.8-27B-UD-Q5_K_XL.gguf",
-        mmproj="Qwen3.8-27B/mmproj-F16.gguf",
-        vision=True,
-        context=65536,
-        max_output=32768,
-        vram_gb=21,
-        device=card,
-        reasoning_field="reasoning_content",
-        sampler=QWEN_THINKING_SAMPLER,
-        request_params=effort(level),
-        extra_args=[*MTP_ARGS, *IMAGE_TOKEN_ARGS],
-        notes=(
-            "MTP drafting combined with image input is untested; if vision output looks "
-            "wrong, compare against a run without MTP_ARGS at temp 0."
-        ),
-    )
-
-
-# ===========================================================================
-# Qwen3.6-35B-A3B (MoE), UD-Q4_K_XL, one card, MTP
-# ===========================================================================
-
-QWEN36_MOE = Model(
-    id="qwen36-moe-c1-mtp",
-    name="Qwen3.6-35B-A3B Q4_K_XL · SYCL1 · MTP",
-    weights="Qwen3.6-35B-A3B-MTP/UD-Q4_K_XL/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
-    context=32768,
-    max_output=16384,
-    vram_gb=21,
-    device="SYCL1",
-    reasoning_field="reasoning_content",
-    sampler=QWEN_THINKING_SAMPLER,
-    request_params=effort("medium"),
-    extra_args=MTP_ARGS,
-)
 
 # ===========================================================================
 # Qwen4-35B-A3B (MoE, arch qwen4exp), UD-Q4_K_XL, one card, sparse attention
@@ -462,14 +321,8 @@ NANBEIGE43_3B = Model(
 # ===========================================================================
 
 MODELS: list[Model] = [
-    QWEN38_VLLM,
     flash_next("medium"),
     flash_next("low"),
-    qwen38_27b("SYCL0", "xhigh"),
-    qwen38_27b("SYCL1", "xhigh"),
-    qwen38_27b("SYCL0", "medium"),
-    qwen38_27b("SYCL1", "medium"),
-    QWEN36_MOE,
     qwen4_35b("SYCL0", "high"),
     qwen4_35b("SYCL0", "low"),
     qwen4_35b("SYCL1", "high"),

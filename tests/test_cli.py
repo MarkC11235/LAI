@@ -251,12 +251,14 @@ def test_opencode_no_auth_strips_password_and_serve_flag(app, tmp_path, monkeypa
     args = argparse.Namespace(
         dir=str(tmp_path), port=4097, serve=True, no_auth=True,
         show_password=False, set_password=False, reset_password=False,
-        install_service=False, toggle=False,
+        install_service=False, toggle=False, no_open=True,
     )
     cli.cmd_opencode(app, args)
     _, argv, env = exec_call[0]
     assert argv == [str(fake_bin), "serve", "--hostname", "127.0.0.1", "--port", "4097"]
     assert "OPENCODE_SERVER_PASSWORD" not in env
+    assert env["PATH"].startswith(str(cli.paths.NO_OPEN_BIN_DIR) + ":")
+    assert env["BROWSER"] == "/bin/true"
 
 
 def test_opencode_refuses_proxy_port_and_missing_dir(app, tmp_path):

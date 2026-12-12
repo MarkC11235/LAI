@@ -1,0 +1,5 @@
+#!/bin/sh
+# No-op xdg-open shim used by `lai opencode` under systemd / --no-open so
+# `opencode web` serves its UI on loopback without popping open a browser tab
+# outside the J.A.R.V.I.S. desktop HUD.
+exit 0
