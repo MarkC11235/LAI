@@ -1,13 +1,22 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { marked } from "marked";
 import {
+  ArrowDown,
   Check,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Cpu,
+  FileCode2,
   FolderGit2,
-  Play,
+  Plus,
   RefreshCw,
+  Search,
   Send,
   ShieldAlert,
   Square,
+  Terminal,
+  Wrench,
   X,
 } from "lucide-react";
 import { api } from "../api";
@@ -27,6 +36,145 @@ interface CodingSessionPanelProps {
   onNotify: (text: string, kind?: "info" | "ok" | "error") => void;
 }
 
+type ToolPart = NonNullable<CodingSessionDetail["messages"][number]["parts"]>[number];
+
+function repoName(dir: string | undefined | null): string {
+  if (!dir) return "workspace";
+  const parts = dir.replace(/\/+$/, "").split("/");
+  return parts[parts.length - 1] || dir;
+}
+
+function fmtAgo(ts: number | undefined): string {
+  if (!ts) return "";
+  const secs = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+  if (secs < 45) return "just now";
+  if (secs < 3600) return `${Math.floor(secs / 60)}m ago`;
+  if (secs < 86400) return `${Math.floor(secs / 3600)}h ago`;
+  return `${Math.floor(secs / 86400)}d ago`;
+}
+
+function summarizeToolInput(tool: string, input: unknown): string {
+  if (!input || typeof input !== "object") return "";
+  const obj = input as Record<string, unknown>;
+  const path = obj.filePath ?? obj.file_path ?? obj.path ?? obj.pattern;
+  if (typeof path === "string" && path.trim()) return path.trim();
+  if (tool === "bash" && typeof obj.command === "string") {
+    return obj.command.trim().split("\n")[0].slice(0, 88);
+  }
+  if (typeof obj.description === "string" && obj.description.trim()) {
+    return obj.description.trim().slice(0, 88);
+  }
+  return "";
+}
+
+function formatToolInputBody(tool: string, input: unknown): string | null {
+  if (input === undefined || input === null) return null;
+  if (typeof input === "string") return input.trim() || null;
+  if (typeof input !== "object") return String(input);
+  const obj = input as Record<string, unknown>;
+
+  if (tool === "bash" && typeof obj.command === "string") {
+    return `$ ${obj.command}`;
+  }
+  if (tool === "write" && typeof obj.content === "string") {
+    const header = obj.filePath || obj.path ? `# ${String(obj.filePath || obj.path)}\n\n` : "";
+    const text = obj.content;
+    return header + (text.length > 4000 ? `${text.slice(0, 4000)}\n... [truncated ${text.length - 4000} chars]` : text);
+  }
+  if (tool === "edit" && (typeof obj.oldString === "string" || typeof obj.newString === "string")) {
+    const pathLine = obj.filePath || obj.path ? `# ${String(obj.filePath || obj.path)}\n` : "";
+    const oldStr = typeof obj.oldString === "string" ? obj.oldString : "";
+    const newStr = typeof obj.newString === "string" ? obj.newString : "";
+    return `${pathLine}--- old\n${oldStr.slice(0, 1800)}\n+++ new\n${newStr.slice(0, 1800)}`;
+  }
+
+  try {
+    const pretty = JSON.stringify(obj, null, 2);
+    if (!pretty || pretty === "{}") return null;
+    return pretty.length > 3500 ? `${pretty.slice(0, 3500)}\n... [truncated]` : pretty;
+  } catch {
+    return String(input);
+  }
+}
+
+function ToolCallRow({
+  part,
+  expanded,
+  onToggle,
+}: {
+  part: ToolPart;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  const tool = part.tool || "tool";
+  const status = part.state?.status || "running";
+  const title = part.state?.title || summarizeToolInput(tool, part.state?.input);
+  const inputText = expanded ? formatToolInputBody(tool, part.state?.input) : null;
+  const outputText = expanded && part.state?.output ? String(part.state.output) : null;
+  const errorText = expanded && part.state?.error ? String(part.state.error) : null;
+
+  const statusTone =
+    status === "completed" ? "emerald" : status === "error" ? "crimson" : "amber";
+  const isFileTool = ["write", "edit", "read", "patch", "multiedit"].includes(tool.toLowerCase());
+  const isShellTool = ["bash", "shell", "exec"].includes(tool.toLowerCase());
+
+  return (
+    <div className={`agent-tool-row ${expanded ? "open" : ""} ${status === "error" ? "err" : ""}`}>
+      <button type="button" className="agent-tool-trigger" onClick={onToggle}>
+        <span className="agent-tool-chevron">
+          {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        </span>
+        <span className="agent-tool-icon">
+          {isFileTool ? <FileCode2 size={12} /> : isShellTool ? <Terminal size={12} /> : <Wrench size={12} />}
+        </span>
+        <span className="agent-tool-name">{tool}</span>
+        <span className={`pill ${statusTone}`} style={{ fontSize: 9, padding: "1px 6px" }}>
+          {status}
+        </span>
+        {title && (
+          <span className="agent-tool-title" title={title}>
+            {title}
+          </span>
+        )}
+      </button>
+
+      {expanded && (
+        <div className="agent-tool-body">
+          {inputText && (
+            <div className="agent-tool-section">
+              <div className="agent-tool-section-label">INPUT</div>
+              <pre className="agent-tool-pre">{inputText}</pre>
+            </div>
+          )}
+          {outputText && (
+            <div className="agent-tool-section">
+              <div className="agent-tool-section-label">OUTPUT</div>
+              <pre className="agent-tool-pre">
+                {outputText.length > 4000
+                  ? `${outputText.slice(0, 4000)}\n... [truncated ${outputText.length - 4000} chars]`
+                  : outputText}
+              </pre>
+            </div>
+          )}
+          {errorText && (
+            <div className="agent-tool-section">
+              <div className="agent-tool-section-label" style={{ color: "var(--crimson)" }}>
+                ERROR
+              </div>
+              <pre className="agent-tool-pre err">{errorText}</pre>
+            </div>
+          )}
+          {!inputText && !outputText && !errorText && (
+            <div style={{ fontSize: 11, color: "var(--text-dim)", fontFamily: "var(--font-mono)" }}>
+              No input or output payload recorded for this tool call.
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function CodingSessionPanel({
   settings,
   models,
@@ -41,12 +189,17 @@ export function CodingSessionPanel({
   const [detail, setDetail] = useState<CodingSessionDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // New session form
+  // Left sidebar filter & new session drawer
+  const [sessionFilter, setSessionFilter] = useState("");
   const [newOpen, setNewOpen] = useState(false);
   const [projectInput, setProjectInput] = useState("");
   const [taskInput, setTaskInput] = useState("");
   const [codingModel, setCodingModel] = useState(settings.default_coding_model);
   const [creating, setCreating] = useState(false);
+
+  // Transcript controls: controlled tool dropdown state + smart auto-scroll
+  const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
+  const [showJumpBottom, setShowJumpBottom] = useState(false);
 
   // Follow-up control
   const [followUp, setFollowUp] = useState("");
@@ -56,6 +209,9 @@ export function CodingSessionPanel({
   const selectedIdRef = useRef<string | null>(selectedId);
   const listInFlightRef = useRef(false);
   const detailInFlightRef = useRef(false);
+  const transcriptRef = useRef<HTMLDivElement | null>(null);
+  const stickToBottomRef = useRef(true);
+  const lastScrolledSessionRef = useRef<string | null>(null);
   selectedIdRef.current = selectedId;
 
   // Sync coding model whenever user switches the SYCL1 Coding Agent model in the right sidebar
@@ -66,6 +222,14 @@ export function CodingSessionPanel({
   useEffect(() => {
     if (initialSessionId) setSelectedId(initialSessionId);
   }, [initialSessionId]);
+
+  const scrollTranscriptToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
+    const el = transcriptRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+    stickToBottomRef.current = true;
+    setShowJumpBottom(false);
+  }, []);
 
   const refreshList = useCallback(async () => {
     if (listInFlightRef.current) return;
@@ -95,7 +259,9 @@ export function CodingSessionPanel({
     detailInFlightRef.current = true;
     try {
       const d = await api.codingSessionDetail(id);
-      setDetail(d);
+      if (selectedIdRef.current === id) {
+        setDetail(d);
+      }
     } catch {
       /* session might be offline */
     } finally {
@@ -113,8 +279,40 @@ export function CodingSessionPanel({
   }, [refreshList, refreshDetail]);
 
   useEffect(() => {
-    if (selectedId) void refreshDetail(selectedId);
+    if (!selectedId) return;
+    stickToBottomRef.current = true;
+    lastScrolledSessionRef.current = null;
+    setExpandedTools({});
+    setShowJumpBottom(false);
+    void refreshDetail(selectedId);
   }, [selectedId, refreshDetail]);
+
+  // Snap to latest message whenever a session loads, and keep following if user is near bottom
+  const msgCount = detail?.messages.length ?? 0;
+  const lastMsgParts = detail?.messages[msgCount - 1]?.parts?.length ?? 0;
+  useEffect(() => {
+    if (!detail || !selectedId || detail.id !== selectedId) return;
+    const isFirstPaintForSession = lastScrolledSessionRef.current !== selectedId;
+    if (isFirstPaintForSession) {
+      lastScrolledSessionRef.current = selectedId;
+      requestAnimationFrame(() => scrollTranscriptToBottom("auto"));
+    } else if (stickToBottomRef.current) {
+      requestAnimationFrame(() => scrollTranscriptToBottom("smooth"));
+    }
+  }, [detail, selectedId, msgCount, lastMsgParts, scrollTranscriptToBottom]);
+
+  const handleTranscriptScroll = () => {
+    const el = transcriptRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const atBottom = distanceFromBottom < 120;
+    stickToBottomRef.current = atBottom;
+    setShowJumpBottom(!atBottom && el.scrollHeight > el.clientHeight + 200);
+  };
+
+  const toggleTool = (key: string) => {
+    setExpandedTools((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
 
   const handleCreate = async () => {
     if (!projectInput.trim() || !taskInput.trim()) return;
@@ -144,6 +342,7 @@ export function CodingSessionPanel({
   const handleFollowUp = async () => {
     if (!selectedId || !followUp.trim()) return;
     setSending(true);
+    stickToBottomRef.current = true;
     try {
       await api.sendCodingMessage(selectedId, followUp.trim(), codingModel);
       setFollowUp("");
@@ -184,333 +383,437 @@ export function CodingSessionPanel({
     }
   };
 
+  const permsBySession = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of permissions) {
+      const sid = p.sessionID || "";
+      if (sid) map.set(sid, (map.get(sid) ?? 0) + 1);
+    }
+    return map;
+  }, [permissions]);
+
+  const activeCount = useMemo(
+    () => sessions.filter((s) => s.status?.type && s.status.type !== "idle").length,
+    [sessions],
+  );
+
+  const filteredSessions = useMemo(() => {
+    const q = sessionFilter.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter(
+      (s) =>
+        s.title.toLowerCase().includes(q) ||
+        (s.project_dir || "").toLowerCase().includes(q) ||
+        (s.model_id || "").toLowerCase().includes(q),
+    );
+  }, [sessions, sessionFilter]);
+
   const selectedSummary = sessions.find((s) => s.id === selectedId) ?? null;
 
   return (
     <div className="coding-layout">
-      {/* Left: Session List & Launcher */}
-      <div className="coding-list">
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-          <span className="pill amber">
-            <span className={`hud-dot ${opencodeUp ? "emerald" : "off"}`} />
-            OPENCODE {opencodeUp ? "ONLINE" : "STANDBY"}
-          </span>
-          <div style={{ display: "flex", gap: 4 }}>
-            <button className="btn ghost sm" onClick={() => void refreshList()} title="Refresh">
-              <RefreshCw size={12} />
-            </button>
-            <button className="btn primary sm" onClick={() => setNewOpen((v) => !v)}>
-              <Play size={11} /> New
-            </button>
-          </div>
-        </div>
-
-        {!opencodeUp && (
-          <div className="hud-card" style={{ fontSize: 12, color: "var(--text-muted)" }}>
-            OpenCode (:4096) is in standby. Starting a new session wakes it automatically on SYCL1.
-            <button
-              type="button"
-              className="btn sm amber"
-              style={{ marginTop: 8, width: "100%" }}
-              disabled={waking}
-              onClick={async () => {
-                setWaking(true);
-                onNotify("Starting OpenCode (:4096)...", "info");
-                try {
-                  await api.controlService("opencode", "start");
-                  onNotify("OpenCode started", "ok");
-                  setTimeout(() => void refreshList(), 1200);
-                } catch (err) {
-                  onNotify(`OpenCode start failed: ${err instanceof Error ? err.message : String(err)}`, "error");
-                } finally {
-                  setWaking(false);
-                }
-              }}
-            >
-              {waking ? "Starting OpenCode..." : "Wake OpenCode Now"}
-            </button>
-          </div>
-        )}
-
-        {newOpen && (
-          <div className="hud-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <div className="hud-label" style={{ marginBottom: 0 }}>
-              <span>DISPATCH CODING AGENT</span>
-            </div>
-            <div>
-              <div style={{ fontSize: 10, color: "var(--text-muted)", marginBottom: 3 }}>
-                Project (under {settings.projects_root} or full path)
-              </div>
-              <input
-                className="input"
-                list="jarvis-projects-list"
-                value={projectInput}
-                onChange={(e) => setProjectInput(e.target.value)}
-                placeholder="LAI"
-              />
-              <datalist id="jarvis-projects-list">
-                {projects.map((p) => (
-                  <option key={p.path} value={p.name} />
-                ))}
-              </datalist>
-            </div>
-            <div>
-              <div style={{ fontSize: 10, color: "var(--text-muted)", marginBottom: 3 }}>
-                Model (prefer SYCL1 so SYCL0 JARVIS stays hot)
-              </div>
-              <select
-                className="select"
-                value={codingModel}
-                onChange={(e) => setCodingModel(e.target.value)}
-              >
-                {models.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    [{m.device}] {m.id}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <textarea
-              className="textarea"
-              rows={3}
-              value={taskInput}
-              onChange={(e) => setTaskInput(e.target.value)}
-              placeholder="Describe the engineering task..."
-            />
-            <button className="btn primary" onClick={() => void handleCreate()} disabled={creating}>
-              {creating ? "Initializing..." : "Launch Session"}
-            </button>
-          </div>
-        )}
-
-        {permissions.length > 0 && (
-          <div className="hud-card" style={{ borderColor: "rgba(255,77,94,0.5)" }}>
-            <div className="hud-label" style={{ color: "var(--crimson)" }}>
-              <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                <ShieldAlert size={12} /> {permissions.length} PERMISSION(S) WAITING
-              </span>
-            </div>
-            {permissions.map((perm) => (
-              <div key={perm.id} style={{ fontSize: 11, marginBottom: 8 }}>
-                <div style={{ fontFamily: "var(--font-mono)", color: "var(--text-main)" }}>
-                  {perm.title || perm.permission || perm.id}
-                </div>
-                <div style={{ display: "flex", gap: 5, marginTop: 5 }}>
-                  <button
-                    className="btn sm primary"
-                    onClick={() => void handlePermission(perm.sessionID || selectedId || "", perm.id, "once")}
-                  >
-                    <Check size={11} /> Once
-                  </button>
-                  <button
-                    className="btn sm amber"
-                    onClick={() => void handlePermission(perm.sessionID || selectedId || "", perm.id, "always")}
-                  >
-                    Always
-                  </button>
-                  <button
-                    className="btn sm danger"
-                    onClick={() => void handlePermission(perm.sessionID || selectedId || "", perm.id, "reject")}
-                  >
-                    <X size={11} /> Deny
-                  </button>
+      {/* Left: Stark Coding Agent Sidebar */}
+      <aside className="coding-list">
+        <div className="coding-list-header">
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+              <span className={`hud-dot ${opencodeUp ? "emerald" : "off"}`} />
+              <div style={{ minWidth: 0 }}>
+                <div className="coding-list-brand">OPENCODE AGENTS</div>
+                <div className="coding-list-sub">
+                  {opencodeUp
+                    ? `${activeCount} running · ${sessions.length} total`
+                    : "Standby (:4096)"}
                 </div>
               </div>
-            ))}
-          </div>
-        )}
-
-        {error && (
-          <div style={{ fontSize: 11, color: "var(--crimson)", fontFamily: "var(--font-mono)" }}>{error}</div>
-        )}
-
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {sessions.map((s) => {
-            const busy = s.status?.type && s.status.type !== "idle";
-            return (
+            </div>
+            <div style={{ display: "flex", gap: 5, flexShrink: 0 }}>
               <button
-                key={s.id}
-                className={`hud-card`}
-                onClick={() => setSelectedId(s.id)}
-                style={{
-                  textAlign: "left",
-                  cursor: "pointer",
-                  borderColor: selectedId === s.id ? "var(--cyan)" : undefined,
-                  padding: "9px 10px",
-                }}
+                type="button"
+                className="btn ghost sm"
+                onClick={() => void refreshList()}
+                title="Refresh coding sessions"
               >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                  <span
-                    style={{
-                      fontWeight: 600,
-                      fontSize: 12,
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {s.title}
-                  </span>
-                  <span className={`pill ${busy ? "amber" : "muted"}`}>{s.status?.type || "idle"}</span>
-                </div>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 6,
-                    marginTop: 5,
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 10,
-                    color: "var(--text-muted)",
-                  }}
-                >
-                  <FolderGit2 size={11} />
-                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {s.project_dir || s.id}
-                  </span>
-                </div>
+                <RefreshCw size={12} />
               </button>
-            );
-          })}
-          {sessions.length === 0 && (
-            <div style={{ fontSize: 12, color: "var(--text-dim)", textAlign: "center", padding: 18 }}>
-              No coding sessions yet. Ask J.A.R.V.I.S. or click New.
+              <button
+                type="button"
+                className={`btn sm ${newOpen ? "amber" : "primary"}`}
+                onClick={() => setNewOpen((v) => !v)}
+              >
+                {newOpen ? <X size={12} /> : <Plus size={12} />} {newOpen ? "Close" : "New"}
+              </button>
+            </div>
+          </div>
+
+          {sessions.length > 3 && (
+            <div className="coding-search-wrap">
+              <Search size={12} className="coding-search-icon" />
+              <input
+                className="input coding-search-input"
+                value={sessionFilter}
+                onChange={(e) => setSessionFilter(e.target.value)}
+                placeholder="Filter sessions or repos..."
+              />
             </div>
           )}
         </div>
-      </div>
 
-      {/* Right: Shared Live Monitor & Controller */}
+        <div className="coding-list-scroll">
+          {!opencodeUp && (
+            <div className="hud-card" style={{ fontSize: 12, color: "var(--text-muted)" }}>
+              OpenCode (:4096) is in standby. Starting a new session wakes it automatically on SYCL1.
+              <button
+                type="button"
+                className="btn sm amber"
+                style={{ marginTop: 8, width: "100%" }}
+                disabled={waking}
+                onClick={async () => {
+                  setWaking(true);
+                  onNotify("Starting OpenCode (:4096)...", "info");
+                  try {
+                    await api.controlService("opencode", "start");
+                    onNotify("OpenCode started", "ok");
+                    setTimeout(() => void refreshList(), 1200);
+                  } catch (err) {
+                    onNotify(`OpenCode start failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+                  } finally {
+                    setWaking(false);
+                  }
+                }}
+              >
+                {waking ? "Starting OpenCode..." : "Wake OpenCode Now"}
+              </button>
+            </div>
+          )}
+
+          {newOpen && (
+            <div className="hud-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              <div className="hud-label" style={{ marginBottom: 0 }}>
+                <span>DISPATCH CODING AGENT</span>
+              </div>
+              <div>
+                <div style={{ fontSize: 10, color: "var(--text-muted)", marginBottom: 3 }}>
+                  Project (under {settings.projects_root} or full path)
+                </div>
+                <input
+                  className="input"
+                  list="jarvis-projects-list"
+                  value={projectInput}
+                  onChange={(e) => setProjectInput(e.target.value)}
+                  placeholder="LAI"
+                />
+                <datalist id="jarvis-projects-list">
+                  {projects.map((p) => (
+                    <option key={p.path} value={p.name} />
+                  ))}
+                </datalist>
+              </div>
+              <div>
+                <div style={{ fontSize: 10, color: "var(--text-muted)", marginBottom: 3 }}>
+                  Model (prefer SYCL1 so SYCL0 JARVIS stays hot)
+                </div>
+                <select
+                  className="select"
+                  value={codingModel}
+                  onChange={(e) => setCodingModel(e.target.value)}
+                >
+                  {models.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      [{m.device}] {m.id}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <textarea
+                className="textarea"
+                rows={3}
+                value={taskInput}
+                onChange={(e) => setTaskInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+                    e.preventDefault();
+                    void handleCreate();
+                  }
+                }}
+                placeholder="Describe the engineering task..."
+              />
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => void handleCreate()}
+                disabled={creating || !projectInput.trim() || !taskInput.trim()}
+              >
+                {creating ? "Initializing..." : "Launch Session"}
+              </button>
+            </div>
+          )}
+
+          {permissions.length > 0 && (
+            <div className="hud-card" style={{ borderColor: "rgba(255,77,94,0.55)" }}>
+              <div className="hud-label" style={{ color: "var(--crimson)" }}>
+                <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
+                  <ShieldAlert size={12} /> {permissions.length} PERMISSION(S) WAITING
+                </span>
+              </div>
+              {permissions.map((perm) => (
+                <div key={perm.id} style={{ fontSize: 11, marginBottom: 8 }}>
+                  <div style={{ fontFamily: "var(--font-mono)", color: "var(--text-main)" }}>
+                    {perm.title || perm.permission || perm.id}
+                  </div>
+                  <div style={{ display: "flex", gap: 5, marginTop: 5 }}>
+                    <button
+                      type="button"
+                      className="btn sm primary"
+                      onClick={() => void handlePermission(perm.sessionID || selectedId || "", perm.id, "once")}
+                    >
+                      <Check size={11} /> Once
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm amber"
+                      onClick={() => void handlePermission(perm.sessionID || selectedId || "", perm.id, "always")}
+                    >
+                      Always
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm danger"
+                      onClick={() => void handlePermission(perm.sessionID || selectedId || "", perm.id, "reject")}
+                    >
+                      <X size={11} /> Deny
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {error && (
+            <div style={{ fontSize: 11, color: "var(--crimson)", fontFamily: "var(--font-mono)" }}>{error}</div>
+          )}
+
+          <div className="coding-session-list">
+            {filteredSessions.map((s) => {
+              const busy = Boolean(s.status?.type && s.status.type !== "idle");
+              const permCount = permsBySession.get(s.id) ?? 0;
+              const isSelected = selectedId === s.id;
+              const stateClass = permCount > 0 ? "perm" : busy ? "busy" : "idle";
+              return (
+                <button
+                  type="button"
+                  key={s.id}
+                  className={`coding-session-card ${isSelected ? "selected" : ""} ${stateClass}`}
+                  onClick={() => setSelectedId(s.id)}
+                  title={`${s.title}\n${s.project_dir || s.id}`}
+                >
+                  <div className="coding-session-top">
+                    <span className="coding-session-title">{s.title}</span>
+                    <span
+                      className={`pill ${permCount > 0 ? "crimson" : busy ? "amber" : "muted"}`}
+                      style={{ fontSize: 9, padding: "1px 6px", flexShrink: 0 }}
+                    >
+                      {permCount > 0 ? "APPROVAL" : busy ? s.status?.type || "busy" : "idle"}
+                    </span>
+                  </div>
+
+                  <div className="coding-session-meta">
+                    <span className="coding-meta-chip">
+                      <FolderGit2 size={10} />
+                      {repoName(s.project_dir || s.id)}
+                    </span>
+                    {s.model_id && (
+                      <span className="coding-meta-chip muted">
+                        <Cpu size={10} />
+                        {s.model_id.replace("-mtp", "")}
+                      </span>
+                    )}
+                    {s.updated_at > 0 && (
+                      <span className="coding-meta-time">
+                        <Clock size={9} />
+                        {fmtAgo(s.updated_at)}
+                      </span>
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+            {filteredSessions.length === 0 && (
+              <div style={{ fontSize: 12, color: "var(--text-dim)", textAlign: "center", padding: 18 }}>
+                {sessions.length === 0
+                  ? "No coding sessions yet. Ask J.A.R.V.I.S. or click New."
+                  : "No sessions match that filter."}
+              </div>
+            )}
+          </div>
+        </div>
+      </aside>
+
+      {/* Right: Pinned Header + Auto-Scrolling Transcript + Pinned Composer */}
       <div className="coding-detail">
         {selectedId && detail ? (
           <>
-            <div
-              className="hud-card"
-              style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10 }}
-            >
-              <div>
-                <div style={{ fontSize: 15, fontWeight: 600 }}>
-                  {String(detail.session?.title || selectedSummary?.title || selectedId)}
-                </div>
-                <div style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-muted)" }}>
-                  {selectedSummary?.project_dir || String(detail.session?.directory || "")} · {selectedId}
-                </div>
-              </div>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <span className={`pill ${detail.status?.type !== "idle" ? "amber" : "emerald"}`}>
-                  {detail.status?.type || "idle"}
-                </span>
-                <button className="btn danger sm" onClick={() => void handleAbort(selectedId)}>
-                  <Square size={11} /> Abort
-                </button>
-              </div>
-            </div>
-
-            {/* Session-level pending permissions */}
-            {detail.permissions.length > 0 && (
-              <div className="hud-card" style={{ borderColor: "var(--crimson)" }}>
-                <div className="hud-label" style={{ color: "var(--crimson)" }}>
-                  <span>ACTION REQUIRED — APPROVAL PROMPT</span>
-                </div>
-                {detail.permissions.map((perm) => (
-                  <div key={perm.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
-                    <span style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>
-                      {perm.title || perm.permission || perm.id}
-                    </span>
-                    <div style={{ display: "flex", gap: 6 }}>
-                      <button className="btn sm primary" onClick={() => void handlePermission(selectedId, perm.id, "once")}>
-                        Approve Once
-                      </button>
-                      <button className="btn sm amber" onClick={() => void handlePermission(selectedId, perm.id, "always")}>
-                        Always
-                      </button>
-                      <button className="btn sm danger" onClick={() => void handlePermission(selectedId, perm.id, "reject")}>
-                        Deny
-                      </button>
-                    </div>
+            {/* Pinned Session Header */}
+            <div className="coding-detail-top">
+              <div
+                className="hud-card"
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                }}
+              >
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 15, fontWeight: 600 }}>
+                    {String(detail.session?.title || selectedSummary?.title || selectedId)}
                   </div>
-                ))}
-              </div>
-            )}
-
-            {/* Changed files summary */}
-            {detail.diffs.length > 0 && (
-              <div className="hud-card">
-                <div className="hud-label">
-                  <span>MODIFIED FILES ({detail.diffs.length})</span>
+                  <div style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-muted)" }}>
+                    {repoName(selectedSummary?.project_dir || String(detail.session?.directory || ""))} ·{" "}
+                    {selectedSummary?.model_id || settings.default_coding_model} · {selectedId}
+                  </div>
                 </div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                  {detail.diffs.map((d, idx) => (
-                    <span key={idx} className="pill muted">
-                      {d.file || d.path || "file"}
-                      {d.additions !== undefined ? ` +${d.additions}/-${d.deletions ?? 0}` : ""}
-                    </span>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+                  <span className={`pill ${detail.status?.type !== "idle" ? "amber" : "emerald"}`}>
+                    {detail.status?.type || "idle"}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn ghost sm"
+                    onClick={() => scrollTranscriptToBottom("smooth")}
+                    title="Jump to latest output"
+                  >
+                    <ArrowDown size={12} /> Latest
+                  </button>
+                  <button type="button" className="btn danger sm" onClick={() => void handleAbort(selectedId)}>
+                    <Square size={11} /> Abort
+                  </button>
+                </div>
+              </div>
+
+              {/* Session-level pending permissions */}
+              {detail.permissions.length > 0 && (
+                <div className="hud-card" style={{ borderColor: "var(--crimson)" }}>
+                  <div className="hud-label" style={{ color: "var(--crimson)" }}>
+                    <span>ACTION REQUIRED — APPROVAL PROMPT</span>
+                  </div>
+                  {detail.permissions.map((perm) => (
+                    <div
+                      key={perm.id}
+                      style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}
+                    >
+                      <span style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>
+                        {perm.title || perm.permission || perm.id}
+                      </span>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn sm primary"
+                          onClick={() => void handlePermission(selectedId, perm.id, "once")}
+                        >
+                          Approve Once
+                        </button>
+                        <button
+                          type="button"
+                          className="btn sm amber"
+                          onClick={() => void handlePermission(selectedId, perm.id, "always")}
+                        >
+                          Always
+                        </button>
+                        <button
+                          type="button"
+                          className="btn sm danger"
+                          onClick={() => void handlePermission(selectedId, perm.id, "reject")}
+                        >
+                          Deny
+                        </button>
+                      </div>
+                    </div>
                   ))}
                 </div>
-              </div>
-            )}
+              )}
 
-            {/* Live Transcript & Tool Activity */}
-            <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10 }}>
-              {detail.messages.map((msg, idx) => {
-                const role = msg.info?.role || "assistant";
-                const parts = msg.parts || [];
-                return (
-                  <div key={msg.info?.id || idx} className="hud-card" style={{ padding: "10px 12px" }}>
-                    <div className="hud-label" style={{ marginBottom: 6 }}>
-                      <span style={{ color: role === "user" ? "var(--cyan)" : "var(--amber)" }}>
-                        {role.toUpperCase()}
-                      </span>
-                    </div>
-                    {parts.map((part, pIdx) => {
-                      if (part.type === "text" && part.text) {
-                        return (
-                          <div
-                            key={pIdx}
-                            className="msg-prose"
-                            style={{ marginBottom: 6, fontSize: 13 }}
-                            dangerouslySetInnerHTML={{
-                              __html: marked.parse(part.text, { async: false }) as string,
-                            }}
-                          />
-                        );
-                      }
-                      if (part.type === "tool") {
-                        return (
-                          <details
-                            key={pIdx}
-                            style={{
-                              fontFamily: "var(--font-mono)",
-                              fontSize: 11,
-                              padding: "6px 8px",
-                              borderRadius: 6,
-                              background: "rgba(56,232,255,0.06)",
-                              border: "1px solid rgba(56,232,255,0.16)",
-                              marginBottom: 5,
-                            }}
-                          >
-                            <summary style={{ cursor: "pointer" }}>
-                              <span style={{ color: "var(--cyan)" }}>TOOL: {part.tool}</span>{" "}
-                              <span style={{ color: "var(--amber)" }}>[{part.state?.status || "running"}]</span>
-                              {part.state?.title ? ` — ${part.state.title}` : ""}
-                            </summary>
-                            {part.state?.output && (
-                              <pre style={{ margin: "6px 0 0", maxHeight: 180, overflow: "auto", whiteSpace: "pre-wrap", color: "var(--text-muted)" }}>
-                                {String(part.state.output).slice(0, 3000)}
-                              </pre>
-                            )}
-                          </details>
-                        );
-                      }
-                      return null;
-                    })}
+              {/* Changed files summary */}
+              {detail.diffs.length > 0 && (
+                <div className="hud-card" style={{ padding: "8px 12px" }}>
+                  <div className="hud-label" style={{ marginBottom: 5 }}>
+                    <span>MODIFIED FILES ({detail.diffs.length})</span>
                   </div>
-                );
-              })}
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                    {detail.diffs.map((d, idx) => (
+                      <span key={idx} className="pill muted">
+                        {d.file || d.path || "file"}
+                        {d.additions !== undefined ? ` +${d.additions}/-${d.deletions ?? 0}` : ""}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
-            {/* Direct Human Intervention Prompt */}
-            <div style={{ display: "flex", gap: 8, position: "sticky", bottom: 0, background: "var(--bg-void)", paddingTop: 8 }}>
+            {/* Scrollable Live Transcript & Tool Activity (opens pinned to latest) */}
+            <div className="coding-transcript-wrap">
+              <div
+                ref={transcriptRef}
+                className="coding-transcript"
+                onScroll={handleTranscriptScroll}
+              >
+                {detail.messages.map((msg, idx) => {
+                  const role = msg.info?.role || "assistant";
+                  const parts = msg.parts || [];
+                  const msgKey = msg.info?.id || String(idx);
+                  return (
+                    <div key={msgKey} className="hud-card" style={{ padding: "10px 12px" }}>
+                      <div className="hud-label" style={{ marginBottom: 6 }}>
+                        <span style={{ color: role === "user" ? "var(--cyan)" : "var(--amber)" }}>
+                          {role.toUpperCase()}
+                        </span>
+                      </div>
+                      {parts.map((part, pIdx) => {
+                        if (part.type === "text" && part.text) {
+                          return (
+                            <div
+                              key={pIdx}
+                              className="msg-prose"
+                              style={{ marginBottom: 6, fontSize: 13.5 }}
+                              dangerouslySetInnerHTML={{
+                                __html: marked.parse(part.text, { async: false }) as string,
+                              }}
+                            />
+                          );
+                        }
+                        if (part.type === "tool") {
+                          const toolKey = `${msgKey}:${pIdx}`;
+                          return (
+                            <ToolCallRow
+                              key={toolKey}
+                              part={part}
+                              expanded={Boolean(expandedTools[toolKey])}
+                              onToggle={() => toggleTool(toolKey)}
+                            />
+                          );
+                        }
+                        return null;
+                      })}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {showJumpBottom && (
+                <button
+                  type="button"
+                  className="btn sm primary coding-jump-btn"
+                  onClick={() => scrollTranscriptToBottom("smooth")}
+                >
+                  <ArrowDown size={13} /> Jump to Latest
+                </button>
+              )}
+            </div>
+
+            {/* Pinned Direct Human Intervention Prompt */}
+            <div className="coding-composer">
               <input
                 className="input"
                 value={followUp}
@@ -518,7 +821,12 @@ export function CodingSessionPanel({
                 onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && void handleFollowUp()}
                 placeholder="Steer this coding session directly (both you and J.A.R.V.I.S. share control)..."
               />
-              <button className="btn primary" onClick={() => void handleFollowUp()} disabled={sending || !followUp.trim()}>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => void handleFollowUp()}
+                disabled={sending || !followUp.trim()}
+              >
                 <Send size={13} /> Send
               </button>
             </div>
@@ -530,7 +838,7 @@ export function CodingSessionPanel({
             </div>
             Select an OpenCode session on the left, launch a new one, or tell J.A.R.V.I.S. verbally to open a
             coding session in any repository. Both you and J.A.R.V.I.S. can monitor output, approve permissions,
-            steer tasks, or jump directly into OpenCode.
+            or steer tasks directly.
           </div>
         )}
       </div>

@@ -173,7 +173,14 @@ export interface CodingSessionDetail {
       type?: string;
       text?: string;
       tool?: string;
-      state?: { status?: string; title?: string; input?: unknown; output?: string };
+      state?: {
+        status?: string;
+        title?: string;
+        input?: unknown;
+        output?: string;
+        error?: string;
+        metadata?: Record<string, unknown>;
+      };
     }>;
   }>;
   diffs: Array<{ file?: string; path?: string; additions?: number; deletions?: number }>;
