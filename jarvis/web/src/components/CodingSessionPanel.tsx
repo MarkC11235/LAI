@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { marked } from "marked";
 import {
   ArrowDown,
   Check,
@@ -20,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { renderSafeMarkdown } from "../utils/markdown";
 import type {
   CodingPermission,
   CodingSessionDetail,
@@ -778,7 +778,7 @@ export function CodingSessionPanel({
                               className="msg-prose"
                               style={{ marginBottom: 6, fontSize: 13.5 }}
                               dangerouslySetInnerHTML={{
-                                __html: marked.parse(part.text, { async: false }) as string,
+                                __html: renderSafeMarkdown(part.text),
                               }}
                             />
                           );

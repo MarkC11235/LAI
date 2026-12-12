@@ -1,0 +1,126 @@
+/* --- Modal & Command Palette ----------------------------------------------- */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(2, 6, 10, 0.78);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.modal-panel {
+  width: 100%;
+  max-width: 600px;
+  max-height: 88vh;
+  overflow-y: auto;
+  background: var(--bg-panel-solid);
+  border: 1px solid var(--border-bright);
+  border-radius: 12px;
+  padding: 18px 20px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.7), 0 0 32px rgba(56, 232, 255, 0.12);
+}
+
+
+/* --- Responsive Mobile PWA ------------------------------------------------- */
+
+@media (max-width: 900px) {
+  .desktop-only {
+    display: none !important;
+  }
+  .hud-titlebar {
+    height: calc(46px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 10px 0;
+  }
+  .hud-rail,
+  .thread-sidebar {
+    display: none;
+  }
+  .hud-rail.mobile-open,
+  .thread-sidebar.mobile-open {
+    display: flex;
+    position: fixed;
+    top: calc(46px + env(safe-area-inset-top, 0px));
+    bottom: calc(58px + env(safe-area-inset-bottom, 0px));
+    z-index: 30;
+    width: min(330px, 88vw);
+    box-shadow: 0 0 40px rgba(0, 0, 0, 0.85);
+  }
+  .hud-rail.mobile-open {
+    right: 0;
+  }
+  .thread-sidebar.mobile-open {
+    left: 0;
+  }
+  .hud-nav {
+    display: none;
+  }
+  .chat-header {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+  .chat-header-model {
+    flex: 1 1 100%;
+  }
+  .chat-model-select {
+    width: 100%;
+    font-size: 13px;
+    padding: 7px 9px;
+  }
+  .chat-header-controls {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .chat-messages {
+    padding: 12px 10px;
+    gap: 10px;
+  }
+  .msg-row.user .msg-bubble {
+    max-width: 92%;
+  }
+  .composer-wrap {
+    padding: 8px 10px 10px;
+  }
+  .composer-row {
+    padding: 7px 8px;
+  }
+  /* 16px prevents iOS Safari auto-zooming on focus */
+  .composer-input,
+  .input,
+  .select,
+  .textarea {
+    font-size: 16px;
+  }
+  .btn.sm {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
+  .coding-layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr;
+  }
+  .coding-list {
+    border-right: none;
+    border-bottom: 1px solid var(--border-subtle);
+    max-height: 36vh;
+  }
+  .mobile-dock {
+    display: flex !important;
+  }
+}
+
+.mobile-dock {
+  display: none;
+  height: calc(58px + env(safe-area-inset-bottom, 0px));
+  flex-shrink: 0;
+  background: rgba(5, 11, 18, 0.98);
+  border-top: 1px solid var(--border-subtle);
+  align-items: center;
+  justify-content: space-around;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  z-index: 15;
+}
+

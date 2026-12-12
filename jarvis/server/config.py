@@ -43,7 +43,7 @@ DEFAULT_USER_SETTINGS: dict[str, object] = {
     "projects_root": str(Path.home() / "projects"),
     "default_location": "",  # Optional local-only city/region for weather queries (never committed)
     "tts_enabled": True,
-    "tts_engine": "jarvis",  # "jarvis" (:8003 Piper) | "kokoro" (:8001 Speaches)
+    "tts_engine": "jarvis",  # "chatterbox" (:8004) | "jarvis" (:8003 Piper) | "kokoro" (:8001 Speaches)
     "tts_voice": "jarvis",
     "stt_model": "Systran/faster-distil-whisper-small.en",  # Fast AVX-512 INT8 English STT (~0.2s)
     "voice_dsp": True,  # Subtle Stark comms EQ/presence filter in Web Audio

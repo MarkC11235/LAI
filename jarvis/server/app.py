@@ -298,18 +298,6 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             collect_swap_activity, cfg.swap_base_url, db, limit=bounded, model_filter=model,
         )
 
-    @app.get("/api/telemetry/stream")
-    async def stream_telemetry(request: Request) -> StreamingResponse:
-        async def gen() -> AsyncIterator[str]:
-            tick = 0
-            while not await request.is_disconnected():
-                snap = await asyncio.to_thread(telemetry.snapshot, include_services=(tick % 4 == 0))
-                yield f"event: telemetry\ndata: {json.dumps(snap)}\n\n"
-                tick += 1
-                await asyncio.sleep(1.5)
-
-        return StreamingResponse(gen(), media_type="text/event-stream")
-
     @app.get("/api/logs/stream")
     async def stream_logs(request: Request) -> StreamingResponse:
         async def gen() -> AsyncIterator[str]:

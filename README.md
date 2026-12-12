@@ -35,22 +35,13 @@ rung first, ending in the long prefill that caught those failures.
 
 ## Architecture
 
-```
-opencode ─────────┐                     ┌─► llama-server  (SYCL, card 0 / 1 / both)
-                  │                     │     via gen/llama-env.sh
-Local Deep ───────┼─► llama-swap :9090 ─┤
-Research (:5000)  │   one endpoint,     └─► vLLM XPU container
-      │           │   swap on demand          via gen/vllm-<id>.sh
-      └─► SearXNG :8888 (Docker) ──► the web
-                                        ▲
-             models.py ─► lai gen ──────┘  also writes ~/.config/opencode/opencode.json
-```
+![LAI + J.A.R.V.I.S. Runtime Architecture](docs/images/architecture-runtime.png)
 
-Everything binds to `127.0.0.1`. llama-swap has no authentication.
+![LAI Registry and Code Generation Pipeline](docs/images/architecture-registry.png)
 
-Models pinned to one card can run concurrently (one per card); models that need
-both cards run alone. That constraint is generated into llama-swap's matrix
-router from each model's `device` field.
+Everything binds to `127.0.0.1` (remote phone/browser access goes through Tailscale Serve HTTPS). llama-swap has no authentication.
+
+Models pinned to one card can run concurrently (one per card — e.g. J.A.R.V.I.S. on `SYCL0` alongside an OpenCode coding agent on `SYCL1`); models that need both cards run alone. That constraint is generated into llama-swap's matrix router from each model's `device` field.
 
 ## Hardware
 
@@ -87,7 +78,8 @@ lai check                  # validate models.py against the host
 lai gen                    # write gen/* and install opencode.json
 lai service                # llama-swap under systemd --user
 sudo loginctl enable-linger "$USER"
-lai smoke qwen36-moe-c1-mtp
+lai smoke qwen4-35b-c1     # acceptance-test the default coding model
+lai jarvis --desktop       # launch the unified J.A.R.V.I.S. Command HUD
 ```
 
 Adding or retuning a model is always the same loop:
@@ -111,6 +103,8 @@ lai smoke <id>             # before any client uses it
 | `lai smoke <id>` | Acceptance ladder |
 | `lai env` / `lai run <id>` | Bisect a backend that dies at startup |
 | `lai up` / `down` / `restart` / `service` / `ui` | Proxy lifecycle |
+| `lai jarvis [--desktop \| --desktop-toggle]` | Unified J.A.R.V.I.S. HUD server (`:3100`) & Electron app (`Super+Alt+J`) |
+| `lai stack [status\|up\|down\|restart]` | Full stack view & Compose lifecycle (`SearXNG`, `Speaches`, `Chatterbox`, `Open WebUI`) |
 
 The full runbook, including troubleshooting, is [docs/operations.md](docs/operations.md).
 
@@ -119,7 +113,7 @@ The full runbook, including troubleshooting, is [docs/operations.md](docs/operat
 ```
 models.py              the registry for the B70 workstation (the fallback)
 hosts/<hostname>.py    per-machine registries; chosen by hostname, or $LAI_REGISTRY
-compose.yaml           loopback-only Docker companions (SearXNG, Open WebUI, Speaches)
+compose.yaml           loopback-only Docker companions (SearXNG, Speaches STT, Chatterbox/Piper TTS, Open WebUI)
 ldr.env                Local Deep Research configuration
 bin/lai                CLI launcher (stdlib-only; no install step)
 bin/ldr                starts Local Deep Research after checking its dependencies
@@ -129,9 +123,13 @@ lai/                   the package; lai/__init__.py has the module map
   render.py            registry → generated files (pure functions)
   smoke.py             the acceptance ladder
   templates/           environment wrapper, vLLM launcher, systemd unit
+jarvis/                J.A.R.V.I.S. Command HUD (FastAPI server, React PWA, Electron desktop shell)
+tts/                   CPU TTS services (Chatterbox Turbo ONNX q4 + Piper config)
+host-setup/            one-time host bootstrap scripts (Compose, Tailscale, AppArmor, hotkeys)
 vendor/vllm-xpu-mtp/   patches vLLM needs for MTP on B70 (see its README)
 tests/                 runs without GPUs, models, or a proxy
 docs/
+  images/              architecture PNG diagrams
   setup.md             from BIOS to a working stack
   operations.md        daily use, model workflow, benchmarking, troubleshooting
   findings.md          every measurement and failure mode, with context

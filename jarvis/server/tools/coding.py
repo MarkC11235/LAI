@@ -1,0 +1,301 @@
+"""OpenCode coding-session orchestration tools for J.A.R.V.I.S."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from jarvis.server.db import JarvisDB
+from jarvis.server.opencode import OpenCodeClient, OpenCodeError
+
+
+def resolve_coding_session(
+    db: JarvisDB,
+    args: dict[str, Any],
+    *,
+    thread_id: str | None = None,
+) -> tuple[str, str | None, dict[str, Any] | None]:
+    """Resolve an OpenCode session by explicit ID, project hint, thread, or latest tracked."""
+    raw_sid = str(args.get("session_id") or "").strip()
+    project_hint = str(args.get("project") or "").strip().lower()
+    tracked_list = db.list_coding_sessions(limit=50)
+
+    if raw_sid:
+        exact = db.get_coding_session(raw_sid)
+        if exact:
+            return raw_sid, exact["project_dir"], exact
+        low = raw_sid.lower()
+        for rec in tracked_list:
+            base = Path(rec["project_dir"]).name.lower()
+            if base == low or low in rec["title"].lower():
+                return rec["opencode_session_id"], rec["project_dir"], rec
+        return raw_sid, None, None
+
+    if project_hint:
+        for rec in tracked_list:
+            base = Path(rec["project_dir"]).name.lower()
+            if base == project_hint or project_hint in base or project_hint in rec["title"].lower():
+                return rec["opencode_session_id"], rec["project_dir"], rec
+
+    if thread_id:
+        for rec in tracked_list:
+            if rec.get("thread_id") == thread_id:
+                return rec["opencode_session_id"], rec["project_dir"], rec
+
+    if tracked_list:
+        rec = tracked_list[0]
+        return rec["opencode_session_id"], rec["project_dir"], rec
+
+    raise ValueError("No coding session found. Open one first with open_coding_session.")
+
+
+async def open_coding_session(
+    db: JarvisDB,
+    opencode: OpenCodeClient,
+    args: dict[str, Any],
+    *,
+    thread_id: str | None = None,
+    on_dispatched: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    settings = db.get_settings()
+    project_dir = opencode.resolve_project_dir(
+        str(args.get("project", "")),
+        str(settings["projects_root"]),
+    )
+    task = str(args.get("task", "")).strip()
+    if not task:
+        raise ValueError("task cannot be empty")
+    model_id = str(args.get("model") or settings["default_coding_model"])
+    title = str(args.get("title") or task[:64])
+
+    await opencode.ensure_running()
+    created = await opencode.create_session(project_dir, title=title)
+    sid = str(created.get("id") or "")
+    if not sid:
+        raise OpenCodeError("OpenCode returned a session without an id")
+
+    await opencode.send_prompt(sid, task, directory=project_dir, model_id=model_id, async_mode=True)
+    record = db.upsert_coding_session(
+        opencode_session_id=sid,
+        title=created.get("title") or title,
+        project_dir=project_dir,
+        model_id=model_id,
+        thread_id=thread_id,
+    )
+    if on_dispatched:
+        on_dispatched(
+            session_id=sid,
+            project_dir=project_dir,
+            thread_id=thread_id,
+            title=record["title"],
+            model_id=model_id,
+            baseline_msg_count=0,
+        )
+    return {
+        "ok": True,
+        "session_id": sid,
+        "title": record["title"],
+        "project_dir": project_dir,
+        "model_id": model_id,
+        "local_url": opencode.external_session_url(sid, use_tailscale=False),
+        "tailscale_url": opencode.external_session_url(sid, use_tailscale=True),
+        "_ui_event": {
+            "type": "coding_session_opened",
+            "session": record,
+            "auto_open": bool(settings.get("auto_open_coding_tab", True)),
+        },
+    }
+
+
+async def list_coding_sessions(db: JarvisDB, opencode: OpenCodeClient) -> dict[str, Any]:
+    tracked = db.list_coding_sessions(limit=30)
+    live_up = await opencode.healthy()
+    if not live_up:
+        return {
+            "opencode_up": False,
+            "sessions": [
+                {
+                    "session_id": r["opencode_session_id"],
+                    "title": r["title"],
+                    "project": Path(r["project_dir"]).name,
+                    "project_dir": r["project_dir"],
+                    "model_id": r["model_id"],
+                    "status": "offline",
+                }
+                for r in tracked[:15]
+            ],
+            "pending_permissions": [],
+        }
+    dirs = [r["project_dir"] for r in tracked if r.get("project_dir")]
+    statuses = await opencode.get_all_statuses(dirs)
+    live = await opencode.list_all_sessions(dirs)
+    permissions = await opencode.list_all_permissions(dirs)
+
+    perms_by_sid: dict[str, int] = {}
+    for p in permissions:
+        psid = str(p.get("sessionID") or p.get("session_id") or "")
+        if psid:
+            perms_by_sid[psid] = perms_by_sid.get(psid, 0) + 1
+
+    merged: dict[str, dict[str, Any]] = {}
+    for r in tracked:
+        sid = r["opencode_session_id"]
+        st = statuses.get(sid, {"type": "idle"})
+        merged[sid] = {
+            "session_id": sid,
+            "title": r["title"],
+            "project": Path(r["project_dir"]).name,
+            "project_dir": r["project_dir"],
+            "model_id": r["model_id"],
+            "status": st.get("type", "idle") if isinstance(st, dict) else str(st),
+            "pending_permissions": perms_by_sid.get(sid, 0),
+            "updated_at": r["updated_at"],
+        }
+    for s in live:
+        sid = str(s.get("id") or "")
+        if not sid or sid in merged:
+            continue
+        st = statuses.get(sid, {"type": "idle"})
+        pdir = str(s.get("directory") or "")
+        merged[sid] = {
+            "session_id": sid,
+            "title": s.get("title") or sid,
+            "project": Path(pdir).name if pdir else "",
+            "project_dir": pdir,
+            "model_id": "",
+            "status": st.get("type", "idle") if isinstance(st, dict) else str(st),
+            "pending_permissions": perms_by_sid.get(sid, 0),
+            "updated_at": ((s.get("time") or {}).get("updated") or 0) / 1000.0,
+        }
+
+    ordered = sorted(merged.values(), key=lambda x: x.get("updated_at") or 0, reverse=True)[:15]
+    return {
+        "opencode_up": True,
+        "sessions": ordered,
+        "pending_permissions": permissions,
+    }
+
+
+async def inspect_coding_session(
+    db: JarvisDB,
+    opencode: OpenCodeClient,
+    args: dict[str, Any],
+    *,
+    thread_id: str | None = None,
+) -> dict[str, Any]:
+    sid, directory, _tracked = resolve_coding_session(db, args, thread_id=thread_id)
+    await opencode.ensure_running()
+    detail = await opencode.get_session_detail(sid, directory=directory)
+    compact_msgs = []
+    for msg in detail["messages"][-8:]:
+        info = msg.get("info") or {}
+        parts = msg.get("parts") or []
+        text_bits = [p.get("text", "") for p in parts if p.get("type") == "text" and p.get("text")]
+        tool_bits = []
+        for p in parts:
+            if p.get("type") != "tool":
+                continue
+            st = p.get("state") or {}
+            entry: dict[str, Any] = {
+                "tool": p.get("tool"),
+                "status": st.get("status"),
+            }
+            if st.get("title"):
+                entry["title"] = str(st["title"])[:160]
+            if st.get("input") is not None:
+                raw_in = st["input"]
+                in_txt = raw_in if isinstance(raw_in, str) else json.dumps(raw_in, ensure_ascii=False)
+                entry["input"] = in_txt[:260]
+            if st.get("error"):
+                entry["error"] = str(st["error"])[:500]
+            elif st.get("output"):
+                entry["output"] = str(st["output"])[:500]
+            tool_bits.append(entry)
+        compact_msgs.append({
+            "role": info.get("role"),
+            "text": "\n".join(text_bits)[:1600],
+            "tools": tool_bits[-10:],
+        })
+
+    changed = [
+        {
+            "file": d.get("file") or d.get("path") or "",
+            "additions": d.get("additions"),
+            "deletions": d.get("deletions"),
+        }
+        for d in detail["diffs"][:30]
+    ]
+    return {
+        "session_id": sid,
+        "title": (detail["session"] or {}).get("title"),
+        "project_dir": directory or (detail["session"] or {}).get("directory"),
+        "status": detail["status"],
+        "pending_permissions": detail["permissions"],
+        "changed_files": changed,
+        "recent_messages": compact_msgs,
+    }
+
+
+async def send_to_coding_session(
+    db: JarvisDB,
+    opencode: OpenCodeClient,
+    args: dict[str, Any],
+    *,
+    thread_id: str | None = None,
+    on_dispatched: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    sid, directory, tracked = resolve_coding_session(db, args, thread_id=thread_id)
+    prompt = str(args["prompt"]).strip()
+    if not prompt:
+        raise ValueError("prompt cannot be empty")
+    model_id = args.get("model") or (tracked["model_id"] if tracked else None)
+    await opencode.ensure_running()
+    baseline = 0
+    try:
+        detail = await opencode.get_session_detail(sid, directory=directory)
+        baseline = len(detail.get("messages") or [])
+    except httpx.HTTPError:
+        pass
+    res = await opencode.send_prompt(
+        sid, prompt, directory=directory, model_id=model_id, async_mode=True,
+    )
+    if on_dispatched:
+        on_dispatched(
+            session_id=sid,
+            project_dir=directory or "",
+            thread_id=thread_id or (tracked.get("thread_id") if tracked else None),
+            title=(tracked.get("title") if tracked else sid),
+            model_id=str(model_id or ""),
+            baseline_msg_count=baseline,
+        )
+    return {"ok": True, "session_id": sid, "project_dir": directory, "response": res}
+
+
+async def abort_coding_session(
+    db: JarvisDB,
+    opencode: OpenCodeClient,
+    args: dict[str, Any],
+    *,
+    thread_id: str | None = None,
+) -> dict[str, Any]:
+    sid, directory, _tracked = resolve_coding_session(db, args, thread_id=thread_id)
+    await opencode.ensure_running()
+    return await opencode.abort_session(sid, directory=directory)
+
+
+async def respond_coding_permission(
+    db: JarvisDB,
+    opencode: OpenCodeClient,
+    args: dict[str, Any],
+    *,
+    thread_id: str | None = None,
+) -> dict[str, Any]:
+    sid, directory, _tracked = resolve_coding_session(db, args, thread_id=thread_id)
+    pid = str(args["permission_id"])
+    decision = str(args["decision"])
+    await opencode.ensure_running()
+    return await opencode.reply_permission(sid, pid, decision, directory=directory)

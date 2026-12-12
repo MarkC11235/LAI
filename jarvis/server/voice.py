@@ -1,4 +1,4 @@
-"""Local voice pipeline: speech sanitizer + Speaches STT (:8001) + JARVIS TTS (:8003)."""
+"""Local voice pipeline: speech sanitizer + Speaches STT (:8001) + Chatterbox/Piper/Kokoro TTS."""
 
 from __future__ import annotations
 

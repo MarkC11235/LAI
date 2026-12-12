@@ -1,0 +1,169 @@
+"""J.A.R.V.I.S. ToolRuntime package: OpenCode, project Q&A, web/weather, hardware, and mcpo."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+
+from jarvis.server.config import ServerConfig
+from jarvis.server.db import JarvisDB
+from jarvis.server.opencode import OpenCodeClient, OpenCodeError
+from jarvis.server.telemetry import TelemetryCollector
+from jarvis.server.tools import coding, mcpo, project, web
+from jarvis.server.tools.mcpo import McpoEndpoint, deref_schema, extract_request_schema
+from jarvis.server.tools.schemas import BUILTIN_SCHEMAS
+from jarvis.server.tools.web import assert_public_url
+from lai.proxy import Proxy
+
+__all__ = [
+    "BUILTIN_SCHEMAS",
+    "McpoEndpoint",
+    "ToolRuntime",
+    "assert_public_url",
+    "deref_schema",
+    "extract_request_schema",
+]
+
+
+class ToolRuntime:
+    def __init__(
+        self,
+        config: ServerConfig,
+        db: JarvisDB,
+        opencode: OpenCodeClient,
+        telemetry: TelemetryCollector,
+        on_session_dispatched: Callable[..., Any] | None = None,
+    ) -> None:
+        self.config = config
+        self.db = db
+        self.opencode = opencode
+        self.telemetry = telemetry
+        self.on_session_dispatched = on_session_dispatched
+        self._mcpo_map: dict[str, McpoEndpoint] = {}
+        self._mcpo_cache_schemas: list[dict[str, Any]] = []
+        self._mcpo_cache_until: float = 0.0
+
+    # Backwards-compatible helpers used by tests
+    _extract_request_schema = staticmethod(extract_request_schema)
+
+    def _resolve_coding_session(
+        self,
+        args: dict[str, Any],
+        *,
+        thread_id: str | None = None,
+    ) -> tuple[str, str | None, dict[str, Any] | None]:
+        return coding.resolve_coding_session(self.db, args, thread_id=thread_id)
+
+    def _tool_read_project_file(self, args: dict[str, Any]) -> dict[str, Any]:
+        return project.read_project_file(self.db, self.opencode, args)
+
+    async def discover_mcpo_tools(self, *, force: bool = False) -> list[dict[str, Any]]:
+        """Discover live OpenAPI tool endpoints exposed by mcpo (:8002).
+
+        Cached for 60s and sorted deterministically so llama-server's KV prefix
+        cache stays hot across turns instead of re-prefilling tool schemas.
+        """
+        now = time.monotonic()
+        if not force and now < self._mcpo_cache_until:
+            return list(self._mcpo_cache_schemas)
+
+        schemas, new_map = await mcpo.discover_mcpo(self.config.mcpo_url)
+        self._mcpo_map = new_map
+        self._mcpo_cache_schemas = schemas
+        self._mcpo_cache_until = now + (60.0 if schemas else 15.0)
+        return list(schemas)
+
+    async def all_tool_schemas(self, *, include_mcpo: bool = True) -> list[dict[str, Any]]:
+        tools = list(BUILTIN_SCHEMAS)
+        if include_mcpo:
+            tools.extend(await self.discover_mcpo_tools())
+        return tools
+
+    async def execute(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        thread_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Execute a tool call and return JSON-serializable result (+ optional _ui_event)."""
+        try:
+            if name == "open_coding_session":
+                return await coding.open_coding_session(
+                    self.db,
+                    self.opencode,
+                    arguments,
+                    thread_id=thread_id,
+                    on_dispatched=self.on_session_dispatched,
+                )
+            if name == "list_coding_sessions":
+                return await coding.list_coding_sessions(self.db, self.opencode)
+            if name == "inspect_coding_session":
+                return await coding.inspect_coding_session(
+                    self.db, self.opencode, arguments, thread_id=thread_id,
+                )
+            if name == "send_to_coding_session":
+                return await coding.send_to_coding_session(
+                    self.db,
+                    self.opencode,
+                    arguments,
+                    thread_id=thread_id,
+                    on_dispatched=self.on_session_dispatched,
+                )
+            if name == "abort_coding_session":
+                return await coding.abort_coding_session(
+                    self.db, self.opencode, arguments, thread_id=thread_id,
+                )
+            if name == "respond_coding_permission":
+                return await coding.respond_coding_permission(
+                    self.db, self.opencode, arguments, thread_id=thread_id,
+                )
+            if name == "list_projects":
+                settings = self.db.get_settings()
+                return {
+                    "projects_root": settings["projects_root"],
+                    "projects": self.opencode.list_projects(str(settings["projects_root"])),
+                }
+            if name == "read_project_file":
+                return await asyncio.to_thread(project.read_project_file, self.db, self.opencode, arguments)
+            if name == "inspect_project_git":
+                return await asyncio.to_thread(project.inspect_project_git, self.db, self.opencode, arguments)
+            if name == "web_search":
+                return await web.web_search(self.config.searxng_url, arguments)
+            if name == "get_weather":
+                return await web.get_weather(self.db, arguments)
+            if name == "fetch_webpage":
+                return await web.fetch_webpage(arguments)
+            if name == "get_system_status":
+                return await asyncio.to_thread(self.telemetry.snapshot, include_services=True)
+            if name == "load_model":
+                return await self._tool_load_model(arguments)
+            if name == "unload_model":
+                return await self._tool_unload_model(arguments)
+            if name in self._mcpo_map:
+                return await mcpo.execute_mcpo(self.config.mcpo_url, self._mcpo_map[name], arguments)
+            return {"error": f"Unknown tool: {name}"}
+        except (OpenCodeError, httpx.HTTPError, ValueError, OSError) as exc:
+            return {"error": str(exc)}
+
+    async def _tool_load_model(self, args: dict[str, Any]) -> dict[str, Any]:
+        model_id = str(args["model_id"])
+        proxy = Proxy(self.config.swap_base_url)
+        resp = await asyncio.to_thread(
+            proxy.chat, model_id, [{"role": "user", "content": "hi"}], max_tokens=1, timeout=600,
+        )
+        if not resp.ok:
+            return {"error": f"Failed to load {model_id}: HTTP {resp.status} {resp.text[:200]}"}
+        return {"ok": True, "loaded": model_id}
+
+    async def _tool_unload_model(self, args: dict[str, Any]) -> dict[str, Any]:
+        model_id = args.get("model_id")
+        proxy = Proxy(self.config.swap_base_url)
+        resp = await asyncio.to_thread(proxy.unload, model_id)
+        if resp.status not in (200, 204):
+            return {"error": f"Unload failed: HTTP {resp.status} {resp.text[:200]}"}
+        return {"ok": True, "unloaded": model_id or "all"}

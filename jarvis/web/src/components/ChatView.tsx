@@ -1,10 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { marked } from "marked";
 import {
   Bell,
   BellOff,
-  ChevronDown,
-  ChevronRight,
   Code2,
   ImagePlus,
   Maximize2,
@@ -16,10 +13,12 @@ import {
   Trash2,
   Volume2,
   VolumeX,
-  Wrench,
   X,
 } from "lucide-react";
 import { JarvisCore } from "../core/JarvisCore";
+import { renderSafeMarkdown } from "../utils/markdown";
+import { ReasoningTraceCard, ToolHoloCard } from "./ToolCards";
+import { VoiceFocusHud, type MicControlHandlers } from "./VoiceFocusHud";
 import type {
   ChatMessage,
   CoreState,
@@ -69,98 +68,6 @@ interface ChatViewProps {
   onCloseMobileThreads: () => void;
 }
 
-marked.setOptions({ breaks: true, gfm: true });
-
-function renderMarkdown(md: string): string {
-  return marked.parse(md || "", { async: false }) as string;
-}
-
-function ReasoningTraceCard({
-  reasoning,
-  live = false,
-}: {
-  reasoning: string;
-  live?: boolean;
-}) {
-  const [open, setOpen] = useState(live);
-
-  return (
-    <div className="reasoning-trace">
-      <button
-        type="button"
-        className="hud-dropdown-trigger amber"
-        onClick={() => setOpen((v) => !v)}
-      >
-        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-        <span>{live ? "NEURAL TRACE · LIVE" : `NEURAL TRACE (${reasoning.length} chars)`}</span>
-      </button>
-      {open && <div className="reasoning-body">{reasoning}</div>}
-    </div>
-  );
-}
-
-function ToolHoloCard({
-  tool,
-  onInspectCodingSession,
-}: {
-  tool: ToolCallRecord;
-  onInspectCodingSession: (id: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const isCoding = tool.name.includes("coding_session");
-  const res = tool.result || {};
-  const sessionId = typeof res.session_id === "string" ? res.session_id : null;
-  const argKeys = Object.keys(tool.arguments || {});
-
-  return (
-    <div className={`tool-holo-card ${isCoding ? "coding" : ""}`}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-        <span style={{ display: "flex", alignItems: "center", gap: 6, fontFamily: "var(--font-mono)", fontSize: 11, color: isCoding ? "var(--amber)" : "var(--cyan)" }}>
-          {isCoding ? <Code2 size={13} /> : <Wrench size={12} />}
-          {tool.name}
-        </span>
-        <span className={`pill ${tool.pending ? "amber" : res.error ? "crimson" : "emerald"}`}>
-          {tool.pending ? "executing" : res.error ? "error" : "complete"}
-        </span>
-      </div>
-
-      {sessionId && (
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8, paddingTop: 2 }}>
-          <div style={{ fontSize: 13 }}>
-            <strong>{String(res.title || sessionId)}</strong>
-            <div style={{ fontFamily: "var(--font-mono)", fontSize: 10.5, color: "var(--text-muted)" }}>
-              {String(res.project_dir || "")} · {String(res.model_id || "")}
-            </div>
-          </div>
-          <button type="button" className="btn sm amber" onClick={() => onInspectCodingSession(sessionId)}>
-            Open in Agents
-          </button>
-        </div>
-      )}
-
-      {!sessionId && (
-        <div>
-          <button
-            type="button"
-            className="hud-dropdown-trigger"
-            onClick={() => setOpen((v) => !v)}
-          >
-            {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-            <span>
-              Payload &amp; output ({argKeys.length > 0 ? argKeys.join(", ") : "no args"})
-            </span>
-          </button>
-          {open && (
-            <pre className="tool-holo-pre">
-              {JSON.stringify({ args: tool.arguments, result: tool.result ?? "(pending)" }, null, 2)}
-            </pre>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
 export function ChatView({
   threads,
   activeThreadId,
@@ -201,18 +108,11 @@ export function ChatView({
   const [input, setInput] = useState("");
   const [images, setImages] = useState<string[]>([]);
   const bottomRef = useRef<HTMLDivElement | null>(null);
-  const voiceFeedBottomRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, streamingContent, streamingReasoning, streamingTools.length]);
-
-  useEffect(() => {
-    if (voiceFocus) {
-      voiceFeedBottomRef.current?.scrollIntoView({ behavior: "smooth" });
-    }
-  }, [voiceFocus, messages.length, streamingContent, streamingTools.length]);
 
   const activeModel = useMemo(
     () => models.find((m) => m.id === activeModelId) ?? null,
@@ -266,7 +166,7 @@ export function ChatView({
     };
   }, [voiceFocus, isPtt, onStartMic, onStopMic]);
 
-  const micButtonHandlers = isPtt
+  const micButtonHandlers: MicControlHandlers = isPtt
     ? {
         onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
           e.preventDefault();
@@ -292,8 +192,6 @@ export function ChatView({
     : {
         onClick: onToggleMic,
       };
-
-  const recentVoiceMessages = useMemo(() => messages.slice(-6), [messages]);
 
   return (
     <div className="chat-layout">
@@ -473,7 +371,7 @@ export function ChatView({
                   {msg.role === "assistant" ? (
                     <div
                       className="msg-prose"
-                      dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.content) }}
+                      dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(msg.content) }}
                     />
                   ) : (
                     <div style={{ whiteSpace: "pre-wrap" }}>{msg.content}</div>
@@ -522,7 +420,7 @@ export function ChatView({
                 {streamingContent ? (
                   <div
                     className="msg-prose"
-                    dangerouslySetInnerHTML={{ __html: renderMarkdown(streamingContent) }}
+                    dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(streamingContent) }}
                   />
                 ) : (
                   <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--amber)" }}>
@@ -624,176 +522,29 @@ export function ChatView({
         </div>
       </div>
 
-      {/* Full-Screen Voice Focus HUD (Recent conversation feed + reactive core) */}
+      {/* Full-Screen Voice Focus HUD */}
       {voiceFocus && (
-        <div className="voice-focus-overlay">
-          <div className="voice-focus-top">
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <span className="pill">{coreState.toUpperCase()} · {settings.voice_mode.toUpperCase()}</span>
-              <span className="pill muted desktop-only">JARVIS: {activeModelId}</span>
-              <span className="pill amber desktop-only">AGENT: {settings.default_coding_model}</span>
-            </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <button
-                type="button"
-                className={`btn sm ${settings.agent_notify_mode === "quiet" ? "ghost" : "amber"}`}
-                onClick={onToggleAgentNotifyMode}
-                title="Toggle Vocal vs Quiet coding-agent completion alerts"
-              >
-                {settings.agent_notify_mode === "quiet" ? <BellOff size={13} /> : <Bell size={13} />}
-                {settings.agent_notify_mode === "quiet" ? "Alerts: Quiet" : "Alerts: Vocal"}
-              </button>
-              <button
-                type="button"
-                className="btn sm"
-                onClick={onCloseVoiceFocus}
-                title="Exit Voice HUD (Alt+V or Esc)"
-              >
-                <X size={14} /> Exit Voice HUD
-              </button>
-            </div>
-          </div>
-
-          <div className="voice-focus-body">
-            <div className="voice-focus-core-col">
-              <JarvisCore
-                state={coreState}
-                getAudioLevel={getAudioLevel}
-                getSpectrum={getSpectrum}
-                gpus={gpus}
-                size={Math.min(230, Math.round(window.innerWidth * 0.52))}
-                {...micButtonHandlers}
-              />
-              <div
-                style={{
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 11,
-                  color: "var(--cyan)",
-                  letterSpacing: "0.14em",
-                  marginTop: 8,
-                }}
-              >
-                {statusLine ||
-                  (coreState === "listening"
-                    ? isPtt
-                      ? "LISTENING — RELEASE TO SEND"
-                      : "LISTENING — TAP TO SEND"
-                    : coreState === "speaking"
-                      ? "SPEAKING — HOLD OR TAP TO INTERRUPT"
-                      : isPtt
-                        ? "HOLD SPEAK BUTTON OR SPACE TO TALK"
-                        : "TAP SPEAK BUTTON OR CORE TO TALK")}
-              </div>
-            </div>
-
-            <div className="voice-feed">
-              {recentVoiceMessages.length === 0 && !isStreaming && (
-                <div style={{ color: "var(--text-dim)", fontSize: 13, margin: "auto", padding: 16 }}>
-                  Recent exchanges with J.A.R.V.I.S. will appear here.
-                </div>
-              )}
-              {recentVoiceMessages.map((m, idx) => {
-                const age = recentVoiceMessages.length - 1 - idx;
-                const opacity = age === 0 ? 1 : age === 1 ? 0.88 : age === 2 ? 0.72 : 0.56;
-                return (
-                  <div key={m.id} className={`voice-turn ${m.role}`} style={{ opacity }}>
-                    <div className="voice-turn-role">
-                      {m.role === "user" ? "YOU" : "J.A.R.V.I.S."}
-                    </div>
-                    {m.tool_calls && m.tool_calls.length > 0 && (
-                      <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 6 }}>
-                        {m.tool_calls.map((tc) => (
-                          <ToolHoloCard
-                            key={tc.id}
-                            tool={tc}
-                            onInspectCodingSession={(sid) => {
-                              onCloseVoiceFocus();
-                              onInspectCodingSession(sid);
-                            }}
-                          />
-                        ))}
-                      </div>
-                    )}
-                    {m.content && (
-                      <div className="voice-turn-text">
-                        {m.role === "assistant" ? (
-                          <div
-                            className="msg-prose"
-                            dangerouslySetInnerHTML={{ __html: renderMarkdown(m.content) }}
-                          />
-                        ) : (
-                          m.content
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-
-              {isStreaming && (
-                <div className="voice-turn assistant">
-                  <div className="voice-turn-role">J.A.R.V.I.S. · LIVE</div>
-                  {streamingTools.map((tc) => (
-                    <ToolHoloCard
-                      key={tc.id}
-                      tool={tc}
-                      onInspectCodingSession={(sid) => {
-                        onCloseVoiceFocus();
-                        onInspectCodingSession(sid);
-                      }}
-                    />
-                  ))}
-                  <div className="voice-turn-text">
-                    {streamingContent ? (
-                      <div
-                        className="msg-prose"
-                        dangerouslySetInnerHTML={{ __html: renderMarkdown(streamingContent) }}
-                      />
-                    ) : (
-                      <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--amber)" }}>
-                        {statusLine || "Thinking..."}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              )}
-              <div ref={voiceFeedBottomRef} />
-            </div>
-          </div>
-
-          <div className="voice-focus-controls">
-            <button type="button" className="btn sm ghost" onClick={onNewThread} title="Start a fresh session">
-              <Plus size={14} /> New
-            </button>
-            <div className="voice-mode-group">
-              {(["ptt", "toggle"] as VoiceMode[]).map((m) => (
-                <button
-                  type="button"
-                  key={m}
-                  className={`voice-mode-btn ${settings.voice_mode === m ? "active" : ""}`}
-                  style={{ padding: "8px 14px", fontSize: 11 }}
-                  onClick={() => onChangeVoiceMode(m)}
-                >
-                  {m === "ptt" ? "Push-to-Talk" : "Toggle"}
-                </button>
-              ))}
-            </div>
-            {coreState === "speaking" && (
-              <button type="button" className="btn sm amber" onClick={onInterruptSpeech}>
-                Stop Audio
-              </button>
-            )}
-            <button
-              type="button"
-              className={`btn ${coreState === "listening" ? "danger" : "primary"}`}
-              style={{ padding: "10px 22px", borderRadius: 999, touchAction: "none", userSelect: "none" }}
-              {...micButtonHandlers}
-            >
-              {coreState === "listening" ? <MicOff size={18} /> : <Mic size={18} />}
-              {coreState === "listening" ? (isPtt ? "Release" : "Stop") : isPtt ? "Hold to Speak" : "Speak"}
-            </button>
-          </div>
-        </div>
+        <VoiceFocusHud
+          messages={messages}
+          streamingContent={streamingContent}
+          streamingTools={streamingTools}
+          isStreaming={isStreaming}
+          coreState={coreState}
+          statusLine={statusLine}
+          settings={settings}
+          activeModelId={activeModelId}
+          gpus={gpus}
+          isPtt={isPtt}
+          micButtonHandlers={micButtonHandlers}
+          getAudioLevel={getAudioLevel}
+          getSpectrum={getSpectrum}
+          onClose={onCloseVoiceFocus}
+          onNewThread={onNewThread}
+          onChangeVoiceMode={onChangeVoiceMode}
+          onToggleAgentNotifyMode={onToggleAgentNotifyMode}
+          onInterruptSpeech={onInterruptSpeech}
+          onInspectCodingSession={onInspectCodingSession}
+        />
       )}
     </div>
   );

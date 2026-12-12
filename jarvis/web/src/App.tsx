@@ -20,6 +20,7 @@ import { CommandPalette, type PaletteAction } from "./components/CommandPalette"
 import { SettingsModal } from "./components/SettingsModal";
 import { SwapSystemsView } from "./components/SwapSystemsView";
 import { TelemetryRail } from "./components/TelemetryRail";
+import { useToast } from "./hooks/useToast";
 import type {
   ChatMessage,
   ChatMetrics,
@@ -90,7 +91,7 @@ export function App() {
   const [listening, setListening] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [statusLine, setStatusLine] = useState("");
-  const [toast, setToast] = useState<{ id: number; text: string; kind: "info" | "ok" | "error" } | null>(null);
+  const { toast, notify } = useToast();
 
   const abortRef = useRef<AbortController | null>(null);
   const voiceRef = useRef<VoiceEngine | null>(null);
@@ -99,19 +100,9 @@ export function App() {
   const settingsRef = useRef<JarvisSettings>(DEFAULT_SETTINGS);
   const isStreamingRef = useRef<boolean>(false);
   const creatingThreadRef = useRef<boolean>(false);
-  const toastTimerRef = useRef<number | null>(null);
   const sendRef = useRef<(text: string, images?: string[], spoken?: boolean) => Promise<void>>(
     async () => {},
   );
-
-  const notify = useCallback((text: string, kind: "info" | "ok" | "error" = "info") => {
-    setToast({ id: Date.now(), text, kind });
-    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast(null);
-      toastTimerRef.current = null;
-    }, kind === "error" ? 4500 : 2800);
-  }, []);
 
   activeThreadIdRef.current = activeThreadId;
   rightRailOpenRef.current = rightRailOpen;

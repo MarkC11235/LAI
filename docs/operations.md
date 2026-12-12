@@ -45,7 +45,7 @@ Models load on first request, not at boot.
 ```bash
 lai status
 docker start searxng                               # if it didn't autostart
-curl -s 'http://127.0.0.1:8888/search?q=test&format=json' | head -c 80
+curl -s http://127.0.0.1:8888/healthz              # instant health check (no external search)
 bin/ldr                                            # only when doing research
 ```
 
@@ -174,13 +174,12 @@ compute kernel; an idle GPU means the host is blocked on a lock or socket.
 
 | Model | Use | Notes |
 |---|---|---|
-| `qwen4-35b-c0` / `qwen4-35b-c1` | J.A.R.V.I.S. (`SYCL0`) + Coding agent (`SYCL1`) | Sparse-attention 35B MoE, 128k context, vision; co-resides one per card |
-| `qwen38-27b-c1-mtp` | Default for opencode and research | Dense 27B, vision, 65k context, one card |
-| `qwen38-27b-c*-mtp-xhigh` | Hard problems | Same weights, maximum reasoning effort; slow and verbose |
-| `qwen38-27b-c0-*` + `c1-*` | Two agents at once | One per card |
-| `qwen38-vllm` | Fastest decode (56 t/s) | 32k context, no vision, holds all of card 0 while loaded |
-| `qwen36-moe-c1-mtp` | Fast iteration, plumbing tests | 3B active parameters; loads in ~17 s |
-| `qwen38-flash-next-*` | Largest model | 125B-A6B across both cards plus host RAM; evicts everything; 82 GB cold load |
+| `qwen4-35b-c0-low` | Default J.A.R.V.I.S. voice & chat (`SYCL0`) | 35B-A3B MoE, low reasoning effort for snappy replies (~73 t/s, 128k ctx, vision) |
+| `qwen4-35b-c0` | Deeper J.A.R.V.I.S. reasoning (`SYCL0`) | Same weights, full thinking effort; co-resides with `SYCL1` |
+| `qwen4-35b-c1` | Default OpenCode coding agent (`SYCL1`) | 35B-A3B MoE, 128k context, vision; co-resides with `SYCL0` J.A.R.V.I.S. |
+| `qwen4-35b-c1-low` | Fast/lightweight coding agent (`SYCL1`) | Low reasoning effort on `SYCL1` |
+| `nanbeige43-3b-c0` | Ultra-lightweight fallback (`SYCL0`) | Small 3B model for low-VRAM experiments |
+| `qwen38-flash-next-*` | Largest model (both cards + host RAM) | 125B-A6B across both cards; evicts `SYCL0` + `SYCL1`; 82 GB cold load |
 
 ## Benchmarking
 

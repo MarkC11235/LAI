@@ -407,3 +407,88 @@ def test_mcpo_extract_request_schema_resolves_nested_refs():
     assert items["type"] == "object"
     assert "name" in items["properties"]
     assert "value" in items["properties"]
+
+
+def test_fetch_webpage_ssrf_guard_blocks_loopback_and_private_ips():
+    pytest.importorskip("httpx")
+    from jarvis.server.tools import assert_public_url
+
+    for bad in (
+        "http://127.0.0.1:9090/v1/models",
+        "http://localhost:3100/api/settings",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.1/",
+        "http://192.168.1.1/",
+        "http://[::1]:9090/",
+        "file:///etc/passwd",
+        "ftp://example.com/file",
+    ):
+        with pytest.raises(ValueError):
+            assert_public_url(bad)
+
+    # Public literal IP passes without needing DNS
+    assert assert_public_url("https://1.1.1.1/test") == "https://1.1.1.1/test"
+
+
+def test_voice_transcribe_auto_pulls_missing_model_on_404(monkeypatch):
+    import asyncio
+
+    httpx = pytest.importorskip("httpx")
+    from jarvis.server import voice
+
+    calls: list[tuple[str, str]] = []
+
+    class FakeAsyncClient:
+        def __init__(self, **_kw) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def post(self, url: str, **_kw):
+            calls.append(("POST", url))
+            req = httpx.Request("POST", url)
+            if url.endswith("/v1/audio/transcriptions") and len(calls) == 1:
+                return httpx.Response(404, request=req, json={"detail": "model not installed"})
+            if "/v1/models/" in url:
+                return httpx.Response(200, request=req, json={"ok": True})
+            return httpx.Response(200, request=req, json={"text": "hello sir"})
+
+    monkeypatch.setattr(voice.httpx, "AsyncClient", FakeAsyncClient)
+    out = asyncio.run(
+        voice.transcribe_audio(
+            "http://127.0.0.1:8001",
+            b"RIFF....WAVE",
+            model="Systran/faster-distil-whisper-small.en",
+        ),
+    )
+    assert out == "hello sir"
+    assert calls == [
+        ("POST", "http://127.0.0.1:8001/v1/audio/transcriptions"),
+        ("POST", "http://127.0.0.1:8001/v1/models/Systran/faster-distil-whisper-small.en"),
+        ("POST", "http://127.0.0.1:8001/v1/audio/transcriptions"),
+    ]
+
+
+def test_chatterbox_token_loop_detector():
+    # Pure-logic test (loads _detect_token_loop without needing onnxruntime/librosa installed)
+    repo_root = Path(__file__).resolve().parent.parent
+    src = (repo_root / "tts/chatterbox/server.py").read_text()
+    start = src.index("def _detect_token_loop")
+    end = src.index("\n\ndef _generate_speech_tokens", start)
+    ns: dict = {}
+    exec(src[start:end], ns)
+    detect = ns["_detect_token_loop"]
+
+    assert detect([10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160]) is None
+    # 3 repeats of a 4-token cycle at the tail -> trimmed cleanly back to first occurrence
+    looping = [1, 2, 3, 4, 5, 6] + [99, 100, 101, 102] * 3
+    trim = detect(looping)
+    assert trim is not None
+    assert trim == 10
+    # 5 repeats of a single stuck token
+    stuck = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21] + [777] * 5
+    assert detect(stuck) == 13
