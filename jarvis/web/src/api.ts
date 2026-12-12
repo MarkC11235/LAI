@@ -1,0 +1,212 @@
+import type {
+  ChatMessage,
+  CodingPermission,
+  CodingSessionDetail,
+  CodingSessionSummary,
+  JarvisSettings,
+  ProjectEntry,
+  RegistryModel,
+  TelemetrySnapshot,
+  Thread,
+} from "./types";
+
+let bearerToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  bearerToken = token;
+}
+
+export function getAuthToken(): string | null {
+  return bearerToken;
+}
+
+function authHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  const h: Record<string, string> = { ...extra };
+  if (bearerToken) {
+    h["Authorization"] = `Bearer ${bearerToken}`;
+  }
+  return h;
+}
+
+async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = authHeaders(
+    init.body && !(init.body instanceof FormData)
+      ? { "Content-Type": "application/json", ...(init.headers as Record<string, string> | undefined) }
+      : (init.headers as Record<string, string> | undefined),
+  );
+  const res = await fetch(path, { ...init, headers, credentials: "include" });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    let detail = text;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed.detail) detail = parsed.detail;
+    } catch {
+      /* raw text */
+    }
+    throw new Error(detail || `HTTP ${res.status}`);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  authStatus: () => req<{ authenticated: boolean }>("/api/auth/status"),
+  login: (token: string) =>
+    req<{ ok: boolean }>("/api/auth/login", { method: "POST", body: JSON.stringify({ token }) }),
+  logout: () => req<{ ok: boolean }>("/api/auth/logout", { method: "POST" }),
+
+  getSettings: () => req<JarvisSettings>("/api/settings"),
+  patchSettings: (patch: Partial<JarvisSettings>) =>
+    req<JarvisSettings>("/api/settings", { method: "PATCH", body: JSON.stringify(patch) }),
+
+  getModels: () =>
+    req<{ cards: Record<string, number>; models: RegistryModel[]; loaded: string[] }>("/api/models"),
+  loadModel: (id: string) => req<{ ok: boolean }>(`/api/models/${encodeURIComponent(id)}/load`, { method: "POST" }),
+  unloadModels: (id?: string) =>
+    req<{ ok: boolean }>(
+      id ? `/api/models/unload?model_id=${encodeURIComponent(id)}` : "/api/models/unload",
+      { method: "POST" },
+    ),
+
+  getTelemetry: () => req<TelemetrySnapshot>("/api/telemetry"),
+  controlService: (name: string, action: "start" | "stop" | "restart") =>
+    req<{ ok: boolean }>(`/api/stack/service/${encodeURIComponent(name)}/${action}`, { method: "POST" }),
+
+  listThreads: () => req<Thread[]>("/api/threads"),
+  createThread: (title?: string, model_id?: string) =>
+    req<Thread>("/api/threads", {
+      method: "POST",
+      body: JSON.stringify({ title: title || "New Session", model_id }),
+    }),
+  updateThread: (id: string, patch: { title?: string; model_id?: string }) =>
+    req<Thread>(`/api/threads/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  deleteThread: (id: string) =>
+    req<{ ok: boolean }>(`/api/threads/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  listMessages: (threadId: string) =>
+    req<ChatMessage[]>(`/api/threads/${encodeURIComponent(threadId)}/messages`),
+
+  transcribe: async (blob: Blob): Promise<string> => {
+    const fd = new FormData();
+    fd.append("file", blob, "speech.webm");
+    const data = await req<{ text: string }>("/api/voice/stt", { method: "POST", body: fd });
+    return data.text;
+  },
+
+  synthesize: async (text: string, engine?: string, voice?: string): Promise<ArrayBuffer> => {
+    const res = await fetch("/api/voice/tts", {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      credentials: "include",
+      body: JSON.stringify({ text, engine, voice }),
+    });
+    if (!res.ok) throw new Error(`TTS HTTP ${res.status}`);
+    return res.arrayBuffer();
+  },
+
+  codingProjects: () =>
+    req<{ projects_root: string; projects: ProjectEntry[] }>("/api/coding/projects"),
+  codingSessions: () =>
+    req<{ opencode_up: boolean; sessions: CodingSessionSummary[]; permissions: CodingPermission[] }>(
+      "/api/coding/sessions",
+    ),
+  createCodingSession: (body: {
+    project: string;
+    task: string;
+    model_id?: string;
+    title?: string;
+    thread_id?: string;
+  }) =>
+    req<Record<string, unknown>>("/api/coding/sessions", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  codingSessionDetail: (id: string) =>
+    req<CodingSessionDetail>(`/api/coding/sessions/${encodeURIComponent(id)}`),
+  sendCodingMessage: (id: string, prompt: string, model_id?: string) =>
+    req<{ ok: boolean }>(`/api/coding/sessions/${encodeURIComponent(id)}/message`, {
+      method: "POST",
+      body: JSON.stringify({ prompt, model_id }),
+    }),
+  abortCodingSession: (id: string) =>
+    req<{ aborted: boolean }>(`/api/coding/sessions/${encodeURIComponent(id)}/abort`, {
+      method: "POST",
+    }),
+  replyCodingPermission: (sessionId: string, permissionId: string, decision: "once" | "always" | "reject") =>
+    req<{ ok: boolean }>(
+      `/api/coding/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(permissionId)}`,
+      { method: "POST", body: JSON.stringify({ decision }) },
+    ),
+};
+
+export function openEventStream(path: string, onEvent: (event: string, data: unknown) => void): () => void {
+  const url = bearerToken
+    ? `${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(bearerToken)}`
+    : path;
+  const es = new EventSource(url, { withCredentials: true });
+  const bind = (name: string) => {
+    es.addEventListener(name, (ev) => {
+      try {
+        onEvent(name, JSON.parse((ev as MessageEvent).data));
+      } catch {
+        onEvent(name, (ev as MessageEvent).data);
+      }
+    });
+  };
+  for (const name of ["telemetry", "log", "coding_session_opened", "settings_updated", "error"]) {
+    bind(name);
+  }
+  return () => es.close();
+}
+
+export async function streamChat(
+  body: {
+    thread_id: string;
+    message: string;
+    model_id?: string;
+    images?: string[];
+    enable_tools?: boolean;
+  },
+  onEvent: (event: string, data: Record<string, unknown>) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch("/api/chat", {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    credentials: "include",
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok || !res.body) {
+    const err = await res.text().catch(() => "");
+    throw new Error(err || `Chat HTTP ${res.status}`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let currentEvent = "message";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    for (const line of lines) {
+      if (line.startsWith("event:")) {
+        currentEvent = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        const raw = line.slice(5).trim();
+        if (!raw) continue;
+        try {
+          onEvent(currentEvent, JSON.parse(raw));
+        } catch {
+          /* ignore partial */
+        }
+      }
+    }
+  }
+}

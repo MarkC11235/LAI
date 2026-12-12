@@ -36,6 +36,7 @@ DEFAULT_RUN_PORT = 8080  # kept free on this machine for foreground debugging
 DEFAULT_OPENCODE_PORT = 4096  # matched by host-setup/05-enable-tailscale-serve.sh (:8443 -> :4096)
 DEFAULT_MCPO_PORT = 8002  # MCP-to-HTTP bridge for Open WebUI (gen/mcpo.json)
 DEFAULT_WEBUI_PORT = 3000  # Open WebUI in compose.yaml (loopback-only)
+DEFAULT_JARVIS_PORT = 3100  # J.A.R.V.I.S. HUD server & PWA (loopback-only)
 
 
 class App:
@@ -545,6 +546,121 @@ def cmd_mcpo(app: App, args: argparse.Namespace) -> int:
     return 0  # not reached
 
 
+def _find_jarvis_python() -> str:
+    venv_py = paths.JARVIS_VENV / "bin/python"
+    if os.access(venv_py, os.X_OK):
+        return str(venv_py)
+    raise LaiError("J.A.R.V.I.S. venv not installed; run `bash host-setup/10-install-jarvis.sh`")
+
+
+def cmd_jarvis(app: App, args: argparse.Namespace) -> int:
+    """Start the J.A.R.V.I.S. HUD server or Electron desktop shell."""
+    secret_file = paths.JARVIS_SECRET_FILE
+    if args.show_secret:
+        if not secret_file.exists() or not secret_file.read_text().strip():
+            raise LaiError(f"no saved secret at {secret_file}; run `lai jarvis` once to generate one")
+        print(secret_file.read_text().strip())
+        return 0
+    if args.reset_secret:
+        secret, _ = _ensure_opencode_password(secret_file, reset=True)
+        term.info(f"rotated secret in {secret_file}:")
+        print(f"    {secret}")
+        return 0
+    if args.toggle:
+        settings = app.registry.settings
+        url = f"http://{settings.listen_host}:{args.port}/"
+        active = stack.toggle_user_unit(
+            "lai-jarvis", "JARVIS", paths.JARVIS_SYSTEMD_UNIT,
+            open_on_start=None if args.no_open else url,
+            ready_url=f"http://{settings.listen_host}:{args.port}/api/health",
+        )
+        term.info(f"lai-jarvis {'started' if active else 'stopped'}")
+        return 0
+
+    settings = app.registry.settings
+    if args.port == settings.listen_port:
+        raise LaiError(f"port {args.port} is llama-swap's own listen port")
+
+    if args.install_service:
+        secret, created = _ensure_opencode_password(secret_file)
+        if created:
+            term.info(f"generated JARVIS access token in {secret_file}:")
+            print(f"    {secret}")
+        unit_text = render.jarvis_systemd_unit(
+            paths.LAI_BIN, args.port,
+            path_env=os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        )
+        _install_user_unit(paths.JARVIS_SYSTEMD_UNIT, "lai-jarvis", unit_text)
+        term.info("toggle on demand: `lai jarvis --toggle`")
+        term.info("or enable at login: `systemctl --user enable --now lai-jarvis`")
+        return 0
+
+    if args.desktop:
+        desktop_dir = paths.JARVIS_DIR / "desktop"
+        electron_bin = desktop_dir / "node_modules/.bin/electron"
+        if not os.access(electron_bin, os.X_OK):
+            raise LaiError(
+                f"Electron shell not installed at {desktop_dir}; "
+                "run `bash host-setup/10-install-jarvis.sh`"
+            )
+        sandbox = desktop_dir / "node_modules/electron/dist/chrome-sandbox"
+        apparmor_profile = Path("/etc/apparmor.d/lai-jarvis-electron")
+        userns_restricted = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+        if sandbox.exists() and userns_restricted.exists() and not apparmor_profile.exists():
+            try:
+                restricted = userns_restricted.read_text().strip() == "1"
+            except OSError:
+                restricted = False
+            st = sandbox.stat()
+            if restricted and (st.st_uid != 0 or (st.st_mode & 0o4777) != 0o4755):
+                script = paths.REPO_ROOT / "host-setup/11-apparmor-jarvis-electron.sh"
+                raise LaiError(
+                    "Ubuntu restricts unprivileged user namespaces for Electron. "
+                    "Install the AppArmor userns profile once (no SUID-root binary):\n"
+                    f"    sudo bash {script}"
+                )
+        health = f"http://{settings.listen_host}:{args.port}/api/health"
+        if not stack.probe_http(health):
+            if paths.JARVIS_SYSTEMD_UNIT.exists():
+                term.info("starting lai-jarvis.service...")
+                subprocess.run(["systemctl", "--user", "start", "lai-jarvis"], check=False)
+                stack.wait_http(health, timeout_s=10.0)
+            else:
+                term.warn(
+                    f"J.A.R.V.I.S. server is not answering on {health}; "
+                    "run `lai jarvis` in another terminal or `lai jarvis --install-service`"
+                )
+        env = dict(os.environ)
+        env["LAI_JARVIS_PORT"] = str(args.port)
+        env["LAI_REPO_ROOT"] = str(paths.REPO_ROOT)
+        argv = [str(electron_bin), str(desktop_dir)]
+        term.info(f"launching J.A.R.V.I.S. desktop HUD ({desktop_dir})")
+        os.execve(argv[0], argv, env)
+        return 0  # not reached
+
+    py = _find_jarvis_python()
+    secret, created = _ensure_opencode_password(secret_file)
+    if created:
+        term.info(f"generated JARVIS access token in {secret_file}:")
+        print(f"    {secret}")
+
+    env = dict(os.environ)
+    existing_py = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = f"{paths.REPO_ROOT}:{existing_py}" if existing_py else str(paths.REPO_ROOT)
+    env["LAI_JARVIS_PORT"] = str(args.port)
+    env["LAI_JARVIS_HOST"] = settings.listen_host
+
+    argv = [
+        py, "-m", "uvicorn", "jarvis.server.app:app",
+        "--host", settings.listen_host,
+        "--port", str(args.port),
+    ]
+    term.info(f"starting J.A.R.V.I.S. HUD server on http://{settings.listen_host}:{args.port}")
+    print(f"{term.DIM}{render.shell_join(argv)}{term.RESET}\n", flush=True)
+    os.execve(argv[0], argv, env)
+    return 0  # not reached
+
+
 def cmd_webui(app: App, args: argparse.Namespace) -> int:
     """Open Open WebUI in the desktop browser, starting it via Compose if down."""
     host = app.registry.settings.listen_host
@@ -592,6 +708,7 @@ def _print_stack_status(app: App) -> int:
         listen_port=settings.listen_port,
         opencode_port=DEFAULT_OPENCODE_PORT,
         mcpo_port=DEFAULT_MCPO_PORT,
+        jarvis_port=DEFAULT_JARVIS_PORT,
     )
     print(f"{term.BOLD}{'SERVICE':<14}{'STATE':<8}{'LOCAL URL':<26}DETAIL{term.RESET}")
     for row in rows:
@@ -606,8 +723,8 @@ def _print_stack_status(app: App) -> int:
     dns = stack.tailscale_dns_name()
     if dns:
         print(f"\n{term.DIM}tailscale ({dns}):{term.RESET}")
-        print(f"  {term.DIM}chat: https://{dns}/   code: https://{dns}:8443/   "
-              f"ldr: https://{dns}:5443/   swap: https://{dns}:9443/ui{term.RESET}")
+        print(f"  {term.DIM}jarvis: https://{dns}/   webui: https://{dns}:3443/   "
+              f"code: https://{dns}:8443/   ldr: https://{dns}:5443/   swap: https://{dns}:9443/ui{term.RESET}")
     return 0 if rows[0].up else 1
 
 
@@ -684,6 +801,15 @@ def build_parser() -> argparse.ArgumentParser:
     mcpo.add_argument("--install-service", action="store_true", help="install systemd --user unit and exit")
     mcpo.add_argument("--toggle", action="store_true", help="start/stop systemd --user unit (opens UI)")
     mcpo.add_argument("--no-open", action="store_true", help="with --toggle, do not open /docs in a browser")
+
+    jv = add("jarvis", cmd_jarvis, "start J.A.R.V.I.S. HUD server or Electron desktop shell")
+    jv.add_argument("--port", type=int, default=DEFAULT_JARVIS_PORT, help="loopback port (default: 3100)")
+    jv.add_argument("--desktop", action="store_true", help="launch the Electron desktop HUD window")
+    jv.add_argument("--show-secret", action="store_true", help="print saved JARVIS access token and exit")
+    jv.add_argument("--reset-secret", action="store_true", help="rotate saved JARVIS access token and exit")
+    jv.add_argument("--install-service", action="store_true", help="install systemd --user unit and exit")
+    jv.add_argument("--toggle", action="store_true", help="start/stop systemd --user unit (opens HUD)")
+    jv.add_argument("--no-open", action="store_true", help="with --toggle, do not open the HUD in a browser")
 
     webui = add("webui", cmd_webui, "open Open WebUI in your browser (starts Compose if down)",
                 aliases=("chat",))

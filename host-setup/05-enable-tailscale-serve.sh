@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# 05-enable-tailscale-serve.sh: publish LAI's four loopback web UIs over
+# 05-enable-tailscale-serve.sh: publish LAI's loopback web UIs over
 # private Tailscale HTTPS (`tailscale serve`, NEVER public `funnel`).
 #
 # Changes:  configures persistent `tailscale serve` HTTPS proxies on this node:
-#             https://<host>.<tailnet>.ts.net/        -> 127.0.0.1:3000  (Open WebUI)
+#             https://<host>.<tailnet>.ts.net/        -> 127.0.0.1:3100  (J.A.R.V.I.S. HUD PWA)
+#             https://<host>.<tailnet>.ts.net:3443/   -> 127.0.0.1:3000  (Open WebUI backup)
 #             https://<host>.<tailnet>.ts.net:8443/   -> 127.0.0.1:4096  (OpenCode remote)
 #             https://<host>.<tailnet>.ts.net:5443/   -> 127.0.0.1:5000  (Local Deep Research)
 #             https://<host>.<tailnet>.ts.net:9443/   -> 127.0.0.1:9090  (llama-swap UI)
@@ -47,7 +48,7 @@ fi
 
 echo "== auditing local listeners (expecting 127.0.0.1 only)"
 non_loopback=false
-for port in 3000 4096 5000 8001 8002 8003 8888 9090; do
+for port in 3000 3100 4096 5000 8001 8002 8003 8888 9090; do
   lines="$(ss -tlnH "sport = :${port}" || true)"
   local_addrs="$(awk '{print $4}' <<<"$lines")"
   if [[ -n "$local_addrs" ]] && grep -qvE '^(127\.0\.0\.1|\[::1\]):' <<<"$local_addrs"; then
@@ -61,7 +62,8 @@ if [[ "$non_loopback" == true ]]; then
 fi
 
 echo "== configuring private tailscale serve rules (tailnet-only, NOT funnel)"
-"${ts[@]}" serve --bg --https=443  http://127.0.0.1:3000
+"${ts[@]}" serve --bg --https=443  http://127.0.0.1:3100
+"${ts[@]}" serve --bg --https=3443 http://127.0.0.1:3000
 "${ts[@]}" serve --bg --https=8443 http://127.0.0.1:4096
 "${ts[@]}" serve --bg --https=5443 http://127.0.0.1:5000
 "${ts[@]}" serve --bg --https=9443 http://127.0.0.1:9090
@@ -73,7 +75,8 @@ echo "== active tailscale serve config:"
 cat <<EOF
 
 == phone URLs (tailnet-only HTTPS):
-  Chat (Open WebUI PWA):   https://${dns_name}/
+  J.A.R.V.I.S. HUD PWA:    https://${dns_name}/
+  Open WebUI (backup):     https://${dns_name}:3443/
   Coding (OpenCode):       https://${dns_name}:8443/
   Deep Research (LDR):     https://${dns_name}:5443/
   llama-swap ops UI:       https://${dns_name}:9443/ui

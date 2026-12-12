@@ -1,0 +1,16 @@
+{
+  "name": "J.A.R.V.I.S. — LAI Command HUD",
+  "short_name": "J.A.R.V.I.S.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#050a0f",
+  "theme_color": "#050a0f",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

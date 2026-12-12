@@ -20,6 +20,8 @@ ROUTING_KEYS = {
     "qwen38-27b-c0-mtp",
     "qwen38-27b-c1-mtp",
     "qwen36-moe-c1-mtp",
+    "qwen4-35b-c0",
+    "qwen4-35b-c0-low",
     "qwen4-35b-c1",
     "qwen4-35b-c1-low",
     "nanbeige43-3b-c0",

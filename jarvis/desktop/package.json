@@ -1,0 +1,13 @@
+{
+  "name": "lai-jarvis-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Unified Electron J.A.R.V.I.S. HUD shell for LAI (embeds OpenCode, LDR, Open WebUI, llama-swap)",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "dependencies": {
+    "electron": "^34.2.0"
+  }
+}

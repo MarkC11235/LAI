@@ -1,0 +1,272 @@
+"""Streaming chat & multi-step tool loop against llama-swap (:9090/v1)."""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import AsyncIterator
+from typing import Any
+
+import httpx
+
+from jarvis.server.config import ServerConfig
+from jarvis.server.db import JarvisDB
+from jarvis.server.telemetry import TelemetryCollector
+from jarvis.server.tools import ToolRuntime
+
+MAX_TOOL_ROUNDS = 8
+
+
+def _sse(event: str, data: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def _build_api_messages(
+    system_prompt: str,
+    history: list[dict[str, Any]],
+    model_supports_vision: bool,
+) -> list[dict[str, Any]]:
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+    for msg in history:
+        role = msg["role"]
+        if role not in ("user", "assistant"):
+            continue
+        images = msg.get("images") or []
+        if role == "user" and images and model_supports_vision:
+            parts: list[dict[str, Any]] = []
+            if msg.get("content"):
+                parts.append({"type": "text", "text": msg["content"]})
+            for data_url in images:
+                parts.append({"type": "image_url", "image_url": {"url": data_url}})
+            messages.append({"role": "user", "content": parts})
+        else:
+            messages.append({"role": role, "content": msg.get("content", "")})
+    return messages
+
+
+async def stream_chat_turn(
+    *,
+    config: ServerConfig,
+    db: JarvisDB,
+    tools_runtime: ToolRuntime,
+    telemetry: TelemetryCollector,
+    thread_id: str,
+    user_text: str,
+    model_id: str | None = None,
+    images: list[str] | None = None,
+    enable_tools: bool = True,
+) -> AsyncIterator[str]:
+    """Persist user message, stream llama-swap + tool execution as SSE, persist assistant reply."""
+    thread = db.get_thread(thread_id)
+    if not thread:
+        yield _sse("error", {"message": f"Thread {thread_id} not found"})
+        return
+
+    settings = db.get_settings()
+    chosen_model = model_id or thread["model_id"] or str(settings["default_model"])
+    if chosen_model != thread["model_id"]:
+        db.update_thread(thread_id, model_id=chosen_model)
+
+    # Auto-title thread on first user message
+    existing_msgs = db.list_messages(thread_id)
+    if not existing_msgs and thread["title"] in ("New Session", ""):
+        short_title = user_text.strip().splitlines()[0][:52] or "New Session"
+        db.update_thread(thread_id, title=short_title)
+        yield _sse("thread_updated", {"id": thread_id, "title": short_title, "model_id": chosen_model})
+
+    user_msg = db.add_message(thread_id, "user", user_text, images=images or [])
+    yield _sse("user_message", user_msg)
+
+    _, registry_models = telemetry.load_registry_models()
+    model_meta = next((m for m in registry_models if m["id"] == chosen_model), None)
+    supports_vision = bool(model_meta and model_meta.get("vision"))
+    supports_tools = bool((not model_meta or model_meta.get("tools")) and enable_tools)
+    slot_context = int(model_meta["slot_context"]) if model_meta else 65536
+
+    # Check whether the model is already resident so HUD can show a clear cold-load state
+    snap = telemetry.snapshot(include_services=False)
+    if chosen_model not in snap["loaded_models"]:
+        yield _sse("status", {
+            "phase": "loading_model",
+            "model_id": chosen_model,
+            "message": f"Initializing {chosen_model} on {model_meta['device'] if model_meta else 'GPU'}...",
+        })
+
+    history = db.list_messages(thread_id)
+    api_messages = _build_api_messages(str(settings["system_prompt"]), history, supports_vision)
+    tool_schemas = await tools_runtime.all_tool_schemas(include_mcpo=True) if supports_tools else []
+
+    all_reasoning: list[str] = []
+    all_content: list[str] = []
+    recorded_tools: list[dict[str, Any]] = []
+    total_prompt_tokens = 0
+    total_completion_tokens = 0
+    last_tps: float | None = None
+    turn_started = time.monotonic()
+
+    try:
+        timeout = httpx.Timeout(900.0, connect=10.0)
+        async with httpx.AsyncClient(base_url=config.swap_base_url, timeout=timeout) as client:
+            for round_idx in range(MAX_TOOL_ROUNDS):
+                payload: dict[str, Any] = {
+                    "model": chosen_model,
+                    "messages": api_messages,
+                    "stream": True,
+                    "stream_options": {"include_usage": True},
+                }
+                if tool_schemas:
+                    payload["tools"] = tool_schemas
+                    payload["tool_choice"] = "auto"
+
+                round_content: list[str] = []
+                round_reasoning: list[str] = []
+                pending_tool_calls: dict[int, dict[str, Any]] = {}
+                first_token_at: float | None = None
+                round_tokens = 0
+
+                async with client.stream("POST", "/v1/chat/completions", json=payload) as resp:
+                    if resp.status_code != 200:
+                        err_body = (await resp.aread()).decode("utf-8", "replace")[:400]
+                        yield _sse("error", {"message": f"llama-swap HTTP {resp.status_code}: {err_body}"})
+                        return
+
+                    yield _sse("status", {"phase": "streaming", "model_id": chosen_model, "round": round_idx})
+
+                    async for raw_line in resp.aiter_lines():
+                        if not raw_line.startswith("data:"):
+                            continue
+                        data_str = raw_line[5:].strip()
+                        if not data_str or data_str == "[DONE]":
+                            continue
+                        try:
+                            chunk = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+
+                        usage = chunk.get("usage")
+                        if isinstance(usage, dict):
+                            total_prompt_tokens = int(usage.get("prompt_tokens") or total_prompt_tokens)
+                            total_completion_tokens += int(usage.get("completion_tokens") or 0)
+
+                        timings = chunk.get("timings")
+                        if isinstance(timings, dict) and timings.get("predicted_per_second"):
+                            last_tps = round(float(timings["predicted_per_second"]), 1)
+
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = choices[0].get("delta") or {}
+
+                        # Reasoning stream: llama.cpp uses reasoning_content; vLLM uses reasoning
+                        r_chunk = delta.get("reasoning_content") or delta.get("reasoning")
+                        if r_chunk:
+                            if first_token_at is None:
+                                first_token_at = time.monotonic()
+                            round_tokens += 1
+                            round_reasoning.append(r_chunk)
+                            all_reasoning.append(r_chunk)
+                            yield _sse("reasoning_delta", {"delta": r_chunk})
+
+                        c_chunk = delta.get("content")
+                        if c_chunk:
+                            if first_token_at is None:
+                                first_token_at = time.monotonic()
+                            round_tokens += 1
+                            round_content.append(c_chunk)
+                            all_content.append(c_chunk)
+                            yield _sse("content_delta", {"delta": c_chunk})
+
+                        tc_deltas = delta.get("tool_calls")
+                        if isinstance(tc_deltas, list):
+                            for tc in tc_deltas:
+                                idx = int(tc.get("index", 0))
+                                slot = pending_tool_calls.setdefault(
+                                    idx,
+                                    {"id": f"call_{round_idx}_{idx}", "name": "", "arguments": ""},
+                                )
+                                if tc.get("id"):
+                                    slot["id"] = tc["id"]
+                                fn = tc.get("function") or {}
+                                if fn.get("name"):
+                                    slot["name"] += fn["name"]
+                                if fn.get("arguments"):
+                                    slot["arguments"] += fn["arguments"]
+
+                if last_tps is None and first_token_at is not None and round_tokens > 3:
+                    dt = max(0.05, time.monotonic() - first_token_at)
+                    last_tps = round(round_tokens / dt, 1)
+
+                if not pending_tool_calls:
+                    break
+
+                # Execute requested tools and loop back for the model's synthesis
+                ordered_calls = [pending_tool_calls[i] for i in sorted(pending_tool_calls)]
+                api_messages.append({
+                    "role": "assistant",
+                    "content": "".join(round_content) or None,
+                    "tool_calls": [
+                        {
+                            "id": c["id"],
+                            "type": "function",
+                            "function": {"name": c["name"], "arguments": c["arguments"] or "{}"},
+                        }
+                        for c in ordered_calls
+                    ],
+                })
+
+                for call in ordered_calls:
+                    try:
+                        parsed_args = json.loads(call["arguments"]) if call["arguments"].strip() else {}
+                    except json.JSONDecodeError:
+                        parsed_args = {}
+
+                    yield _sse("tool_call", {
+                        "id": call["id"],
+                        "name": call["name"],
+                        "arguments": parsed_args,
+                    })
+
+                    result = await tools_runtime.execute(call["name"], parsed_args, thread_id=thread_id)
+                    ui_event = result.pop("_ui_event", None) if isinstance(result, dict) else None
+
+                    tool_record = {
+                        "id": call["id"],
+                        "name": call["name"],
+                        "arguments": parsed_args,
+                        "result": result,
+                    }
+                    recorded_tools.append(tool_record)
+                    yield _sse("tool_result", tool_record)
+
+                    if ui_event:
+                        yield _sse("ui_event", ui_event)
+
+                    api_messages.append({
+                        "role": "tool",
+                        "tool_call_id": call["id"],
+                        "content": json.dumps(result, ensure_ascii=False),
+                    })
+
+        elapsed_s = round(time.monotonic() - turn_started, 2)
+        metrics = {
+            "model_id": chosen_model,
+            "prompt_tokens": total_prompt_tokens,
+            "completion_tokens": total_completion_tokens,
+            "slot_context": slot_context,
+            "context_pct": round(100.0 * total_prompt_tokens / max(1, slot_context), 1),
+            "tokens_per_sec": last_tps,
+            "elapsed_s": elapsed_s,
+        }
+
+        assistant_msg = db.add_message(
+            thread_id,
+            "assistant",
+            "".join(all_content),
+            reasoning="".join(all_reasoning),
+            tool_calls=recorded_tools,
+            meta=metrics,
+        )
+        yield _sse("metrics", metrics)
+        yield _sse("done", {"message": assistant_msg, "metrics": metrics})
+    except httpx.HTTPError as exc:
+        yield _sse("error", {"message": f"Backend connection error: {exc}"})

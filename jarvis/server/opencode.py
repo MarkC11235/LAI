@@ -1,0 +1,276 @@
+"""OpenCode (:4096) REST & SSE client for shared human + JARVIS coding session control."""
+
+from __future__ import annotations
+
+import asyncio
+import subprocess
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from lai import paths, stack
+from lai.render import OPENCODE_PROVIDER
+
+
+class OpenCodeError(RuntimeError):
+    """Raised when OpenCode is unavailable or returns an unexpected response."""
+
+
+class OpenCodeClient:
+    def __init__(self, base_url: str, password_file: Path | None = None) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.password_file = password_file or paths.OPENCODE_PASSWORD_FILE
+
+    def _auth(self) -> tuple[str, str] | None:
+        try:
+            pw = self.password_file.read_text().strip()
+            if pw:
+                return ("opencode", pw)
+        except OSError:
+            pass
+        return None
+
+    def _client(self, timeout: float = 30.0) -> httpx.AsyncClient:
+        return httpx.AsyncClient(base_url=self.base_url, auth=self._auth(), timeout=timeout)
+
+    @staticmethod
+    def _params(directory: str | None) -> dict[str, str]:
+        return {"directory": directory} if directory else {}
+
+    async def healthy(self) -> bool:
+        try:
+            async with self._client(timeout=2.5) as client:
+                r = await client.get("/session")
+                return r.status_code < 500
+        except httpx.HTTPError:
+            return False
+
+    async def ensure_running(self) -> bool:
+        """Ensure OpenCode is answering on loopback; starts lai-opencode systemd unit if installed."""
+        if await self.healthy():
+            return True
+        if not paths.OPENCODE_SYSTEMD_UNIT.exists():
+            raise OpenCodeError(
+                "OpenCode server is not running and lai-opencode.service is not installed. "
+                "Start it with `lai opencode ~/projects` or `lai opencode --install-service ~/projects`."
+            )
+        proc = await asyncio.to_thread(
+            subprocess.run,
+            ["systemctl", "--user", "start", "lai-opencode"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise OpenCodeError(f"failed to start lai-opencode: {proc.stderr.strip()}")
+        for _ in range(40):
+            if await self.healthy():
+                return True
+            await asyncio.sleep(0.25)
+        raise OpenCodeError("lai-opencode started but did not answer on loopback within 10s")
+
+    @staticmethod
+    def list_projects(projects_root: str) -> list[dict[str, Any]]:
+        root = Path(projects_root).expanduser()
+        if not root.is_dir():
+            return []
+        entries: list[dict[str, Any]] = []
+        for child in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            entries.append({
+                "name": child.name,
+                "path": str(child.resolve()),
+                "is_git": (child / ".git").exists(),
+            })
+        return entries
+
+    @staticmethod
+    def resolve_project_dir(project: str, projects_root: str) -> str:
+        raw = project.strip()
+        if not raw:
+            return str(Path(projects_root).expanduser().resolve())
+        candidate = Path(raw).expanduser()
+        if candidate.is_absolute() and candidate.is_dir():
+            return str(candidate.resolve())
+
+        root = Path(projects_root).expanduser()
+        direct = root / raw
+        if direct.is_dir():
+            return str(direct.resolve())
+
+        # Case-insensitive match inside projects_root
+        if root.is_dir():
+            lowered = raw.lower()
+            for child in root.iterdir():
+                if child.is_dir() and child.name.lower() == lowered:
+                    return str(child.resolve())
+            for child in root.iterdir():
+                if child.is_dir() and lowered in child.name.lower():
+                    return str(child.resolve())
+
+        raise OpenCodeError(
+            f"Project directory '{project}' not found (checked exact path and under {root})."
+        )
+
+    async def list_sessions(self, directory: str | None = None) -> list[dict[str, Any]]:
+        async with self._client(timeout=10.0) as client:
+            resp = await client.get("/session", params=self._params(directory))
+            resp.raise_for_status()
+            data = resp.json()
+            return data if isinstance(data, list) else []
+
+    async def get_statuses(self, directory: str | None = None) -> dict[str, Any]:
+        try:
+            async with self._client(timeout=6.0) as client:
+                resp = await client.get("/session/status", params=self._params(directory))
+                if resp.status_code == 200:
+                    data = resp.json()
+                    return data if isinstance(data, dict) else {}
+        except httpx.HTTPError:
+            pass
+        return {}
+
+    async def create_session(self, directory: str, title: str | None = None) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if title:
+            body["title"] = title
+        async with self._client(timeout=15.0) as client:
+            resp = await client.post("/session", params=self._params(directory), json=body)
+            resp.raise_for_status()
+            return resp.json()
+
+    async def send_prompt(
+        self,
+        session_id: str,
+        prompt: str,
+        *,
+        directory: str | None = None,
+        model_id: str | None = None,
+        async_mode: bool = True,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "parts": [{"type": "text", "text": prompt}],
+        }
+        if model_id:
+            body["model"] = {"providerID": OPENCODE_PROVIDER, "modelID": model_id}
+
+        endpoint = f"/session/{session_id}/prompt_async" if async_mode else f"/session/{session_id}/message"
+        async with self._client(timeout=30.0 if async_mode else 180.0) as client:
+            resp = await client.post(endpoint, params=self._params(directory), json=body)
+            if async_mode and resp.status_code == 404:
+                # Older OpenCode versions only expose /message
+                resp = await client.post(
+                    f"/session/{session_id}/message",
+                    params=self._params(directory),
+                    json=body,
+                )
+            resp.raise_for_status()
+            if not resp.content:
+                return {"accepted": True}
+            try:
+                return resp.json()
+            except ValueError:
+                return {"accepted": True}
+
+    async def get_session_detail(self, session_id: str, directory: str | None = None) -> dict[str, Any]:
+        params = self._params(directory)
+        async with self._client(timeout=15.0) as client:
+            s_resp = await client.get(f"/session/{session_id}", params=params)
+            s_resp.raise_for_status()
+            session = s_resp.json()
+
+            messages: list[dict[str, Any]] = []
+            m_resp = await client.get(f"/session/{session_id}/message", params=params)
+            if m_resp.status_code == 200:
+                raw = m_resp.json()
+                if isinstance(raw, list):
+                    messages = raw
+
+            diffs: list[dict[str, Any]] = []
+            try:
+                d_resp = await client.get(f"/session/{session_id}/diff", params=params)
+                if d_resp.status_code == 200:
+                    raw_d = d_resp.json()
+                    if isinstance(raw_d, list):
+                        diffs = raw_d
+            except httpx.HTTPError:
+                pass
+
+            statuses = await self.get_statuses(directory)
+            permissions = await self.list_permissions(directory)
+            session_perms = [
+                p for p in permissions
+                if p.get("sessionID") == session_id or p.get("session_id") == session_id
+            ]
+
+            return {
+                "session": session,
+                "status": statuses.get(session_id, {"type": "idle"}),
+                "messages": messages,
+                "diffs": diffs,
+                "permissions": session_perms,
+            }
+
+    async def abort_session(self, session_id: str, directory: str | None = None) -> dict[str, Any]:
+        async with self._client(timeout=10.0) as client:
+            resp = await client.post(f"/session/{session_id}/abort", params=self._params(directory))
+            resp.raise_for_status()
+            return {"aborted": True, "session_id": session_id}
+
+    async def list_permissions(self, directory: str | None = None) -> list[dict[str, Any]]:
+        try:
+            async with self._client(timeout=5.0) as client:
+                resp = await client.get("/permission", params=self._params(directory))
+                if resp.status_code == 200:
+                    data = resp.json()
+                    return data if isinstance(data, list) else []
+        except httpx.HTTPError:
+            pass
+        return []
+
+    async def reply_permission(
+        self,
+        session_id: str,
+        permission_id: str,
+        decision: str,
+        *,
+        directory: str | None = None,
+    ) -> dict[str, Any]:
+        """decision: 'once' | 'always' | 'reject'."""
+        if decision not in ("once", "always", "reject"):
+            raise OpenCodeError("decision must be 'once', 'always', or 'reject'")
+        params = self._params(directory)
+        async with self._client(timeout=10.0) as client:
+            # OpenCode API supports POST /permission/{id}/reply or /session/{sid}/permissions/{pid}
+            resp = await client.post(
+                f"/permission/{permission_id}/reply",
+                params=params,
+                json={"reply": decision},
+            )
+            if resp.status_code == 404:
+                resp = await client.post(
+                    f"/session/{session_id}/permissions/{permission_id}",
+                    params=params,
+                    json={"response": decision},
+                )
+            resp.raise_for_status()
+            return {"ok": True, "permission_id": permission_id, "decision": decision}
+
+    async def stream_events(self, directory: str | None = None) -> AsyncIterator[str]:
+        async with (
+            self._client(timeout=None) as client,
+            client.stream("GET", "/event", params=self._params(directory)) as resp,
+        ):
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                yield line + "\n"
+
+    def external_session_url(self, session_id: str, *, use_tailscale: bool = False) -> str:
+        if use_tailscale:
+            dns = stack.tailscale_dns_name()
+            if dns:
+                return f"https://{dns}:8443/session/{session_id}"
+        return f"{self.base_url}/session/{session_id}"

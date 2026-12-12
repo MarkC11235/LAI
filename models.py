@@ -325,12 +325,13 @@ QWEN4_THINKING_SAMPLER = {
 }
 
 
-def qwen4_35b(level: str) -> Model:
-    """Efforts are xhigh, high (the template's default), low, off. High carries no suffix."""
+def qwen4_35b(card: str, level: str) -> Model:
+    """Efforts are xhigh, high (the template's default), low, off. High carries no suffix.
+    Pinned to either card so SYCL0 can host J.A.R.V.I.S. while SYCL1 runs a coding agent."""
     suffix = "" if level == "high" else f"-{level}"
     return Model(
-        id=f"qwen4-35b-c1{suffix}",
-        name=f"Qwen4-35B-A3B Q4_K_XL · SYCL1 · sparse attn · {level}",
+        id=f"qwen4-35b-c{card[-1]}{suffix}",
+        name=f"Qwen4-35B-A3B Q4_K_XL · {card} · sparse attn · {level}",
         # Same architecture as Flash-Next, so its qwen4exp rules in `lai check`
         # apply (ubatch <= 2048, f16 KV, mmap).
         arch="qwen4exp",
@@ -351,7 +352,7 @@ def qwen4_35b(level: str) -> Model:
         # Estimate: 24.7 GB shard 1 + 0.9 projector + f16 KV (only the 10
         # sparse-attention layers of 40 keep one, ~20 KB/token) + compute buffers.
         vram_gb=29,
-        device="SYCL1",
+        device=card,
         # Decode attends to the ~2k cells the indexer picks instead of the whole
         # cache: 72 vs 66 tok/s at 22k context, 70 vs 58 at 44k. Off by default
         # in llama.cpp. No MTP: on agent prompts it accepted ~50% of drafts and
@@ -469,8 +470,10 @@ MODELS: list[Model] = [
     qwen38_27b("SYCL0", "medium"),
     qwen38_27b("SYCL1", "medium"),
     QWEN36_MOE,
-    qwen4_35b("high"),
-    qwen4_35b("low"),
+    qwen4_35b("SYCL0", "high"),
+    qwen4_35b("SYCL0", "low"),
+    qwen4_35b("SYCL1", "high"),
+    qwen4_35b("SYCL1", "low"),
     INKLING2_MINI,
     NANBEIGE43_3B,
 ]

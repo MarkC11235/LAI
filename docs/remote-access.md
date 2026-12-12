@@ -17,7 +17,8 @@ strictly on `127.0.0.1`.
 
 | Service | Local bind | Managed by | Tailscale HTTPS URL | App-level auth |
 |---|---|---|---|---|
-| **Open WebUI** (Chat + Vision + Voice PWA) | `127.0.0.1:3000` | Docker Compose (`lai stack`) | `https://<host>.<tailnet>.ts.net/` | Local account (`ENABLE_SIGNUP=false`) |
+| **J.A.R.V.I.S. HUD** (Primary Chat + Voice + Agents PWA) | `127.0.0.1:3100` | `lai jarvis` / Electron desktop shell | `https://<host>.<tailnet>.ts.net/` | Token cookie (`~/.config/lai/jarvis.secret`) |
+| **Open WebUI** (Backup Chat + Vision + Voice PWA) | `127.0.0.1:3000` | Docker Compose (`lai stack`) | `https://<host>.<tailnet>.ts.net:3443/` | Local account (`ENABLE_SIGNUP=false`) |
 | **OpenCode** (Coding agent) | `127.0.0.1:4096` | `lai opencode` / hotkey | `https://<host>.<tailnet>.ts.net:8443/` | Basic Auth (`~/.config/lai/opencode.password`) |
 | **Local Deep Research** (optional UI) | `127.0.0.1:5000` | `lai ldr` | `https://<host>.<tailnet>.ts.net:5443/` | Encrypted-DB login |
 | **`llama-swap` UI** (ops) | `127.0.0.1:9090` | `systemd --user` (`lai up`) | `https://<host>.<tailnet>.ts.net:9443/ui` | Tailnet-only (see [Deferred hardening](#deferred-hardening)) |

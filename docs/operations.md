@@ -25,7 +25,8 @@ scratch is in [setup.md](setup.md); the evidence behind the rules here is in
 | 10001+ | backends | Assigned per start by llama-swap (`${PORT}`) |
 | **8888** | SearXNG (Docker) | 8888 rather than 8080, which stays free |
 | **5000** | Local Deep Research UI | Pinned to `127.0.0.1` in `ldr.env` |
-| **3000** | Open WebUI (Docker Compose) | Phone/web chat + vision + voice PWA; loopback-only |
+| **3100** | J.A.R.V.I.S. HUD (`lai jarvis`) | Primary desktop & phone PWA chat, voice, dual-GPU telemetry, OpenCode orchestrator |
+| **3000** | Open WebUI (Docker Compose) | Backup chat + vision + voice PWA; loopback-only |
 | **8001** | Speaches (Docker Compose) | CPU AVX-512 Whisper STT + Kokoro TTS (0 GB GPU VRAM) |
 | **8003** | `jarvis-tts` (Docker Compose) | Piper CPU J.A.R.V.I.S. TTS (`tts/config/voice_to_speaker.yaml`) |
 | **8002** | `mcpo` (host venv) | Bridges local MCP tools (`gen/mcpo.json`) to Open WebUI |
@@ -67,6 +68,7 @@ bin/ldr                                            # only when doing research
 | `lai env` | Run the environment wrapper with `--version` | Fails → no llama.cpp model can start |
 | `lai run <id> [--port P]` | Run one model's generated command in the foreground | Bypasses the proxy; errors reach the terminal |
 | `lai ui` | Print the llama-swap web UI URL | |
+| `lai jarvis` | Start the J.A.R.V.I.S. HUD server (`127.0.0.1:3100`) or Electron shell (`--desktop`) | Supports `--install-service`, `--toggle`, `--show-secret`, `--reset-secret` |
 | `lai webui` (`lai chat`) | Open Open WebUI in your browser (`127.0.0.1:3000`) | Starts `open-webui` via Compose if down; bound to `Super+Alt+W` |
 | `lai ldr` | Start the Local Deep Research web UI on `127.0.0.1:5000` | Wraps `bin/ldr` (checks llama-swap + SearXNG) |
 | `lai opencode [dir]` | Start OpenCode web UI on `127.0.0.1:4096` | Managed Basic Auth in `~/.config/lai/opencode.password`; supports `--install-service`, `--toggle` (hotkeys), `--show-password`, `--reset-password`, `--serve`, `--no-auth` |
@@ -171,6 +173,7 @@ compute kernel; an idle GPU means the host is blocked on a lock or socket.
 
 | Model | Use | Notes |
 |---|---|---|
+| `qwen4-35b-c0` / `qwen4-35b-c1` | J.A.R.V.I.S. (`SYCL0`) + Coding agent (`SYCL1`) | Sparse-attention 35B MoE, 128k context, vision; co-resides one per card |
 | `qwen38-27b-c1-mtp` | Default for opencode and research | Dense 27B, vision, 65k context, one card |
 | `qwen38-27b-c*-mtp-xhigh` | Hard problems | Same weights, maximum reasoning effort; slow and verbose |
 | `qwen38-27b-c0-*` + `c1-*` | Two agents at once | One per card |

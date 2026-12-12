@@ -1,0 +1,84 @@
+"""Local voice pipeline: speech sanitizer + Speaches STT (:8001) + JARVIS TTS (:8003)."""
+
+from __future__ import annotations
+
+import re
+
+import httpx
+
+_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_FENCED_CODE_RE = re.compile(r"```[\s\S]*?```")
+_INLINE_CODE_RE = re.compile(r"`([^`]+)`")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_URL_RE = re.compile(r"https?://\S+")
+_MD_DECOR_RE = re.compile(r"(^|\n)\s*#{1,6}\s+|[*_~>|]+")
+_MULTI_SPACE_RE = re.compile(r"\s+")
+
+
+def sanitize_for_speech(text: str) -> str:
+    """Clean assistant text so J.A.R.V.I.S. speaks natural prose—never code blocks or reasoning."""
+    cleaned = _THINK_RE.sub(" ", text)
+    had_code = bool(_FENCED_CODE_RE.search(cleaned))
+    cleaned = _FENCED_CODE_RE.sub(" ", cleaned)
+    cleaned = _MD_LINK_RE.sub(r"\1", cleaned)
+    cleaned = _URL_RE.sub(" ", cleaned)
+    cleaned = _INLINE_CODE_RE.sub(r"\1", cleaned)
+    cleaned = _MD_DECOR_RE.sub(" ", cleaned)
+    cleaned = _MULTI_SPACE_RE.sub(" ", cleaned).strip()
+    if not cleaned and had_code:
+        return "I've displayed the code on screen, sir."
+    return cleaned
+
+
+async def transcribe_audio(
+    speaches_url: str,
+    audio_bytes: bytes,
+    filename: str = "audio.webm",
+    content_type: str = "audio/webm",
+    model: str = "Systran/faster-distil-whisper-large-v3",
+) -> str:
+    async with httpx.AsyncClient(timeout=60.0) as client:
+        resp = await client.post(
+            f"{speaches_url}/v1/audio/transcriptions",
+            data={"model": model},
+            files={"file": (filename, audio_bytes, content_type)},
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        return str(payload.get("text", "")).strip()
+
+
+async def synthesize_speech(
+    *,
+    text: str,
+    engine: str,
+    voice: str,
+    jarvis_tts_url: str,
+    speaches_url: str,
+) -> tuple[bytes, str]:
+    spoken = sanitize_for_speech(text)
+    if not spoken:
+        return b"", "audio/mpeg"
+
+    if engine == "kokoro":
+        url = f"{speaches_url}/v1/audio/speech"
+        body = {
+            "model": "speaches-ai/Kokoro-82M-v1.0-ONNX",
+            "voice": voice or "bm_george",
+            "input": spoken,
+            "response_format": "mp3",
+        }
+    else:
+        url = f"{jarvis_tts_url}/v1/audio/speech"
+        body = {
+            "model": "tts-1",
+            "voice": voice or "jarvis",
+            "input": spoken,
+            "response_format": "mp3",
+        }
+
+    async with httpx.AsyncClient(timeout=45.0) as client:
+        resp = await client.post(url, json=body)
+        resp.raise_for_status()
+        content_type = resp.headers.get("content-type", "audio/mpeg")
+        return resp.content, content_type

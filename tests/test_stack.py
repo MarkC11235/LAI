@@ -40,6 +40,7 @@ def test_collect_status_reports_all_services_and_loaded_models():
     )
     by_name = {r.name: r for r in rows}
     assert by_name["llama-swap"].up and "qwen38-27b-c1-mtp" in by_name["llama-swap"].detail
+    assert not by_name["jarvis"].up
     assert by_name["searxng"].up and by_name["open-webui"].up and by_name["speaches"].up
     assert not by_name["jarvis-tts"].up and not by_name["mcpo"].up
     assert not by_name["opencode"].up and not by_name["ldr"].up

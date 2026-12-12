@@ -30,10 +30,13 @@ LDR_SCRIPT = REPO_ROOT / "bin/ldr"
 LAI_BIN = REPO_ROOT / "bin/lai"
 COMPOSE_FILE = REPO_ROOT / "compose.yaml"
 MCPO_VENV = REPO_ROOT / ".venv-mcpo"
+JARVIS_DIR = REPO_ROOT / "jarvis"
+JARVIS_VENV = REPO_ROOT / ".venv-jarvis"
 
 LAI_CONFIG_DIR = Path.home() / ".config/lai"
 OPENCODE_PASSWORD_FILE = LAI_CONFIG_DIR / "opencode.password"
 OPEN_WEBUI_SECRET_FILE = LAI_CONFIG_DIR / "open-webui.secret"
+JARVIS_SECRET_FILE = LAI_CONFIG_DIR / "jarvis.secret"
 
 GEN_DIR = REPO_ROOT / "gen"
 """Everything `lai gen` writes. Never edited by hand; not committed."""
@@ -48,6 +51,7 @@ SYSTEMD_USER_DIR = Path.home() / ".config/systemd/user"
 SYSTEMD_UNIT = SYSTEMD_USER_DIR / "llama-swap.service"
 OPENCODE_SYSTEMD_UNIT = SYSTEMD_USER_DIR / "lai-opencode.service"
 MCPO_SYSTEMD_UNIT = SYSTEMD_USER_DIR / "lai-mcpo.service"
+JARVIS_SYSTEMD_UNIT = SYSTEMD_USER_DIR / "lai-jarvis.service"
 
 def wrapper_path(gen_dir: Path, model_id: str | None = None) -> Path:
     """The shared wrapper, or the one generated for a model with its own binary."""

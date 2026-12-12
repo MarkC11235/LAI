@@ -1,0 +1,560 @@
+"""J.A.R.V.I.S. HUD FastAPI server: unified local loopback API + mobile PWA host."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import secrets
+import subprocess
+import time
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from jarvis.server.chat import stream_chat_turn
+from jarvis.server.config import ServerConfig, load_config
+from jarvis.server.db import JarvisDB
+from jarvis.server.opencode import OpenCodeClient, OpenCodeError
+from jarvis.server.telemetry import TelemetryCollector
+from jarvis.server.tools import ToolRuntime
+from jarvis.server.voice import synthesize_speech, transcribe_audio
+from lai import paths, stack
+from lai.proxy import Proxy
+
+AUTH_COOKIE = "jarvis_token"
+
+
+class EventHub:
+    """In-memory pub/sub fan-out for settings updates and coding session notifications."""
+
+    def __init__(self) -> None:
+        self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+
+    def publish(self, event_type: str, payload: dict[str, Any]) -> None:
+        msg = {"type": event_type, "ts": time.time(), **payload}
+        for q in list(self._subscribers):
+            if q.full():
+                continue
+            q.put_nowait(msg)
+
+    async def subscribe(self) -> AsyncIterator[str]:
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=64)
+        self._subscribers.add(q)
+        try:
+            yield f"event: connected\ndata: {json.dumps({'ts': time.time()})}\n\n"
+            while True:
+                try:
+                    item = await asyncio.wait_for(q.get(), timeout=20.0)
+                    yield f"event: {item['type']}\ndata: {json.dumps(item)}\n\n"
+                except TimeoutError:
+                    yield ": ping\n\n"
+        finally:
+            self._subscribers.discard(q)
+
+
+def _load_or_create_secret(secret_file: Path) -> str:
+    if secret_file.exists():
+        existing = secret_file.read_text().strip()
+        if existing:
+            return existing
+    secret_file.parent.mkdir(parents=True, exist_ok=True)
+    secret_file.parent.chmod(0o700)
+    token = secrets.token_urlsafe(24)
+    fd = os.open(secret_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(token + "\n")
+    return token
+
+
+# --- Pydantic request schemas -------------------------------------------------
+
+
+class LoginRequest(BaseModel):
+    token: str
+
+
+class CreateThreadRequest(BaseModel):
+    title: str = "New Session"
+    model_id: str | None = None
+
+
+class UpdateThreadRequest(BaseModel):
+    title: str | None = None
+    model_id: str | None = None
+
+
+class ChatRequest(BaseModel):
+    thread_id: str
+    message: str
+    model_id: str | None = None
+    images: list[str] = []
+    enable_tools: bool = True
+
+
+class TTSRequest(BaseModel):
+    text: str
+    engine: str | None = None
+    voice: str | None = None
+
+
+class CreateCodingSessionRequest(BaseModel):
+    project: str
+    task: str
+    model_id: str | None = None
+    title: str | None = None
+    thread_id: str | None = None
+
+
+class CodingMessageRequest(BaseModel):
+    prompt: str
+    model_id: str | None = None
+
+
+class PermissionReplyRequest(BaseModel):
+    decision: str
+
+
+def create_app(config: ServerConfig | None = None) -> FastAPI:
+    cfg = config or load_config()
+    db = JarvisDB(cfg.db_path)
+    telemetry = TelemetryCollector(cfg.swap_base_url, jarvis_port=cfg.port)
+    opencode = OpenCodeClient(cfg.opencode_url, cfg.opencode_password_file)
+    tools_runtime = ToolRuntime(cfg, db, opencode, telemetry)
+    hub = EventHub()
+    access_token = _load_or_create_secret(cfg.secret_file)
+
+    app = FastAPI(title="LAI J.A.R.V.I.S. HUD", version="0.1.0")
+    app.state.config = cfg
+    app.state.db = db
+    app.state.telemetry = telemetry
+    app.state.opencode = opencode
+    app.state.tools = tools_runtime
+    app.state.hub = hub
+    app.state.access_token = access_token
+
+    def _is_authenticated(request: Request) -> bool:
+        cookie_tok = request.cookies.get(AUTH_COOKIE)
+        if cookie_tok and secrets.compare_digest(cookie_tok, access_token):
+            return True
+        auth_header = request.headers.get("authorization", "")
+        if auth_header.lower().startswith("bearer "):
+            cand = auth_header[7:].strip()
+            if cand and secrets.compare_digest(cand, access_token):
+                return True
+        query_tok = request.query_params.get("token")
+        return bool(query_tok and secrets.compare_digest(query_tok, access_token))
+
+    @app.middleware("http")
+    async def auth_middleware(request: Request, call_next):
+        path = request.url.path
+        if (
+            not path.startswith("/api/")
+            or path in ("/api/health", "/api/auth/login", "/api/auth/status", "/api/auth/logout")
+        ):
+            return await call_next(request)
+        if not _is_authenticated(request):
+            return JSONResponse({"detail": "Authentication required"}, status_code=401)
+        return await call_next(request)
+
+    # --- Auth & Health --------------------------------------------------------
+
+    @app.get("/api/health")
+    async def health() -> dict[str, Any]:
+        return {"ok": True, "service": "jarvis", "ts": time.time()}
+
+    @app.get("/api/auth/status")
+    async def auth_status(request: Request) -> dict[str, Any]:
+        return {"authenticated": _is_authenticated(request)}
+
+    @app.post("/api/auth/login")
+    async def auth_login(body: LoginRequest, response: Response) -> dict[str, Any]:
+        if not secrets.compare_digest(body.token.strip(), access_token):
+            raise HTTPException(status_code=401, detail="Invalid access token")
+        response.set_cookie(
+            key=AUTH_COOKIE,
+            value=access_token,
+            httponly=True,
+            samesite="lax",
+            max_age=60 * 60 * 24 * 30,
+        )
+        return {"ok": True}
+
+    @app.post("/api/auth/logout")
+    async def auth_logout(response: Response) -> dict[str, Any]:
+        response.delete_cookie(AUTH_COOKIE)
+        return {"ok": True}
+
+    # --- Settings -------------------------------------------------------------
+
+    @app.get("/api/settings")
+    async def get_settings() -> dict[str, Any]:
+        return db.get_settings()
+
+    @app.patch("/api/settings")
+    async def patch_settings(patch: dict[str, Any]) -> dict[str, Any]:
+        updated = db.update_settings(patch)
+        hub.publish("settings_updated", {"settings": updated})
+        return updated
+
+    # --- Telemetry, Models & Stack --------------------------------------------
+
+    @app.get("/api/models")
+    async def list_models() -> dict[str, Any]:
+        cards, models = telemetry.load_registry_models()
+        snap = await asyncio.to_thread(telemetry.snapshot, include_services=False)
+        return {
+            "cards": cards,
+            "models": models,
+            "loaded": snap["loaded_models"],
+        }
+
+    @app.post("/api/models/{model_id}/load")
+    async def load_model(model_id: str) -> dict[str, Any]:
+        proxy = Proxy(cfg.swap_base_url)
+        resp = await asyncio.to_thread(
+            proxy.chat, model_id, [{"role": "user", "content": "hi"}], max_tokens=1, timeout=600,
+        )
+        if not resp.ok:
+            raise HTTPException(status_code=502, detail=f"HTTP {resp.status}: {resp.text[:300]}")
+        return {"ok": True, "model_id": model_id}
+
+    @app.post("/api/models/unload")
+    async def unload_models(model_id: str | None = None) -> dict[str, Any]:
+        proxy = Proxy(cfg.swap_base_url)
+        resp = await asyncio.to_thread(proxy.unload, model_id)
+        if resp.status not in (200, 204):
+            raise HTTPException(status_code=502, detail=f"HTTP {resp.status}: {resp.text[:300]}")
+        return {"ok": True, "unloaded": model_id or "all"}
+
+    @app.get("/api/telemetry")
+    async def get_telemetry() -> dict[str, Any]:
+        return await asyncio.to_thread(telemetry.snapshot, include_services=True)
+
+    @app.get("/api/telemetry/stream")
+    async def stream_telemetry(request: Request) -> StreamingResponse:
+        async def gen() -> AsyncIterator[str]:
+            tick = 0
+            while not await request.is_disconnected():
+                snap = await asyncio.to_thread(telemetry.snapshot, include_services=(tick % 4 == 0))
+                yield f"event: telemetry\ndata: {json.dumps(snap)}\n\n"
+                tick += 1
+                await asyncio.sleep(1.5)
+
+        return StreamingResponse(gen(), media_type="text/event-stream")
+
+    @app.get("/api/logs/stream")
+    async def stream_logs(request: Request) -> StreamingResponse:
+        async def gen() -> AsyncIterator[str]:
+            try:
+                async with (
+                    httpx.AsyncClient(base_url=cfg.swap_base_url, timeout=None) as client,
+                    client.stream("GET", "/logs/stream") as resp,
+                ):
+                    async for line in resp.aiter_lines():
+                        if await request.is_disconnected():
+                            break
+                        if line:
+                            yield f"event: log\ndata: {json.dumps({'line': line})}\n\n"
+            except httpx.HTTPError as exc:
+                yield f"event: error\ndata: {json.dumps({'message': str(exc)})}\n\n"
+
+        return StreamingResponse(gen(), media_type="text/event-stream")
+
+    @app.post("/api/stack/service/{name}/{action}")
+    async def control_service(name: str, action: str) -> dict[str, Any]:
+        if action not in ("start", "stop", "restart"):
+            raise HTTPException(status_code=400, detail="action must be start, stop, or restart")
+        unit_map = {
+            "llama-swap": "llama-swap",
+            "opencode": "lai-opencode",
+            "mcpo": "lai-mcpo",
+        }
+        compose_services = {"searxng", "open-webui", "speaches", "jarvis-tts"}
+
+        if name in unit_map:
+            proc = await asyncio.to_thread(
+                subprocess.run,
+                ["systemctl", "--user", action, unit_map[name]],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if proc.returncode != 0:
+                msg = proc.stderr.strip() or f"systemctl {action} failed"
+                raise HTTPException(status_code=500, detail=msg)
+            return {"ok": True, "service": name, "action": action}
+
+        if name in compose_services:
+            cmd = ["up", "-d", name] if action == "start" else [action, name]
+            await asyncio.to_thread(stack.compose_run, paths.COMPOSE_FILE, paths.OPEN_WEBUI_SECRET_FILE, cmd)
+            return {"ok": True, "service": name, "action": action}
+
+        if name == "ldr" and action == "start":
+            if not os.access(paths.LDR_SCRIPT, os.X_OK):
+                raise HTTPException(status_code=404, detail="bin/ldr not found")
+            subprocess.Popen(
+                [str(paths.LDR_SCRIPT)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            return {"ok": True, "service": "ldr", "action": "start"}
+
+        raise HTTPException(status_code=400, detail=f"Unsupported service/action: {name}/{action}")
+
+    # --- Threads & Streaming Chat ---------------------------------------------
+
+    @app.get("/api/threads")
+    async def list_threads() -> list[dict[str, Any]]:
+        return db.list_threads()
+
+    @app.post("/api/threads")
+    async def create_thread(body: CreateThreadRequest) -> dict[str, Any]:
+        return db.create_thread(title=body.title, model_id=body.model_id)
+
+    @app.patch("/api/threads/{thread_id}")
+    async def update_thread(thread_id: str, body: UpdateThreadRequest) -> dict[str, Any]:
+        updated = db.update_thread(thread_id, title=body.title, model_id=body.model_id)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Thread not found")
+        return updated
+
+    @app.delete("/api/threads/{thread_id}")
+    async def delete_thread(thread_id: str) -> dict[str, Any]:
+        if not db.delete_thread(thread_id):
+            raise HTTPException(status_code=404, detail="Thread not found")
+        return {"ok": True}
+
+    @app.get("/api/threads/{thread_id}/messages")
+    async def list_messages(thread_id: str) -> list[dict[str, Any]]:
+        if not db.get_thread(thread_id):
+            raise HTTPException(status_code=404, detail="Thread not found")
+        return db.list_messages(thread_id)
+
+    @app.post("/api/chat")
+    async def chat_stream(body: ChatRequest) -> StreamingResponse:
+        gen = stream_chat_turn(
+            config=cfg,
+            db=db,
+            tools_runtime=tools_runtime,
+            telemetry=telemetry,
+            thread_id=body.thread_id,
+            user_text=body.message,
+            model_id=body.model_id,
+            images=body.images,
+            enable_tools=body.enable_tools,
+        )
+        return StreamingResponse(gen, media_type="text/event-stream")
+
+    # --- Voice (STT & TTS) & Live Events --------------------------------------
+
+    @app.post("/api/voice/stt")
+    async def voice_stt(
+        file: UploadFile = File(...),  # noqa: B008
+        model: str = Form("Systran/faster-distil-whisper-large-v3"),
+    ) -> dict[str, Any]:
+        raw = await file.read()
+        if not raw:
+            return {"text": ""}
+        try:
+            text = await transcribe_audio(
+                cfg.speaches_url,
+                raw,
+                filename=file.filename or "audio.webm",
+                content_type=file.content_type or "audio/webm",
+                model=model,
+            )
+            return {"text": text}
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Speaches STT failed: {exc}") from exc
+
+    @app.post("/api/voice/tts")
+    async def voice_tts(body: TTSRequest) -> Response:
+        settings = db.get_settings()
+        engine = body.engine or str(settings.get("tts_engine", "jarvis"))
+        voice = body.voice or str(settings.get("tts_voice", "jarvis"))
+        try:
+            audio, content_type = await synthesize_speech(
+                text=body.text,
+                engine=engine,
+                voice=voice,
+                jarvis_tts_url=cfg.jarvis_tts_url,
+                speaches_url=cfg.speaches_url,
+            )
+            return Response(content=audio, media_type=content_type)
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"TTS failed: {exc}") from exc
+
+    @app.get("/api/events/stream")
+    async def events_stream() -> StreamingResponse:
+        return StreamingResponse(hub.subscribe(), media_type="text/event-stream")
+
+    # --- Shared Human + JARVIS OpenCode Coding Sessions -----------------------
+
+    @app.get("/api/coding/projects")
+    async def coding_projects() -> dict[str, Any]:
+        settings = db.get_settings()
+        root = str(settings["projects_root"])
+        return {"projects_root": root, "projects": opencode.list_projects(root)}
+
+    @app.get("/api/coding/sessions")
+    async def coding_list_sessions() -> dict[str, Any]:
+        tracked = db.list_coding_sessions()
+        up = await opencode.healthy()
+        if not up:
+            return {"opencode_up": False, "sessions": tracked, "permissions": []}
+        statuses = await opencode.get_statuses()
+        live = await opencode.list_sessions()
+        permissions = await opencode.list_permissions()
+
+        by_id: dict[str, dict[str, Any]] = {}
+        for t in tracked:
+            sid = t["opencode_session_id"]
+            by_id[sid] = {
+                "id": sid,
+                "title": t["title"],
+                "project_dir": t["project_dir"],
+                "model_id": t["model_id"],
+                "thread_id": t["thread_id"],
+                "updated_at": t["updated_at"],
+                "status": statuses.get(sid, {"type": "idle"}),
+                "tracked": True,
+                "local_url": opencode.external_session_url(sid, use_tailscale=False),
+                "tailscale_url": opencode.external_session_url(sid, use_tailscale=True),
+            }
+        for s in live:
+            sid = str(s.get("id") or "")
+            if not sid:
+                continue
+            if sid in by_id:
+                by_id[sid]["title"] = s.get("title") or by_id[sid]["title"]
+                by_id[sid]["status"] = statuses.get(sid, by_id[sid]["status"])
+            else:
+                by_id[sid] = {
+                    "id": sid,
+                    "title": s.get("title") or sid,
+                    "project_dir": s.get("directory") or "",
+                    "model_id": "",
+                    "thread_id": None,
+                    "updated_at": (s.get("time") or {}).get("updated", 0) / 1000.0,
+                    "status": statuses.get(sid, {"type": "idle"}),
+                    "tracked": False,
+                    "local_url": opencode.external_session_url(sid, use_tailscale=False),
+                    "tailscale_url": opencode.external_session_url(sid, use_tailscale=True),
+                }
+
+        sessions = sorted(by_id.values(), key=lambda item: item.get("updated_at") or 0, reverse=True)
+        return {"opencode_up": True, "sessions": sessions, "permissions": permissions}
+
+    @app.post("/api/coding/sessions")
+    async def coding_create_session(body: CreateCodingSessionRequest) -> dict[str, Any]:
+        result = await tools_runtime.execute(
+            "open_coding_session",
+            {
+                "project": body.project,
+                "task": body.task,
+                "model": body.model_id,
+                "title": body.title,
+            },
+            thread_id=body.thread_id,
+        )
+        if "error" in result:
+            raise HTTPException(status_code=502, detail=result["error"])
+        result.pop("_ui_event", None)
+        hub.publish("coding_session_opened", {"session": result})
+        return result
+
+    @app.get("/api/coding/sessions/{session_id}")
+    async def coding_get_session(session_id: str) -> dict[str, Any]:
+        tracked = db.get_coding_session(session_id)
+        directory = tracked["project_dir"] if tracked else None
+        try:
+            detail = await opencode.get_session_detail(session_id, directory=directory)
+        except (OpenCodeError, httpx.HTTPError) as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return {
+            "id": session_id,
+            "tracked": tracked,
+            "local_url": opencode.external_session_url(session_id, use_tailscale=False),
+            "tailscale_url": opencode.external_session_url(session_id, use_tailscale=True),
+            **detail,
+        }
+
+    @app.post("/api/coding/sessions/{session_id}/message")
+    async def coding_send_message(session_id: str, body: CodingMessageRequest) -> dict[str, Any]:
+        tracked = db.get_coding_session(session_id)
+        directory = tracked["project_dir"] if tracked else None
+        model_id = body.model_id or (tracked["model_id"] if tracked else None)
+        try:
+            await opencode.ensure_running()
+            res = await opencode.send_prompt(
+                session_id, body.prompt, directory=directory, model_id=model_id, async_mode=True,
+            )
+            return {"ok": True, "response": res}
+        except (OpenCodeError, httpx.HTTPError) as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/api/coding/sessions/{session_id}/abort")
+    async def coding_abort(session_id: str) -> dict[str, Any]:
+        tracked = db.get_coding_session(session_id)
+        directory = tracked["project_dir"] if tracked else None
+        try:
+            return await opencode.abort_session(session_id, directory=directory)
+        except (OpenCodeError, httpx.HTTPError) as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.post("/api/coding/sessions/{session_id}/permissions/{permission_id}")
+    async def coding_reply_permission(
+        session_id: str, permission_id: str, body: PermissionReplyRequest,
+    ) -> dict[str, Any]:
+        tracked = db.get_coding_session(session_id)
+        directory = tracked["project_dir"] if tracked else None
+        try:
+            return await opencode.reply_permission(
+                session_id, permission_id, body.decision, directory=directory,
+            )
+        except (OpenCodeError, httpx.HTTPError) as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.get("/api/coding/events")
+    async def coding_events(directory: str | None = None) -> StreamingResponse:
+        async def gen() -> AsyncIterator[str]:
+            try:
+                async for line in opencode.stream_events(directory=directory):
+                    yield line
+            except httpx.HTTPError as exc:
+                yield f"event: error\ndata: {json.dumps({'message': str(exc)})}\n\n"
+
+        return StreamingResponse(gen(), media_type="text/event-stream")
+
+    # --- Static React PWA -----------------------------------------------------
+
+    if (cfg.web_dist_dir / "assets").is_dir():
+        app.mount("/assets", StaticFiles(directory=cfg.web_dist_dir / "assets"), name="assets")
+
+    @app.get("/{full_path:path}")
+    async def serve_spa(full_path: str) -> Response:
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API endpoint not found")
+        candidate = cfg.web_dist_dir / full_path
+        if full_path and candidate.is_file():
+            return FileResponse(candidate)
+        index = cfg.web_dist_dir / "index.html"
+        if index.is_file():
+            return FileResponse(index)
+        return JSONResponse(
+            {"detail": "JARVIS web frontend not built yet. Run `npm --prefix jarvis/web run build`."},
+            status_code=503,
+        )
+
+    return app
+
+
+app = create_app()

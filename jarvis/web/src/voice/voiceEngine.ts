@@ -1,0 +1,302 @@
+/**
+ * Voice Engine supporting two crisp modes:
+ *   1. PTT (Push-to-Talk): hold mic button / core (or Space in Voice HUD) to record, release to send
+ *   2. Toggle: tap/click mic button / core (or Super+Space) once to start, again to stop & send
+ *
+ * Also handles sentence-chunked streaming TTS via `/api/voice/tts` routed through
+ * a Web Audio AnalyserNode so JarvisCore animates to J.A.R.V.I.S.'s actual voice.
+ */
+
+import { api } from "../api";
+import type { VoiceMode } from "../types";
+
+export interface VoiceCallbacks {
+  onListeningChange: (listening: boolean) => void;
+  onSpeakingChange: (speaking: boolean) => void;
+  onTranscript: (text: string) => void;
+  onStatus: (msg: string) => void;
+}
+
+export class VoiceEngine {
+  private callbacks: VoiceCallbacks;
+  private audioCtx: AudioContext | null = null;
+  private analyser: AnalyserNode | null = null;
+  private spectrumBuf: Uint8Array<ArrayBuffer> | null = null;
+
+  // Mic / recorder state
+  private micStream: MediaStream | null = null;
+  private micAnalyser: AnalyserNode | null = null;
+  private micSpectrumBuf: Uint8Array<ArrayBuffer> | null = null;
+  private recorder: MediaRecorder | null = null;
+  private recordedChunks: BlobPart[] = [];
+  private isListening = false;
+  private mode: VoiceMode = "ptt";
+
+  // Streaming TTS queue
+  private ttsEnabled = true;
+  private ttsEngine: "jarvis" | "kokoro" = "jarvis";
+  private ttsVoice = "jarvis";
+  private sfxEnabled = true;
+  private textBuffer = "";
+  private ttsQueue: Array<Promise<ArrayBuffer | null>> = [];
+  private currentSource: AudioBufferSourceNode | null = null;
+  private playingTts = false;
+  private ttsGeneration = 0;
+
+  constructor(callbacks: VoiceCallbacks) {
+    this.callbacks = callbacks;
+  }
+
+  configure(opts: {
+    mode: VoiceMode;
+    ttsEnabled: boolean;
+    ttsEngine: "jarvis" | "kokoro";
+    ttsVoice: string;
+    sfxEnabled: boolean;
+  }): void {
+    this.mode = opts.mode;
+    this.ttsEnabled = opts.ttsEnabled;
+    this.ttsEngine = opts.ttsEngine;
+    this.ttsVoice = opts.ttsVoice;
+    this.sfxEnabled = opts.sfxEnabled;
+  }
+
+  private ensureAudioContext(): AudioContext {
+    if (!this.audioCtx) {
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      this.audioCtx = new Ctx();
+      this.analyser = this.audioCtx.createAnalyser();
+      this.analyser.fftSize = 256;
+      this.analyser.connect(this.audioCtx.destination);
+      this.spectrumBuf = new Uint8Array(this.analyser.frequencyBinCount);
+    }
+    if (this.audioCtx.state === "suspended") {
+      void this.audioCtx.resume();
+    }
+    return this.audioCtx;
+  }
+
+  playSfx(kind: "listen" | "tool" | "ready"): void {
+    if (!this.sfxEnabled) return;
+    try {
+      const ctx = this.ensureAudioContext();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      const now = ctx.currentTime;
+
+      const presets: Record<typeof kind, [number, number, number]> = {
+        listen: [660, 780, 0.08],
+        tool: [420, 560, 0.07],
+        ready: [600, 920, 0.12],
+      };
+      const [f0, f1, dur] = presets[kind];
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(f0, now);
+      osc.frequency.exponentialRampToValueAtTime(f1, now + dur);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(0.06, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+      osc.start(now);
+      osc.stop(now + dur + 0.01);
+    } catch {
+      /* ignore autoplay restriction */
+    }
+  }
+
+  getAudioLevel(): number {
+    const spec = this.getSpectrum();
+    if (!spec) return 0;
+    let sum = 0;
+    const count = Math.min(32, spec.length);
+    for (let i = 0; i < count; i++) sum += spec[i];
+    return sum / (count * 255);
+  }
+
+  getSpectrum(): Uint8Array | null {
+    if (this.playingTts && this.analyser && this.spectrumBuf) {
+      this.analyser.getByteFrequencyData(this.spectrumBuf);
+      return this.spectrumBuf;
+    }
+    if (this.isListening && this.micAnalyser && this.micSpectrumBuf) {
+      this.micAnalyser.getByteFrequencyData(this.micSpectrumBuf);
+      return this.micSpectrumBuf;
+    }
+    return null;
+  }
+
+  // --- Microphone (PTT Hold & Toggle) ---------------------------------------
+
+  private async ensureMic(): Promise<MediaStream> {
+    if (this.micStream && this.micStream.active) return this.micStream;
+    this.micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    const ctx = this.ensureAudioContext();
+    const src = ctx.createMediaStreamSource(this.micStream);
+    this.micAnalyser = ctx.createAnalyser();
+    this.micAnalyser.fftSize = 256;
+    src.connect(this.micAnalyser);
+    this.micSpectrumBuf = new Uint8Array(this.micAnalyser.frequencyBinCount);
+    return this.micStream;
+  }
+
+  async toggleListening(): Promise<void> {
+    if (this.isListening) {
+      await this.stopRecordingAndTranscribe();
+    } else {
+      await this.startListening();
+    }
+  }
+
+  async startListening(): Promise<void> {
+    if (this.isListening) return;
+    this.interruptSpeech();
+    try {
+      const stream = await this.ensureMic();
+      this.recordedChunks = [];
+      const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : "audio/webm";
+      this.recorder = new MediaRecorder(stream, { mimeType: mime });
+      this.recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) this.recordedChunks.push(ev.data);
+      };
+      this.recorder.start(120);
+      this.isListening = true;
+      this.playSfx("listen");
+      this.callbacks.onListeningChange(true);
+    } catch (err) {
+      this.callbacks.onStatus(`Mic unavailable: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  async stopRecordingAndTranscribe(): Promise<void> {
+    if (!this.isListening || !this.recorder) return;
+    const rec = this.recorder;
+    this.isListening = false;
+    this.callbacks.onListeningChange(false);
+
+    const blob = await new Promise<Blob>((resolve) => {
+      rec.onstop = () => resolve(new Blob(this.recordedChunks, { type: rec.mimeType || "audio/webm" }));
+      if (rec.state !== "inactive") rec.stop();
+      else resolve(new Blob(this.recordedChunks, { type: "audio/webm" }));
+    });
+    this.recorder = null;
+    if (blob.size < 1200) return;
+
+    try {
+      this.callbacks.onStatus("Transcribing via Whisper AVX-512...");
+      const text = await api.transcribe(blob);
+      this.callbacks.onStatus("");
+      if (text) this.callbacks.onTranscript(text);
+    } catch (err) {
+      this.callbacks.onStatus(`STT error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  // --- Sentence-Chunked Streaming TTS ---------------------------------------
+
+  feedStreamDelta(delta: string): void {
+    if (!this.ttsEnabled) return;
+    this.textBuffer += delta;
+    const fenceCount = (this.textBuffer.match(/```/g) || []).length;
+    if (fenceCount % 2 === 1) return;
+
+    const match = this.textBuffer.match(/^([\s\S]*?[.!?\n])(?:\s+|$)/);
+    if (match && match[1].trim().length >= 16) {
+      const sentence = match[1].trim();
+      this.textBuffer = this.textBuffer.slice(match[0].length);
+      this.enqueueSentence(sentence);
+    }
+  }
+
+  flushStream(): void {
+    if (!this.ttsEnabled) {
+      this.textBuffer = "";
+      return;
+    }
+    const rem = this.textBuffer.trim();
+    this.textBuffer = "";
+    if (rem) this.enqueueSentence(rem);
+  }
+
+  private enqueueSentence(sentence: string): void {
+    const gen = this.ttsGeneration;
+    const fetchPromise = api
+      .synthesize(sentence, this.ttsEngine, this.ttsVoice)
+      .then((buf) => (buf.byteLength > 100 ? buf : null))
+      .catch(() => null);
+    this.ttsQueue.push(fetchPromise);
+    if (!this.playingTts) {
+      void this.drainTtsQueue(gen);
+    }
+  }
+
+  private async drainTtsQueue(gen: number): Promise<void> {
+    if (this.playingTts) return;
+    this.playingTts = true;
+    this.callbacks.onSpeakingChange(true);
+
+    try {
+      while (this.ttsQueue.length > 0 && gen === this.ttsGeneration) {
+        const nextPromise = this.ttsQueue.shift()!;
+        const audioData = await nextPromise;
+        if (!audioData || gen !== this.ttsGeneration) continue;
+        await this.playAudioBuffer(audioData, gen);
+      }
+    } finally {
+      if (gen === this.ttsGeneration) {
+        this.playingTts = false;
+        this.callbacks.onSpeakingChange(false);
+      }
+    }
+  }
+
+  private async playAudioBuffer(data: ArrayBuffer, gen: number): Promise<void> {
+    const ctx = this.ensureAudioContext();
+    const decoded = await ctx.decodeAudioData(data.slice(0));
+    if (gen !== this.ttsGeneration) return;
+
+    await new Promise<void>((resolve) => {
+      const src = ctx.createBufferSource();
+      src.buffer = decoded;
+      src.connect(this.analyser!);
+      this.currentSource = src;
+      src.onended = () => {
+        if (this.currentSource === src) this.currentSource = null;
+        resolve();
+      };
+      src.start(0);
+    });
+  }
+
+  interruptSpeech(): void {
+    this.ttsGeneration += 1;
+    this.textBuffer = "";
+    this.ttsQueue = [];
+    if (this.currentSource) {
+      try {
+        this.currentSource.stop();
+      } catch {
+        /* already stopped */
+      }
+      this.currentSource = null;
+    }
+    if (this.playingTts) {
+      this.playingTts = false;
+      this.callbacks.onSpeakingChange(false);
+    }
+  }
+
+  dispose(): void {
+    this.interruptSpeech();
+    if (this.micStream) {
+      for (const track of this.micStream.getTracks()) track.stop();
+      this.micStream = null;
+    }
+  }
+}

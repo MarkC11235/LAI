@@ -128,6 +128,9 @@ def test_parser_knows_every_command():
                  ["opencode", "--install-service"], ["opencode", "--toggle", "--no-open"],
                  ["mcpo"], ["mcpo", "--port", "8003"], ["mcpo", "--install-service"],
                  ["mcpo", "--toggle", "--no-open"],
+                 ["jarvis"], ["jarvis", "--port", "3101"], ["jarvis", "--desktop"],
+                 ["jarvis", "--show-secret"], ["jarvis", "--reset-secret"],
+                 ["jarvis", "--install-service"], ["jarvis", "--toggle", "--no-open"],
                  ["webui"], ["chat", "--url-only"],
                  ["stack"], ["stack", "status"], ["stack", "up"], ["stack", "down", "--keep-proxy"],
                  ["stack", "restart"]):
@@ -315,6 +318,35 @@ def test_mcpo_execs_and_validates(app, tmp_path, monkeypatch):
         str(fake_bin), "--host", "127.0.0.1", "--port", "8002",
         "--config", str(app.gen_dir / "mcpo.json"), "--hot-reload",
     ]]
+
+
+def test_jarvis_execs_server_and_installs_service(app, tmp_path, monkeypatch):
+    secret_file = tmp_path / "cfg/jarvis.secret"
+    unit = tmp_path / "systemd/lai-jarvis.service"
+    fake_py = tmp_path / "venv/bin/python"
+    fake_py.parent.mkdir(parents=True)
+    fake_py.write_text("#!/bin/sh\n")
+    fake_py.chmod(0o755)
+
+    monkeypatch.setattr(cli.paths, "JARVIS_SECRET_FILE", secret_file)
+    monkeypatch.setattr(cli.paths, "JARVIS_SYSTEMD_UNIT", unit)
+    monkeypatch.setattr(cli, "_find_jarvis_python", lambda: str(fake_py))
+    monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: None)
+
+    base = dict(
+        port=3100, desktop=False, show_secret=False,
+        reset_secret=False, install_service=False, toggle=False, no_open=False,
+    )
+    assert cli.cmd_jarvis(app, argparse.Namespace(**{**base, "install_service": True})) == 0
+    assert unit.exists() and "jarvis --port 3100" in unit.read_text()
+    assert secret_file.exists()
+
+    seen: list[tuple[str, list[str], dict[str, str]]] = []
+    monkeypatch.setattr(os, "execve", lambda path, argv, env: seen.append((path, argv, env)))
+    cli.cmd_jarvis(app, argparse.Namespace(**base))
+    assert seen[0][0] == str(fake_py)
+    assert seen[0][1][:4] == [str(fake_py), "-m", "uvicorn", "jarvis.server.app:app"]
+    assert seen[0][2]["LAI_JARVIS_PORT"] == "3100"
 
 
 def test_webui_opens_or_starts_compose(app, monkeypatch, capsys):

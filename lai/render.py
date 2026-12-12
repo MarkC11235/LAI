@@ -314,6 +314,22 @@ def mcpo_systemd_unit(
     )
 
 
+def jarvis_systemd_unit(
+    lai_bin: Path,
+    port: int,
+    *,
+    path_env: str = "/usr/local/bin:/usr/bin:/bin",
+) -> str:
+    """systemd --user unit running `lai jarvis` on loopback."""
+    exec_start = shell_join([str(lai_bin), "jarvis", "--port", str(port)])
+    return fill_template(
+        "jarvis.service",
+        EXEC_START=exec_start,
+        HOME=str(Path.home()),
+        PATH=path_env,
+    )
+
+
 # ===========================================================================
 # opencode
 # ===========================================================================

@@ -50,6 +50,7 @@ def collect_status(
     listen_port: int = 9090,
     opencode_port: int = 4096,
     mcpo_port: int = 8002,
+    jarvis_port: int = 3100,
     probe: Callable[[str], bool] = probe_http,
 ) -> list[ServiceStatus]:
     """Probe llama-swap and every companion loopback service."""
@@ -58,6 +59,7 @@ def collect_status(
     swap_detail = f"loaded: {', '.join(loaded)}" if loaded else ("idle" if swap_up else "")
 
     checks = [
+        ("jarvis",     f"http://{host}:{jarvis_port}",    f"http://{host}:{jarvis_port}/api/health"),
         ("searxng",    f"http://{host}:8888",             f"http://{host}:8888/search?q=test&format=json"),
         ("open-webui", f"http://{host}:3000",             f"http://{host}:3000/health"),
         ("speaches",   f"http://{host}:8001",             f"http://{host}:8001/health"),
