@@ -72,13 +72,17 @@ def _normalize_run(raw: dict[str, Any], source: str) -> dict[str, Any] | None:
     if not model_id:
         return None
 
-    prompt_tokens = _to_int(_pick(raw, "input_tokens", "prompt_tokens", "promptTokens", "input"))
-    output_tokens = _to_int(_pick(raw, "output_tokens", "completion_tokens", "outputTokens", "output"))
-    cached_tokens = _to_int(_pick(raw, "cached_tokens", "cache_tokens", "cachedTokens"))
+    # llama-swap v249 nests token counts and speeds under raw["tokens"]
+    tokens_obj = raw.get("tokens")
+    flat = {**raw, **tokens_obj} if isinstance(tokens_obj, dict) else raw
+
+    prompt_tokens = _to_int(_pick(flat, "input_tokens", "prompt_tokens", "promptTokens", "input"))
+    output_tokens = _to_int(_pick(flat, "output_tokens", "completion_tokens", "outputTokens", "output"))
+    cached_tokens = _to_int(_pick(flat, "cache_tokens", "cached_tokens", "cachedTokens"))
 
     decode_tps = _to_float(
         _pick(
-            raw,
+            flat,
             "tokens_per_second",
             "decode_tok_s",
             "decode_tps",
@@ -87,18 +91,23 @@ def _normalize_run(raw: dict[str, Any], source: str) -> dict[str, Any] | None:
             "eval_tps",
         )
     )
+    if decode_tps is not None and decode_tps <= 0:
+        decode_tps = None
+
     prefill_tps = _to_float(
         _pick(
-            raw,
+            flat,
             "prompt_per_second",
             "prefill_tok_s",
             "prefill_tps",
             "promptPerSecond",
         )
     )
+    if prefill_tps is not None and prefill_tps <= 0:
+        prefill_tps = None
 
-    dur_ms = _to_float(_pick(raw, "duration_ms", "durationMs", "total_duration_ms"))
-    dur_s = _to_float(_pick(raw, "duration_s", "elapsed_s", "duration"))
+    dur_ms = _to_float(_pick(flat, "duration_ms", "durationMs", "total_duration_ms"))
+    dur_s = _to_float(_pick(flat, "duration_s", "elapsed_s", "duration"))
     if dur_ms is not None:
         duration_s = round(dur_ms / 1000.0, 2)
     elif dur_s is not None:
@@ -110,9 +119,9 @@ def _normalize_run(raw: dict[str, Any], source: str) -> dict[str, Any] | None:
     if decode_tps is None and output_tokens > 0 and duration_s and duration_s > 0.05:
         decode_tps = round(output_tokens / duration_s, 1)
 
-    ts = _parse_ts(_pick(raw, "timestamp", "created_at", "createdAt", "time", "ts"))
-    run_id = str(_pick(raw, "id", "request_id", "requestId") or f"{source}-{int(ts * 1000)}-{model_id}")
-    status = _pick(raw, "status", "status_code", "statusCode")
+    ts = _parse_ts(_pick(flat, "timestamp", "created_at", "createdAt", "time", "ts"))
+    run_id = str(_pick(flat, "id", "request_id", "requestId") or f"{source}-{int(ts * 1000)}-{model_id}")
+    status = _pick(flat, "resp_status_code", "status_code", "statusCode", "status")
 
     return {
         "id": run_id,
@@ -129,12 +138,32 @@ def _normalize_run(raw: dict[str, Any], source: str) -> dict[str, Any] | None:
     }
 
 
-def _read_swap_http(swap_base_url: str) -> list[dict[str, Any]]:
+def _read_swap_http(
+    swap_base_url: str,
+    *,
+    limit: int = 250,
+    model_filter: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     runs: list[dict[str, Any]] = []
+    lifetime_stats: dict[str, Any] | None = None
+    params: dict[str, Any] = {"limit": max(1, min(limit, 500)), "page": 1}
+    if model_filter:
+        params["model"] = model_filter
+
     with httpx.Client(base_url=swap_base_url, timeout=3.0) as client:
-        for path in ("/api/metrics", "/api/metrics/activity"):
+        try:
+            st_params = {"model": model_filter} if model_filter else None
+            st_resp = client.get("/api/metrics/stats", params=st_params)
+            if st_resp.status_code == 200:
+                st_data = st_resp.json()
+                if isinstance(st_data, dict) and "total_requests" in st_data:
+                    lifetime_stats = st_data
+        except (httpx.HTTPError, ValueError):
+            pass
+
+        for path in ("/api/metrics/activity", "/api/metrics"):
             try:
-                resp = client.get(path)
+                resp = client.get(path, params=params)
                 if resp.status_code != 200:
                     continue
                 payload = resp.json()
@@ -144,7 +173,7 @@ def _read_swap_http(swap_base_url: str) -> list[dict[str, Any]]:
             items = (
                 payload
                 if isinstance(payload, list)
-                else payload.get("metrics") or payload.get("activity") or payload.get("data") or []
+                else payload.get("data") or payload.get("metrics") or payload.get("activity") or []
                 if isinstance(payload, dict)
                 else []
             )
@@ -156,7 +185,7 @@ def _read_swap_http(swap_base_url: str) -> list[dict[str, Any]]:
                             runs.append(norm)
                 if runs:
                     break
-    return runs
+    return runs, lifetime_stats
 
 
 def _read_swap_sqlite(db_path: Path, limit: int) -> list[dict[str, Any]]:
@@ -235,7 +264,7 @@ def collect_swap_activity(
         except Exception:
             activity_db = Path.home() / ".local/state/llama-swap/activity.db"
 
-    runs = _read_swap_http(swap_base_url)
+    runs, lifetime_stats = _read_swap_http(swap_base_url, limit=limit, model_filter=model_filter)
     source = "llama-swap"
     if not runs:
         runs = _read_swap_sqlite(activity_db, limit=limit)
@@ -250,8 +279,37 @@ def collect_swap_activity(
 
     total_prompt = sum(r["prompt_tokens"] for r in runs)
     total_output = sum(r["output_tokens"] for r in runs)
+    total_cached = sum(r["cached_tokens"] for r in runs)
     decode_vals = [r["decode_tps"] for r in runs if r["decode_tps"] is not None and r["decode_tps"] > 0]
     prefill_vals = [r["prefill_tps"] for r in runs if r["prefill_tps"] is not None and r["prefill_tps"] > 0]
+
+    summary_total_runs = len(runs)
+    summary_prompt = total_prompt
+    summary_output = total_output
+    summary_cached = total_cached
+    avg_decode = round(sum(decode_vals) / len(decode_vals), 1) if decode_vals else None
+    peak_decode = round(max(decode_vals), 1) if decode_vals else None
+    avg_prefill = round(sum(prefill_vals) / len(prefill_vals), 1) if prefill_vals else None
+
+    if lifetime_stats and not model_filter:
+        summary_total_runs = _to_int(lifetime_stats.get("total_requests")) or summary_total_runs
+        summary_prompt = _to_int(lifetime_stats.get("total_input_tokens")) or summary_prompt
+        summary_output = _to_int(lifetime_stats.get("total_output_tokens")) or summary_output
+        summary_cached = _to_int(lifetime_stats.get("total_cache_tokens")) or summary_cached
+        gen_hist = lifetime_stats.get("gen_histogram")
+        if isinstance(gen_hist, dict):
+            hist_peak = _to_float(gen_hist.get("max"))
+            if hist_peak and (peak_decode is None or hist_peak > peak_decode):
+                peak_decode = round(hist_peak, 1)
+            if avg_decode is None:
+                hist_p50 = _to_float(gen_hist.get("p50"))
+                if hist_p50:
+                    avg_decode = round(hist_p50, 1)
+        prompt_hist = lifetime_stats.get("prompt_histogram")
+        if isinstance(prompt_hist, dict) and avg_prefill is None:
+            hist_p50 = _to_float(prompt_hist.get("p50"))
+            if hist_p50:
+                avg_prefill = round(hist_p50, 1)
 
     by_model_acc: dict[str, dict[str, Any]] = {}
     for r in runs:
@@ -300,13 +358,14 @@ def collect_swap_activity(
     return {
         "source": source,
         "summary": {
-            "total_runs": len(runs),
-            "total_prompt_tokens": total_prompt,
-            "total_output_tokens": total_output,
-            "total_tokens": total_prompt + total_output,
-            "avg_decode_tps": round(sum(decode_vals) / len(decode_vals), 1) if decode_vals else None,
-            "peak_decode_tps": round(max(decode_vals), 1) if decode_vals else None,
-            "avg_prefill_tps": round(sum(prefill_vals) / len(prefill_vals), 1) if prefill_vals else None,
+            "total_runs": summary_total_runs,
+            "total_prompt_tokens": summary_prompt,
+            "total_output_tokens": summary_output,
+            "total_cached_tokens": summary_cached,
+            "total_tokens": summary_prompt + summary_output,
+            "avg_decode_tps": avg_decode,
+            "peak_decode_tps": peak_decode,
+            "avg_prefill_tps": avg_prefill,
         },
         "by_model": by_model,
         "runs": runs,

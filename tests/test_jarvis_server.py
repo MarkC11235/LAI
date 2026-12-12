@@ -326,3 +326,34 @@ def test_coding_session_watcher_emits_permission_and_completion(tmp_path: Path):
     api_msgs = _build_api_messages("system", db.list_messages(thread["id"]), model_supports_vision=False)
     assert all("ses_watch1" not in str(m["content"]) for m in api_msgs if m["role"] == "assistant")
     assert "ses_watch1" in str(api_msgs[-1]["content"])
+
+
+def test_metrics_normalizes_nested_llama_swap_v249_tokens():
+    pytest.importorskip("httpx")
+    from jarvis.server.metrics import _normalize_run
+
+    sample = {
+        "id": 2376,
+        "timestamp": "2026-12-11T23:32:00-06:00",
+        "model": "qwen4-35b-c1",
+        "resp_status_code": 200,
+        "duration_ms": 7489,
+        "tokens": {
+            "cache_tokens": 95943,
+            "draft_tokens": -1,
+            "input_tokens": 126,
+            "output_tokens": 504,
+            "prompt_per_second": 395.91,
+            "tokens_per_second": 70.67,
+        },
+    }
+    norm = _normalize_run(sample, "llama-swap")
+    assert norm is not None
+    assert norm["model_id"] == "qwen4-35b-c1"
+    assert norm["prompt_tokens"] == 126
+    assert norm["output_tokens"] == 504
+    assert norm["cached_tokens"] == 95943
+    assert norm["prefill_tps"] == 395.9
+    assert norm["decode_tps"] == 70.7
+    assert norm["duration_s"] == 7.49
+    assert norm["status"] == 200

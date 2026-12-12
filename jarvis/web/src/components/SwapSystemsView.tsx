@@ -160,7 +160,11 @@ export function SwapSystemsView({
           <span className="kpi-label">TOTAL TOKENS</span>
           <strong className="kpi-value">{summary ? fmtNum(summary.total_tokens) : "--"}</strong>
           <span className="kpi-sub">
-            {summary ? `${fmtNum(summary.total_prompt_tokens)} in · ${fmtNum(summary.total_output_tokens)} out` : "--"}
+            {summary
+              ? `${fmtNum(summary.total_prompt_tokens)} in · ${fmtNum(summary.total_output_tokens)} out${
+                  summary.total_cached_tokens ? ` · ${fmtNum(summary.total_cached_tokens)} cache` : ""
+                }`
+              : "--"}
           </span>
         </div>
         <div className="hud-card kpi-card">

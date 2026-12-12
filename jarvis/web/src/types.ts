@@ -218,6 +218,7 @@ export interface SwapActivityResponse {
     total_runs: number;
     total_prompt_tokens: number;
     total_output_tokens: number;
+    total_cached_tokens?: number;
     total_tokens: number;
     avg_decode_tps: number | null;
     peak_decode_tps: number | null;
