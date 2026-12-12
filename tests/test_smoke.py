@@ -22,12 +22,14 @@ def reply(content="", **message) -> Response:
 
 
 class ScriptedProxy:
-    """Answers chat requests from a function of the request, and records them."""
+    """Answers chat/image/upstream requests from functions, and records them."""
 
-    def __init__(self, chat=None, models=("m",), props=None):
+    def __init__(self, chat=None, models=("m",), props=None, image=None, upstream=None):
         self._chat = chat or (lambda **_: reply("hello there my good friend"))
         self._models = models
         self._props = props
+        self._image = image
+        self._upstream = upstream
         self.requests: list[dict] = []
 
     def list_models(self):
@@ -40,6 +42,16 @@ class ScriptedProxy:
         request = {"messages": messages, "max_tokens": max_tokens, "tools": tools}
         self.requests.append(request)
         return self._chat(**request)
+
+    def generate_image(self, model_id, prompt, *, size="256x256", timeout=300):
+        request = {"kind": "image", "model_id": model_id, "prompt": prompt, "size": size}
+        self.requests.append(request)
+        return self._image(**request) if self._image else Response(500, "unscripted")
+
+    def upstream(self, model_id, path, *, method="GET", body=None, timeout=300):
+        request = {"kind": "upstream", "model_id": model_id, "path": path, "method": method, "body": body}
+        self.requests.append(request)
+        return self._upstream(**request) if self._upstream else Response(404, "")
 
 
 def context(proxy, **model_overrides):
@@ -155,3 +167,44 @@ def test_solid_png_is_a_valid_image():
     idat_length = struct.unpack(">I", png[33:37])[0]
     pixels = zlib.decompress(png[41:41 + idat_length])
     assert pixels == (b"\x00" + bytes((1, 2, 3)) * 4) * 4
+
+
+def test_sd_image_ladder_passes(capsys):
+    import base64
+
+    png_b64 = base64.b64encode(smoke.solid_png((200, 10, 10), size=16)).decode()
+    proxy = ScriptedProxy(
+        models=("zimg",),
+        upstream=lambda path, **_: (
+            ok({"modes": ["img_gen"]}) if path == "/sdcpp/v1/capabilities" else Response(404, "")
+        ),
+        image=lambda **_: ok({"data": [{"b64_json": png_b64}]}),
+    )
+    ctx = context(proxy, id="zimg", engine="sd.cpp", modality="image", context=0, tools=False)
+    assert len(smoke.ladder(ctx.model)) == 3
+    assert smoke.run(ctx) is True
+    assert "all rungs passed" in capsys.readouterr().out
+
+
+def test_sd_video_ladder_polls_job_to_completion(capsys):
+    polls = iter([ok({"status": "completed"})])
+
+    def handle_upstream(path, method, **_):
+        if path == "/sdcpp/v1/capabilities":
+            return Response(404, "")  # older build skip is allowed
+        if path == "/sdcpp/v1/vid_gen" and method == "POST":
+            return Response(202, json.dumps({
+                "id": "job-42",
+                "status": "queued",
+                "poll_url": "/sdcpp/v1/jobs/job-42",
+            }))
+        if path == "/sdcpp/v1/jobs/job-42":
+            return next(polls)
+        return Response(404, "")
+
+    proxy = ScriptedProxy(models=("wan",), upstream=handle_upstream)
+    ctx = context(proxy, id="wan", engine="sd.cpp", modality="video", context=0, tools=False)
+    assert smoke.run(ctx) is True
+    out = capsys.readouterr().out
+    assert "skip" in out and "job job-42 completed" in out
+

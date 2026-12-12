@@ -247,9 +247,109 @@ def hang_evidence(model: Model) -> str:
     return "\n".join(lines)
 
 
+def sd_capabilities(ctx: SmokeContext) -> str:
+    """Cold-load sd-server through llama-swap's /upstream/<id>/ passthrough."""
+    started = time.monotonic()
+    response = ctx.proxy.upstream(
+        ctx.model.id,
+        "/sdcpp/v1/capabilities",
+        timeout=ctx.settings.health_timeout_s,
+    )
+    if response.status == 404:
+        raise RungSkipped("/sdcpp/v1/capabilities returned 404 (older sd-server build)")
+    if not response.ok:
+        hint = ""
+        if "prematurely" in response.text or "exited" in response.text:
+            hint = (
+                "The sd-server backend died before serving anything. Bisect it:\n"
+                f"  lai run {ctx.model.id:<15} # this model in the foreground, errors visible"
+            )
+        raise RungFailed(f"HTTP {response.status}: {response.text[:400]}", hint)
+    return f"{time.monotonic() - started:.0f}s including cold load: sd-server ready"
+
+
+def sd_generates_image(ctx: SmokeContext) -> str:
+    """End-to-end OpenAI /v1/images/generations smoke check."""
+    started = time.monotonic()
+    response = ctx.proxy.generate_image(
+        ctx.model.id,
+        "a red apple on a wooden table",
+        size="256x256",
+        timeout=ctx.settings.health_timeout_s,
+    )
+    if not response.ok:
+        raise RungFailed(f"HTTP {response.status}: {response.text[:400]}")
+    data = _json(response).get("data")
+    if not isinstance(data, list) or not data or not isinstance(data[0], dict):
+        raise RungFailed(f"unexpected /v1/images/generations payload: {response.text[:200]!r}")
+    first = data[0]
+    if first.get("b64_json"):
+        try:
+            raw = base64.b64decode(first["b64_json"], validate=True)
+        except ValueError as exc:
+            raise RungFailed("b64_json is not valid base64") from exc
+        if len(raw) < 64:
+            raise RungFailed(f"decoded image unexpectedly small ({len(raw)} bytes)")
+        return f"{time.monotonic() - started:.1f}s, generated {len(raw)} bytes"
+    if first.get("url"):
+        return f"{time.monotonic() - started:.1f}s, url={first['url']}"
+    raise RungFailed("image response had neither b64_json nor url")
+
+
+def sd_generates_video(ctx: SmokeContext) -> str:
+    """Submit a short Wan/LTX video job via /upstream/<id>/sdcpp/v1/vid_gen and poll to completion."""
+    started = time.monotonic()
+    submit = ctx.proxy.upstream(
+        ctx.model.id,
+        "/sdcpp/v1/vid_gen",
+        method="POST",
+        body={
+            "prompt": "a red ball rolling across a wooden table",
+            "width": 256,
+            "height": 256,
+            "video_frames": 9,
+            "sample_steps": 4,
+        },
+        timeout=ctx.settings.health_timeout_s,
+    )
+    if submit.status not in (200, 202):
+        raise RungFailed(f"HTTP {submit.status}: {submit.text[:400]}")
+    payload = _json(submit)
+    job_id = payload.get("id") or payload.get("job_id")
+    poll_path = payload.get("poll_url") or (f"/sdcpp/v1/jobs/{job_id}" if job_id else None)
+    if not job_id or not poll_path:
+        return f"{time.monotonic() - started:.1f}s, synchronous video response"
+    deadline = time.monotonic() + ctx.prefill_timeout_s
+    while time.monotonic() < deadline:
+        poll = ctx.proxy.upstream(ctx.model.id, str(poll_path), timeout=30)
+        if not poll.ok:
+            raise RungFailed(f"job poll HTTP {poll.status}: {poll.text[:300]}")
+        job = _json(poll)
+        status = str(job.get("status") or "").lower()
+        if status in ("completed", "done", "succeeded"):
+            return f"{time.monotonic() - started:.1f}s, job {job_id} completed"
+        if status in ("failed", "error", "cancelled"):
+            raise RungFailed(f"video job {job_id} {status}: {job.get('error') or poll.text[:300]}")
+        time.sleep(1.0)
+    raise RungFailed(
+        f"video job {job_id} did not finish within {ctx.prefill_timeout_s}s",
+        hint="Raise --timeout for video models, or inspect `lai logs -f`.",
+    )
+
+
 def ladder(model: Model) -> list[Rung]:
     """The rungs for one model. The vision rung only exists for vision models, so
     the rung count (and the numbering operators quote) matches the original tool."""
+    if model.engine == "sd.cpp":
+        rungs = [
+            Rung("registered with the proxy", registered),
+            Rung("sd-server loads via /upstream passthrough", sd_capabilities),
+        ]
+        if model.modality == "video":
+            rungs.append(Rung("generates a short smoke video", sd_generates_video))
+        else:
+            rungs.append(Rung("generates a 256x256 smoke image", sd_generates_image))
+        return rungs
     rungs = [
         Rung("registered with the proxy", registered),
         Rung("loads and completes a short prompt", loads_and_completes),

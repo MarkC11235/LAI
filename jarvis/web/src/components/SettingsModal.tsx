@@ -13,6 +13,10 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
   const [form, setForm] = useState<JarvisSettings>(settings);
   const [saving, setSaving] = useState(false);
 
+  const textModels = models.filter((m) => m.engine !== "sd.cpp" && m.modality !== "image" && m.modality !== "video");
+  const imageModels = models.filter((m) => m.engine === "sd.cpp" && m.modality === "image");
+  const videoModels = models.filter((m) => m.engine === "sd.cpp" && m.modality === "video");
+
   const handleSubmit = async () => {
     setSaving(true);
     try {
@@ -45,7 +49,7 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
               value={form.default_model}
               onChange={(e) => setForm({ ...form, default_model: e.target.value })}
             >
-              {models.map((m) => (
+              {textModels.map((m) => (
                 <option key={m.id} value={m.id}>
                   [{m.device}] {m.id} — {m.name}
                 </option>
@@ -62,13 +66,60 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
               value={form.default_coding_model}
               onChange={(e) => setForm({ ...form, default_coding_model: e.target.value })}
             >
-              {models.map((m) => (
+              {textModels.map((m) => (
                 <option key={m.id} value={m.id}>
                   [{m.device}] {m.id} — {m.name}
                 </option>
               ))}
             </select>
           </div>
+
+          {(imageModels.length > 0 || videoModels.length > 0) && (
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              <div>
+                <label className="hud-label" style={{ marginBottom: 4 }}>
+                  Default Image Model (SYCL1)
+                </label>
+                <select
+                  className="select"
+                  value={form.default_image_model ?? ""}
+                  onChange={(e) => setForm({ ...form, default_image_model: e.target.value })}
+                  disabled={imageModels.length === 0}
+                >
+                  {imageModels.length === 0 ? (
+                    <option value="">None enabled</option>
+                  ) : (
+                    imageModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.id}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="hud-label" style={{ marginBottom: 4 }}>
+                  Default Video Model (SYCL1)
+                </label>
+                <select
+                  className="select"
+                  value={form.default_video_model ?? ""}
+                  onChange={(e) => setForm({ ...form, default_video_model: e.target.value })}
+                  disabled={videoModels.length === 0}
+                >
+                  {videoModels.length === 0 ? (
+                    <option value="">None enabled</option>
+                  ) : (
+                    videoModels.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.id}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+            </div>
+          )}
 
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
             <div>

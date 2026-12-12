@@ -16,8 +16,11 @@ from typing import Literal
 
 HOME = Path.home()
 
-Engine = Literal["llama.cpp", "vllm"]
-ENGINES: tuple[str, ...] = ("llama.cpp", "vllm")
+Engine = Literal["llama.cpp", "vllm", "sd.cpp"]
+ENGINES: tuple[str, ...] = ("llama.cpp", "vllm", "sd.cpp")
+
+Modality = Literal["text", "image", "video"]
+MODALITIES: tuple[str, ...] = ("text", "image", "video")
 
 # "row" and "tensor" are valid llama.cpp values; they are listed so that
 # `lai check` can reject them with the reason, rather than as unknown values.
@@ -37,6 +40,8 @@ class Settings:
 
     # --- toolchain ------------------------------------------------------------
     llama_server: Path = HOME / "llama.cpp/build/bin/llama-server"
+    sd_server: Path = HOME / "sd.cpp-bin/sd-server"
+    """Default sd-server binary for engine='sd.cpp' (built via host-setup/12-build-sd-cpp.sh)."""
     oneapi_setvars: Path | None = None
     """Sourced before every llama-server start. Set it for a SYCL build
     (e.g. /opt/intel/oneapi/setvars.sh); leave None for builds that need no
@@ -102,6 +107,9 @@ class Model:
     *claims* (gpu-memory-utilization x card), not the weight size."""
 
     engine: Engine = "llama.cpp"
+    modality: Modality = "text"
+    """Primary output modality: 'text' (LLM), 'image', or 'video'. Non-text models
+    are excluded from opencode.json and J.A.R.V.I.S.'s chat model picker."""
     enabled: bool = True
     notes: str = ""
     """Shown in the llama-swap UI. What an operator needs at a glance; the
@@ -150,6 +158,31 @@ class Model:
     backend port as $1. The generated header defines $MODEL_ID, $MODEL_DIR,
     $CONTEXT and $REPO_ROOT from this registry; use them instead of repeating
     the values."""
+
+    # --- stable-diffusion.cpp (engine="sd.cpp") -----------------------------------------
+    sd_server: Path | None = None
+    """A different sd-server binary for this model only. None = `Settings.sd_server`."""
+    sd_high_noise_model: str | None = None
+    """--high-noise-diffusion-model, relative to Settings.model_dir (e.g. Wan 2.2 A14B)."""
+    sd_vae: str | None = None
+    """--vae, relative to Settings.model_dir."""
+    sd_llm: str | None = None
+    """--llm, relative to Settings.model_dir (LLM text encoder, e.g. Z-Image / Qwen-Image)."""
+    sd_llm_vision: str | None = None
+    """--llm_vision, relative to Settings.model_dir (vision projector for Qwen-Image edit)."""
+    sd_t5xxl: str | None = None
+    """--t5xxl, relative to Settings.model_dir (T5 / UMT5-XXL encoder for FLUX and Wan)."""
+    sd_clip_l: str | None = None
+    """--clip_l, relative to Settings.model_dir (CLIP-L encoder for FLUX)."""
+    sd_diffusion_fa: bool = True
+    """--diffusion-fa: flash attention inside the diffusion transformer."""
+    sd_vae_tiling: bool = True
+    """--vae-tiling: tile VAE decode so 1024x1024+ conv2d IM2COL doesn't overflow SYCL's
+    default -fsycl-id-queries-range=int limit (docs/findings.md)."""
+    sd_offload_cpu: bool = False
+    """--offload-to-cpu: stream model weights from host RAM when a model exceeds VRAM."""
+    sd_check_endpoint: str = "/"
+    """llama-swap checkEndpoint polled while sd-server loads weights."""
 
     # --- client-facing ----------------------------------------------------------------
     max_output: int = 8192

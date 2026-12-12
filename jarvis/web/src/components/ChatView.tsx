@@ -65,6 +65,7 @@ interface ChatViewProps {
   onToggleTts: () => void;
   onToggleAgentNotifyMode: () => void;
   onInspectCodingSession: (sessionId: string) => void;
+  onOpenStudio?: () => void;
   onCloseMobileThreads: () => void;
 }
 
@@ -103,6 +104,7 @@ export function ChatView({
   onToggleTts,
   onToggleAgentNotifyMode,
   onInspectCodingSession,
+  onOpenStudio,
   onCloseMobileThreads,
 }: ChatViewProps) {
   const [input, setInput] = useState("");
@@ -114,9 +116,13 @@ export function ChatView({
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length, streamingContent, streamingReasoning, streamingTools.length]);
 
+  const chatModels = useMemo(
+    () => models.filter((m) => m.engine !== "sd.cpp" && m.modality !== "image" && m.modality !== "video"),
+    [models],
+  );
   const activeModel = useMemo(
-    () => models.find((m) => m.id === activeModelId) ?? null,
-    [models, activeModelId],
+    () => chatModels.find((m) => m.id === activeModelId) ?? null,
+    [chatModels, activeModelId],
   );
 
   const handleSubmit = () => {
@@ -250,7 +256,7 @@ export function ChatView({
               value={activeModelId}
               onChange={(e) => onSelectModel(e.target.value)}
             >
-              {models.map((m) => (
+              {chatModels.map((m) => (
                 <option key={m.id} value={m.id}>
                   [{m.device}] {m.id}
                 </option>
@@ -348,6 +354,7 @@ export function ChatView({
                       key={tc.id}
                       tool={tc}
                       onInspectCodingSession={onInspectCodingSession}
+                      onOpenStudio={onOpenStudio}
                     />
                   ))}
                 </div>
@@ -414,6 +421,7 @@ export function ChatView({
                   key={tc.id}
                   tool={tc}
                   onInspectCodingSession={onInspectCodingSession}
+                  onOpenStudio={onOpenStudio}
                 />
               ))}
               <div className="msg-bubble">

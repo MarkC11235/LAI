@@ -75,6 +75,28 @@ class Proxy:
             body["tools"] = tools
         return self.request("/v1/chat/completions", method="POST", body=body, timeout=timeout)
 
+    def generate_image(self, model_id: str, prompt: str, *, size: str = "256x256",
+                       timeout: float = 300) -> Response:
+        body: dict = {
+            "model": model_id,
+            "prompt": prompt,
+            "n": 1,
+            "size": size,
+            "response_format": "b64_json",
+        }
+        return self.request("/v1/images/generations", method="POST", body=body, timeout=timeout)
+
+    def upstream(self, model_id: str, path: str, *, method: str = "GET",
+                 body: dict | None = None, timeout: float = 300) -> Response:
+        """Pass a request straight through llama-swap's /upstream/<id>/... route."""
+        suffix = path if path.startswith("/") else f"/{path}"
+        return self.request(
+            f"/upstream/{urllib.parse.quote(model_id)}{suffix}",
+            method=method,
+            body=body,
+            timeout=timeout,
+        )
+
     def running(self) -> Response:
         return self.request("/running", timeout=5)
 

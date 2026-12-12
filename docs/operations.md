@@ -170,6 +170,12 @@ and attention budget that short prompts stay under. On a hang, collect
 `xpu-smi dump`, `free -h` and a `gdb` backtrace first. A pegged GPU means a stuck
 compute kernel; an idle GPU means the host is blocked on a lock or socket.
 
+For `engine="sd.cpp"` image and video models, `lai smoke <id>` runs a 3-rung
+media ladder: registered in `/v1/models`, cold load via
+`/upstream/<id>/sdcpp/v1/capabilities`, and either a `256x256` smoke image
+(`/v1/images/generations`) or a short async video job
+(`/upstream/<id>/sdcpp/v1/vid_gen`).
+
 ## Which model
 
 | Model | Use | Notes |
@@ -180,6 +186,9 @@ compute kernel; an idle GPU means the host is blocked on a lock or socket.
 | `qwen4-35b-c1-low` | Fast/lightweight coding agent (`SYCL1`) | Low reasoning effort on `SYCL1` |
 | `nanbeige43-3b-c0` | Ultra-lightweight fallback (`SYCL0`) | Small 3B model for low-VRAM experiments |
 | `qwen38-flash-next-*` | Largest model (both cards + host RAM) | 125B-A6B across both cards; evicts `SYCL0` + `SYCL1`; 82 GB cold load |
+| `z-image-turbo` | Fast daily-driver image generation (`SYCL1`, `sd.cpp`) | 8-step GGUF via `sd-server`; disabled in `models.py` until built & downloaded |
+| `flux1-dev` | Higher-quality image generation (`SYCL1`, `sd.cpp`) | FLUX.1-dev GGUF via `sd-server`; disabled in `models.py` until built & downloaded |
+| `wan22-t2v` | Wan 2.2 video generation (`SYCL1`, `sd.cpp`) | Dual-stage A14B via `sd-server` (`/upstream/wan22-t2v/sdcpp/v1/vid_gen`); disabled until built & downloaded |
 
 ## Benchmarking
 

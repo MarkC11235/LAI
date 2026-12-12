@@ -665,3 +665,98 @@ def test_model_can_reject_but_never_approve_coding_permissions(tmp_path: Path):
     ))
     assert res["ok"] is True
     assert oc.replies == [("ses_1", "per_1", "reject")]
+
+
+def test_media_jobs_endpoints_and_tools(tmp_path: Path, monkeypatch):
+    fastapi_tc = pytest.importorskip("fastapi.testclient")
+    import asyncio
+
+    from jarvis.server.app import create_app
+    from jarvis.server.media import parse_sdcpp_progress, sniff_media_format
+    from lai.smoke import solid_png
+
+    assert sniff_media_format(solid_png((10, 20, 30), size=8), default_kind="image") == (".png", "image/png")
+    assert sniff_media_format(b"\x1a\x45\xdf\xa3" + b"\x00" * 32, default_kind="video") == (
+        ".webm",
+        "video/webm",
+    )
+    prog, label = parse_sdcpp_progress(
+        {"progress": {"stage": "sampling", "completed": 10, "total": 20, "unit": "steps"}}
+    )
+    assert prog == pytest.approx(0.525)
+    assert "Sampling 10/20 steps" in label
+    prog_vae, label_vae = parse_sdcpp_progress({"progress": {"stage": "vae_decode"}})
+    assert prog_vae == pytest.approx(0.93)
+    assert "VAE" in label_vae
+
+    cfg = ServerConfig(
+        host="127.0.0.1",
+        port=3100,
+        db_path=tmp_path / "jarvis.db",
+        secret_file=tmp_path / "jarvis.secret",
+        opencode_password_file=tmp_path / "opencode.password",
+        swap_base_url="http://127.0.0.1:9090",
+        speaches_url="http://127.0.0.1:8001",
+        jarvis_tts_url="http://127.0.0.1:8003",
+        chatterbox_url="http://127.0.0.1:8004",
+        mcpo_url="http://127.0.0.1:8002",
+        searxng_url="http://127.0.0.1:8888",
+        opencode_url="http://127.0.0.1:4096",
+        ldr_url="http://127.0.0.1:5000",
+        webui_url="http://127.0.0.1:3000",
+        web_dist_dir=tmp_path / "dist",
+        media_dir=tmp_path / "media",
+    )
+    app = create_app(cfg)
+    fake_png = solid_png((200, 40, 40), size=16)
+
+    monkeypatch.setattr(
+        app.state.media,
+        "available_models",
+        lambda kind=None: [
+            m
+            for m in (
+                {"id": "z-image-turbo", "name": "Z-Image", "engine": "sd.cpp", "modality": "image"},
+                {"id": "wan22-t2v", "name": "Wan 2.2", "engine": "sd.cpp", "modality": "video"},
+            )
+            if kind is None or m["modality"] == kind
+        ],
+    )
+
+    async def fake_img(_job):
+        return fake_png
+
+    monkeypatch.setattr(app.state.media, "_execute_image_job", fake_img)
+
+    client = fastapi_tc.TestClient(app)
+    token = app.state.access_token
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Image tool runs inline and saves the PNG under media_dir
+    img_res = asyncio.run(app.state.tools.execute("generate_image", {"prompt": "a red sunset"}))
+    assert img_res["status"] == "completed"
+    assert img_res["model_id"] == "z-image-turbo"
+    file_url = img_res["file_url"]
+    assert file_url == f"/api/media/{img_res['job_id']}/file"
+
+    # Unauthenticated file access is rejected; authenticated returns the PNG bytes
+    assert client.get(file_url).status_code == 401
+    got = client.get(file_url, headers=headers)
+    assert got.status_code == 200
+    assert got.headers["content-type"].startswith("image/png")
+    assert got.content == fake_png
+
+    # List & check tools + REST endpoints
+    listed = client.get("/api/media", headers=headers).json()
+    assert len(listed["jobs"]) == 1
+    assert listed["jobs"][0]["id"] == img_res["job_id"]
+    checked = asyncio.run(app.state.tools.execute("check_media_job", {"job_id": img_res["job_id"]}))
+    assert checked["status"] == "completed"
+
+    # Delete removes both the DB row and the saved file
+    saved_path = tmp_path / "media" / f"{img_res['job_id']}.png"
+    assert saved_path.is_file()
+    assert client.delete(f"/api/media/{img_res['job_id']}", headers=headers).status_code == 200
+    assert not saved_path.exists()
+    assert client.get(f"/api/media/{img_res['job_id']}", headers=headers).status_code == 404
+

@@ -34,6 +34,10 @@ Capabilities:
 - You can open, inspect, steer, reject permission requests for, and abort live OpenCode coding
   sessions, read project files and git diffs directly for follow-up questions, plus browse
   (Playwright) and run Deep Research (LDR) when MCP tools are active.
+- You can generate local images (generate_image) and videos (generate_video) on SYCL1 via
+  sd-server while remaining resident on SYCL0, and check or list creations (check_media_job,
+  list_media_jobs). Image generation completes inline; video jobs run in the background and
+  notify the user automatically when ready.
 - When a coding session finishes or waits for permission, the system notifies the user
   automatically—so after opening or steering a session, confirm concisely and let it run.
 - Never fabricate telemetry or tool results, and confirm before destructive actions.
@@ -42,6 +46,8 @@ Capabilities:
 DEFAULT_USER_SETTINGS: dict[str, object] = {
     "default_model": "qwen4-35b-c0-low",
     "default_coding_model": "qwen4-35b-c1",
+    "default_image_model": "z-image-turbo",
+    "default_video_model": "wan22-t2v",
     "projects_root": str(Path.home() / "projects"),
     "default_location": "",  # Optional local-only city/region for weather queries (never committed)
     "tts_enabled": True,
@@ -74,6 +80,11 @@ class ServerConfig:
     ldr_url: str
     webui_url: str
     web_dist_dir: Path
+    media_dir: Path | None = None
+
+    @property
+    def resolved_media_dir(self) -> Path:
+        return self.media_dir if self.media_dir is not None else (self.db_path.parent / "media")
 
 
 def load_config() -> ServerConfig:
@@ -81,6 +92,7 @@ def load_config() -> ServerConfig:
     port = int(os.environ.get("LAI_JARVIS_PORT", "3100"))
     db_default = Path.home() / ".local/share/lai-jarvis/jarvis.db"
     db_path = Path(os.environ.get("LAI_JARVIS_DB", str(db_default))).expanduser()
+    media_dir = Path(os.environ.get("LAI_JARVIS_MEDIA_DIR", str(db_path.parent / "media"))).expanduser()
     return ServerConfig(
         host=host,
         port=port,
@@ -97,4 +109,5 @@ def load_config() -> ServerConfig:
         ldr_url=os.environ.get("LAI_LDR_URL", f"http://{host}:5000"),
         webui_url=os.environ.get("LAI_WEBUI_URL", f"http://{host}:3000"),
         web_dist_dir=paths.JARVIS_DIR / "web/dist",
+        media_dir=media_dir,
     )

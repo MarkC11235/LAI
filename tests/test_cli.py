@@ -388,3 +388,40 @@ def test_stack_status_and_down_keep_proxy(app, monkeypatch, capsys):
 
     assert cli.cmd_stack(app, argparse.Namespace(stack_action="down", keep_proxy=True)) == 0
     assert compose_calls == [["stop"]] and stopped == []
+
+
+def test_sd_cpp_gen_and_foreground_argv(tmp_path):
+    for rel in ("bin/llama-server", "bin/sd-server", "setvars.sh", "models/a.gguf", "models/z/z.gguf"):
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("")
+    (tmp_path / "models.py").write_text(
+        f"""
+from pathlib import Path
+from lai.schema import Model, Settings
+
+ROOT = Path({str(tmp_path)!r})
+SETTINGS = Settings(
+    llama_server=ROOT / "bin/llama-server",
+    sd_server=ROOT / "bin/sd-server",
+    oneapi_setvars=ROOT / "setvars.sh",
+    cards={{"SYCL0": 31.0, "SYCL1": 32.0}},
+    model_dir=ROOT / "models",
+    opencode_config=ROOT / "config/opencode.json",
+    default_model="a",
+    small_model="a",
+)
+MODELS = [
+    Model(id="a", name="A", weights="a.gguf", context=65536, vram_gb=20, device="SYCL0"),
+    Model(id="z", name="Z", weights="z/z.gguf", context=0, tools=False, vram_gb=14,
+          device="SYCL1", engine="sd.cpp", modality="image"),
+]
+"""
+    )
+    sd_app = cli.App(registry_file=tmp_path / "models.py", gen_dir=tmp_path / "gen")
+    assert cli.cmd_gen(sd_app, gen_args(no_opencode=True)) == 0
+    assert (sd_app.gen_dir / "sd-env.sh").exists()
+    argv = cli.foreground_argv(sd_app, sd_app.registry.get("z"), 8082)
+    assert argv[0].endswith("gen/sd-env.sh")
+    assert argv[argv.index("--listen-port") + 1] == "8082"
+

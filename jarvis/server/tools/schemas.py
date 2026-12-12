@@ -412,6 +412,102 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "generate_image",
+            "description": (
+                "Generate an image locally on SYCL1 via sd-server (behind llama-swap) while "
+                "J.A.R.V.I.S. stays resident on SYCL0. Waits for completion and displays the "
+                "rendered image inline in chat and in the Studio tab."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": "Detailed visual description of the image to generate.",
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": (
+                            "Optional image model routing key (e.g. 'z-image-turbo' for fast "
+                            "renders or 'qwen-image-21' for higher quality / text rendering)."
+                        ),
+                    },
+                    "width": {"type": "integer", "description": "Width in pixels (default 1024)."},
+                    "height": {"type": "integer", "description": "Height in pixels (default 1024)."},
+                    "steps": {"type": "integer", "description": "Optional denoising steps override."},
+                    "negative_prompt": {"type": "string", "description": "Optional things to avoid."},
+                    "seed": {"type": "integer", "description": "Optional deterministic RNG seed."},
+                },
+                "required": ["prompt"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "generate_video",
+            "description": (
+                "Start a local video generation job on SYCL1 via sd-server (e.g. Wan 2.2). "
+                "Runs asynchronously in the background and notifies the HUD when ready."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": "Detailed scene and motion description for the video.",
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": (
+                            "Optional video model routing key (defaults to settings.default_video_model)."
+                        ),
+                    },
+                    "width": {"type": "integer", "description": "Width in pixels (default 832)."},
+                    "height": {"type": "integer", "description": "Height in pixels (default 480)."},
+                    "video_frames": {"type": "integer", "description": "Number of frames (default 33)."},
+                    "fps": {"type": "integer", "description": "Frames per second (default 16)."},
+                    "steps": {"type": "integer", "description": "Optional sampling steps override."},
+                    "negative_prompt": {"type": "string"},
+                    "seed": {"type": "integer"},
+                },
+                "required": ["prompt"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "check_media_job",
+            "description": "Check the status, progress, or output URL of a media generation job.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "job_id": {
+                        "type": "string",
+                        "description": "Media job ID (omit to inspect the most recent job).",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_media_jobs",
+            "description": "List recent generated images/videos and available local image/video models.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "kind": {"type": "string", "enum": ["image", "video"]},
+                    "limit": {"type": "integer"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "get_system_status",
             "description": (
                 "Read live dual Intel Arc B70 GPU telemetry, loaded models, host RAM/CPU, and LAI services."

@@ -24,7 +24,7 @@ from dataclasses import dataclass, replace
 from lai.host import Host
 from lai.paths import LDR_ENV_FILE, wrapper_path
 from lai.registry import Registry
-from lai.schema import ENGINES, FLASH_ATTN_MODES, LOAD_MODES, SPLIT_MODES, Model
+from lai.schema import ENGINES, FLASH_ATTN_MODES, LOAD_MODES, MODALITIES, SPLIT_MODES, Model
 
 
 class Severity(enum.Enum):
@@ -78,16 +78,28 @@ ARCH_MIN_BUILD = {
 
 
 def toolchain_present(registry: Registry, host: Host) -> Iterable[Finding]:
-    """The native binaries every llama.cpp entry starts through."""
-    if not any(m.engine == "llama.cpp" for m in registry.active()):
-        return
+    """The native binaries every llama.cpp / sd.cpp entry starts through."""
     settings = registry.settings
-    servers = {settings.llama_server} | {
-        m.llama_server for m in registry.active() if m.engine == "llama.cpp" and m.llama_server
-    }
-    for server in sorted(servers):
-        if not host.exists(server):
-            yield error(f"llama-server not found at {server}")
+    has_llama = any(m.engine == "llama.cpp" for m in registry.active())
+    has_sd = any(m.engine == "sd.cpp" for m in registry.active())
+    if not (has_llama or has_sd):
+        return
+    if has_llama:
+        servers = {settings.llama_server} | {
+            m.llama_server for m in registry.active() if m.engine == "llama.cpp" and m.llama_server
+        }
+        for server in sorted(servers):
+            if not host.exists(server):
+                yield error(f"llama-server not found at {server}")
+    if has_sd:
+        sd_servers = {
+            m.sd_server or settings.sd_server
+            for m in registry.active()
+            if m.engine == "sd.cpp"
+        }
+        for server in sorted(sd_servers):
+            if not host.exists(server):
+                yield error(f"sd-server not found at {server}")
     if settings.oneapi_setvars is not None and not host.exists(settings.oneapi_setvars):
         yield error(f"oneAPI setvars.sh not found at {settings.oneapi_setvars}")
 
@@ -110,14 +122,17 @@ def routing_keys_unique(registry: Registry, host: Host) -> Iterable[Finding]:
 
 
 def client_defaults_enabled(registry: Registry, host: Host) -> Iterable[Finding]:
-    enabled = {m.id for m in registry.active()}
+    active = {m.id: m for m in registry.active()}
     settings = registry.settings
     for setting, model_id in (
         ("default_model", settings.default_model),
         ("small_model", settings.small_model),
     ):
-        if model_id not in enabled:
+        model = active.get(model_id)
+        if model is None:
             yield error(f"Settings.{setting}={model_id!r} is not an enabled model")
+        elif model.modality != "text" or model.engine == "sd.cpp":
+            yield error(f"Settings.{setting}={model_id!r} must be a text LLM, not {model.modality!r}")
 
 
 def build_supports_architectures(registry: Registry, host: Host) -> Iterable[Finding]:
@@ -175,6 +190,8 @@ def known_values(model: Model, registry: Registry, host: Host) -> Iterable[Findi
     """Literal types are not enforced at runtime; a typo would otherwise pass through."""
     if model.engine not in ENGINES:
         yield error(f"engine={model.engine!r}; expected one of {ENGINES}")
+    if model.modality not in MODALITIES:
+        yield error(f"modality={model.modality!r}; expected one of {MODALITIES}")
     cards = registry.settings.cards
     if model.device is not None and model.device not in cards:
         yield error(
@@ -199,6 +216,8 @@ def fits_pinned_card(model: Model, registry: Registry, host: Host) -> Iterable[F
 
 
 def context_fits_agent_prompts(model: Model, registry: Registry, host: Host) -> Iterable[Finding]:
+    if model.modality != "text" or model.engine == "sd.cpp":
+        return
     if model.tools and model.slot_context < 32768:
         yield warn(
             f"{model.slot_context} tokens per request is tight for opencode: its system "
@@ -371,6 +390,58 @@ def _launcher_flag_matches(
 
 
 # ===========================================================================
+# Model rules: stable-diffusion.cpp
+# ===========================================================================
+
+SD_FIELD_OWNED_FLAGS = {
+    "--listen-ip": "Settings.listen_host",
+    "--listen-port": "the proxy",
+    "--diffusion-model": "weights",
+    "--high-noise-diffusion-model": "sd_high_noise_model",
+    "--vae": "sd_vae",
+    "--llm": "sd_llm",
+    "--llm_vision": "sd_llm_vision",
+    "--t5xxl": "sd_t5xxl",
+    "--clip_l": "sd_clip_l",
+    "--diffusion-fa": "sd_diffusion_fa",
+    "--vae-tiling": "sd_vae_tiling",
+    "--offload-to-cpu": "sd_offload_cpu",
+}  # fmt: skip
+
+
+def sd_modality_is_media(model: Model, registry: Registry, host: Host) -> Iterable[Finding]:
+    if model.modality not in ("image", "video"):
+        yield error(
+            f"engine='sd.cpp' needs modality='image' or 'video' (got {model.modality!r})"
+        )
+
+
+def sd_companion_files_present(model: Model, registry: Registry, host: Host) -> Iterable[Finding]:
+    model_dir = registry.settings.model_dir
+    for field_name, relative in (
+        ("sd_high_noise_model", model.sd_high_noise_model),
+        ("sd_vae", model.sd_vae),
+        ("sd_llm", model.sd_llm),
+        ("sd_llm_vision", model.sd_llm_vision),
+        ("sd_t5xxl", model.sd_t5xxl),
+        ("sd_clip_l", model.sd_clip_l),
+    ):
+        if relative and host.find(relative) is None:
+            yield error(f"{field_name} missing: {model_dir / relative}")
+
+
+def sd_extra_args_do_not_shadow_fields(model: Model, registry: Registry, host: Host) -> Iterable[Finding]:
+    for token in model.extra_args:
+        flag = token.split("=", 1)[0]
+        owner = SD_FIELD_OWNED_FLAGS.get(flag)
+        if owner:
+            yield error(
+                f"extra_args sets {flag}, which `{owner}` already controls; sd-server "
+                "would override the registry field"
+            )
+
+
+# ===========================================================================
 # Rule tables
 # ===========================================================================
 
@@ -405,4 +476,9 @@ ENGINE_RULES: dict[str, tuple[ModelRule, ...]] = {
         qwen4exp_constraints,
     ),
     "vllm": (vllm_launcher_consistent,),
+    "sd.cpp": (
+        sd_modality_is_media,
+        sd_companion_files_present,
+        sd_extra_args_do_not_shadow_fields,
+    ),
 }

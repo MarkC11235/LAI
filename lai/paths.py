@@ -59,6 +59,12 @@ def wrapper_path(gen_dir: Path, model_id: str | None = None) -> Path:
     """The shared wrapper, or the one generated for a model with its own binary."""
     return gen_dir / (f"llama-env-{model_id}.sh" if model_id else "llama-env.sh")
 
+
+def sd_wrapper_path(gen_dir: Path, model_id: str | None = None) -> Path:
+    """The shared sd-server wrapper, or one generated for a model with its own binary."""
+    return gen_dir / (f"sd-env-{model_id}.sh" if model_id else "sd-env.sh")
+
+
 def vllm_launcher(gen_dir: Path, model_id: str) -> Path:
     """Where the generated container launcher for a vLLM model lives."""
     return gen_dir / f"vllm-{model_id}.sh"

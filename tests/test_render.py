@@ -309,5 +309,74 @@ def test_companion_systemd_units_fill_all_placeholders():
     assert "@" not in mcpo_unit
 
 
+# --- stable-diffusion.cpp (sd-server) --------------------------------------------
+
+
+def test_sd_cpp_rendering_env_and_opencode_exclusion(host_for):
+    chat = make_model(id="chat", device="SYCL0")
+    img = make_model(
+        id="zimg",
+        name="Z-Image",
+        engine="sd.cpp",
+        modality="image",
+        weights="z/z.gguf",
+        sd_vae="z/ae.safetensors",
+        sd_llm="z/qwen.gguf",
+        sd_llm_vision="z/mmproj.gguf",
+        vision=True,
+        context=0,
+        tools=False,
+        vram_gb=14,
+        device="SYCL1",
+        extra_args=["--steps", "8"],
+    )
+    vid = make_model(
+        id="wan",
+        name="Wan 2.2",
+        engine="sd.cpp",
+        modality="video",
+        weights="w/lo.gguf",
+        sd_high_noise_model="w/hi.gguf",
+        sd_vae="w/vae.safetensors",
+        sd_t5xxl="w/umt5.gguf",
+        sd_offload_cpu=True,
+        context=0,
+        tools=False,
+        vram_gb=26,
+        device="SYCL1",
+    )
+    reg = make_registry(chat, img, vid)
+    files = {f.path.name: f for f in render.artifacts(reg, host_for(reg), GEN)}
+    assert "sd-env.sh" in files and files["sd-env.sh"].executable
+    assert "SD_SERVER=/bin/sd-server" in files["sd-env.sh"].content
+
+    swap = yaml.safe_load(files["llama-swap.yaml"].content)
+    z_entry = swap["models"]["zimg"]
+    assert z_entry["checkEndpoint"] == "/"
+    assert z_entry["capabilities"] == {"tools": False, "in": ["text", "image"], "out": ["image"]}
+    assert "ONEAPI_DEVICE_SELECTOR=level_zero:1" in z_entry["env"]
+    assert "UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS=1" in z_entry["env"]
+    assert "--listen-ip 127.0.0.1" in z_entry["cmd"]
+    assert "--listen-port ${PORT}" in z_entry["cmd"]
+    assert "--diffusion-model /models/z/z.gguf" in z_entry["cmd"]
+    assert "--vae /models/z/ae.safetensors" in z_entry["cmd"]
+    assert "--llm /models/z/qwen.gguf" in z_entry["cmd"]
+    assert "--llm_vision /models/z/mmproj.gguf" in z_entry["cmd"]
+    assert "--diffusion-fa" in z_entry["cmd"]
+    assert "--vae-tiling" in z_entry["cmd"]
+    assert "--steps 8" in z_entry["cmd"]
+
+    w_entry = swap["models"]["wan"]
+    assert w_entry["capabilities"]["out"] == ["image"]  # llama-swap v249 allows {text, audio, image}
+    assert "--high-noise-diffusion-model /models/w/hi.gguf" in w_entry["cmd"]
+    assert "--t5xxl /models/w/umt5.gguf" in w_entry["cmd"]
+    assert "--offload-to-cpu" in w_entry["cmd"]
+
+    # Non-text models must never pollute opencode.json
+    oc = json.loads(files["opencode.json"].content)
+    assert list(oc["provider"][render.OPENCODE_PROVIDER]["models"]) == ["chat"]
+
+
+
 
 

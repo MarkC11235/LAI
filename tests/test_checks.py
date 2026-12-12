@@ -250,6 +250,63 @@ def test_llama_cpp_rules_skip_vllm(host_for):
     assert findings(registry, host_for(registry)) == []
 
 
+# --- stable-diffusion.cpp rules -------------------------------------------------------
+
+
+def sd_model(**overrides):
+    fields = {
+        "id": "zimg",
+        "name": "Z-Image",
+        "engine": "sd.cpp",
+        "modality": "image",
+        "weights": "z/z.gguf",
+        "sd_vae": "z/ae.safetensors",
+        "sd_llm": "z/qwen.gguf",
+        "context": 0,
+        "tools": False,
+        "vram_gb": 14.0,
+        "device": "SYCL1",
+    }
+    return make_model(**{**fields, **overrides})
+
+
+def test_sd_cpp_model_is_clean_when_files_exist(host_for):
+    registry = make_registry(make_model(id="chat"), sd_model())
+    assert findings(registry, host_for(registry)) == []
+
+
+def test_sd_cpp_requires_binary_and_companion_files(host_for):
+    registry = make_registry(
+        make_model(id="chat"),
+        sd_model(sd_high_noise_model="w/hi.gguf", sd_t5xxl="w/t5.gguf", sd_clip_l="w/clip.gguf"),
+    )
+    host = host_for(registry, missing={"/bin/sd-server", "z/ae.safetensors", "w/hi.gguf"})
+    found = findings(registry, host)
+    assert_error(found, "sd-server not found at /bin/sd-server")
+    assert_error(found, "sd_vae missing")
+    assert_error(found, "sd_high_noise_model missing")
+
+
+def test_sd_cpp_requires_media_modality_and_blocks_shadowed_flags(host_for):
+    registry = make_registry(
+        make_model(id="chat"),
+        sd_model(modality="text", extra_args=["--vae", "other.safetensors"]),
+    )
+    found = findings(registry, host_for(registry))
+    assert_error(found, "needs modality='image' or 'video'")
+    assert_error(found, "extra_args sets --vae")
+
+
+def test_default_model_cannot_be_media_model(host_for):
+    registry = make_registry(make_model(id="chat"), sd_model(id="img"), default_model="img")
+    assert_error(findings(registry, host_for(registry)), "default_model='img' must be a text LLM")
+
+
+def test_llama_cpp_rules_skip_sd_cpp(host_for):
+    registry = make_registry(make_model(id="chat"), sd_model(split_mode="tensor", kv_type="q4_0"))
+    assert findings(registry, host_for(registry)) == []
+
+
 def test_every_rule_is_registered():
     """A rule function that is not in a table never runs; catch that here."""
     registered = set(checks.REGISTRY_RULES) | set(checks.COMMON_RULES)

@@ -52,6 +52,7 @@ class TelemetryCollector:
                 "id": m.id,
                 "name": m.name,
                 "engine": m.engine,
+                "modality": m.modality,
                 "device": m.device or "ALL",
                 "vram_gb": m.vram_gb,
                 "context": m.context,

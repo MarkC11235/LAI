@@ -336,6 +336,114 @@ NANBEIGE43_3B = Model(
 )
 
 # ===========================================================================
+# Image & video generation (stable-diffusion.cpp `sd-server`, SYCL1)
+# ===========================================================================
+# Build `sd-server` first with `bash host-setup/12-build-sd-cpp.sh`, download
+# weights into ~/models/, then set `enabled=True` on the entries you want and
+# run `lai check && lai gen && lai restart && lai smoke <id>`.
+# Pinned to SYCL1 so J.A.R.V.I.S. stays resident on SYCL0 concurrently.
+
+QWEN_IMAGE_21 = Model(
+    id="qwen-image-21",
+    enabled=True,
+    name="Qwen-Image 2.1 Q8_0 · SYCL1 (quality + edit)",
+    engine="sd.cpp",
+    modality="image",
+    vision=True,  # Qwen3VL-8B + mmproj enables /v1/images/edits as well as txt2img
+    weights="qwen-image-2.1/qwen_image_2.1-Q8_0.gguf",
+    sd_vae="qwen-image-2.1/vae/*.safetensors",
+    sd_llm="qwen-image-2.1/Qwen3VL-8B-Instruct-Q8_0.gguf",
+    sd_llm_vision="qwen-image-2.1/mmproj-Qwen3VL-8B-Instruct-F16.gguf",
+    context=0,
+    tools=False,
+    vram_gb=20,
+    device="SYCL1",
+    ttl=600,
+    extra_args=[
+        "--cfg-scale", "2.5",
+        "--flow-shift", "3.0",
+        "--steps", "20",
+        "--width", "1024",
+        "--height", "1024",
+    ],
+    notes=(
+        "Qwen-Image 2.1 Q8_0 with Qwen3VL-8B + vision mmproj via sd-server "
+        "(/v1/images/generations & /v1/images/edits). vram_gb is an estimate."
+    ),
+)
+
+Z_IMAGE_TURBO = Model(
+    id="z-image-turbo",
+    enabled=True,
+    name="Z-Image Turbo Q8_0 · SYCL1 (fast)",
+    engine="sd.cpp",
+    modality="image",
+    weights="Z-Image-Turbo/z_image_turbo-Q8_0.gguf",
+    sd_vae="Z-Image-Turbo/split_files/vae/ae.safetensors",
+    sd_llm="Z-Image-Turbo/Qwen3-4B-Instruct-2507-Q8_0.gguf",
+    context=0,
+    tools=False,
+    vram_gb=14,
+    device="SYCL1",
+    ttl=600,
+    extra_args=["--cfg-scale", "1.0", "--steps", "8", "--width", "1024", "--height", "1024"],
+    notes=(
+        "Fast 8-step daily-driver image model via sd-server (/v1/images/generations). "
+        "vram_gb is an estimate."
+    ),
+)
+
+FLUX1_DEV = Model(
+    id="flux1-dev",
+    enabled=False,
+    name="FLUX.1-dev Q8_0 · SYCL1 (quality)",
+    engine="sd.cpp",
+    modality="image",
+    weights="FLUX.1-dev/flux1-dev-Q8_0.gguf",
+    sd_vae="FLUX.1-dev/ae.safetensors",
+    sd_clip_l="FLUX.1-dev/clip_l.safetensors",
+    sd_t5xxl="FLUX.1-dev/t5xxl_fp16.safetensors",
+    context=0,
+    tools=False,
+    vram_gb=22,
+    device="SYCL1",
+    ttl=600,
+    extra_args=[
+        "--cfg-scale", "1.0",
+        "--sampling-method", "euler",
+        "--steps", "20",
+        "--width", "1024",
+        "--height", "1024",
+    ],
+    notes="Higher-quality image model via sd-server (/v1/images/generations). vram_gb is an estimate.",
+)
+
+WAN22_T2V = Model(
+    id="wan22-t2v",
+    enabled=True,
+    name="Wan 2.2 T2V A14B Q4_K_M · SYCL1 (video)",
+    engine="sd.cpp",
+    modality="video",
+    weights="Wan2.2-T2V-A14B/wan2.2_t2v_low_noise_14B_Q4_K_M.gguf",
+    sd_high_noise_model="Wan2.2-T2V-A14B/wan2.2_t2v_high_noise_14B_Q4_K_M.gguf",
+    sd_vae="Wan2.2-T2V-A14B/split_files/vae/wan_2.1_vae.safetensors",
+    sd_t5xxl="Wan2.2-T2V-A14B/umt5-xxl-encoder-Q8_0.gguf",
+    # Keep weights on SYCL1 (32 GB): with --offload-to-cpu, 832x480x33 took
+    # 1860 s streaming 9 GB experts over PCIe x8 (docs/findings.md).
+    sd_offload_cpu=False,
+    context=0,
+    tools=False,
+    vram_gb=26,
+    device="SYCL1",
+    ttl=600,
+    extra_args=["--cfg-scale", "3.5", "--flow-shift", "5.0"],
+    notes=(
+        "Wan 2.2 MoE high/low-noise video via sd-server (/upstream/wan22-t2v/sdcpp/v1/vid_gen). "
+        "Runs resident on SYCL1 (32 GB) with --vae-tiling."
+    ),
+)
+
+# ===========================================================================
 # The registry. Order is display order in `lai ls` and the opencode picker.
 # ===========================================================================
 
@@ -348,4 +456,8 @@ MODELS: list[Model] = [
     qwen4_35b("SYCL1", "low"),
     INKLING2_MINI,
     NANBEIGE43_3B,
+    QWEN_IMAGE_21,
+    Z_IMAGE_TURBO,
+    FLUX1_DEV,
+    WAN22_T2V,
 ]

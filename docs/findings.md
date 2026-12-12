@@ -518,6 +518,50 @@ looped layers repeat attention over the whole cache, so the likely cause is
 attention work multiplied by the loop count. Not profiled. VRAM was not
 read: `vram_gb=9` is still an estimate (4.4 GB weights + f16 KV + buffers).
 
+### `stable-diffusion.cpp` (`sd-server`) on SYCL (2026-12-12)
+
+Built `leejet/stable-diffusion.cpp` commit `571e42f` (ggml `5db9ef67`) with
+Intel oneAPI 2026.2 (`icpx`, `-DSD_SYCL=ON`, `-DGGML_SYCL_DEVICE_ARCH=bmg`,
+`-DGGML_SYCL_F16=ON`, `-DGGML_SYCL_SUPPORT_LEVEL_ZERO_API=ON`,
+`-DGGML_SYCL_DNN=OFF`), supervised by `llama-swap` v249 (`f94c94a`) on `SYCL1`
+via `ONEAPI_DEVICE_SELECTOR=level_zero:1` and
+`UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS=1` (`host-setup/12-build-sd-cpp.sh`).
+
+Two build traps specific to Intel SYCL on Ubuntu 26.04:
+
+1. **Static `libggml-sycl.a` segfaults on the first SYCL kernel launch.**
+   `stable-diffusion.cpp` forces `BUILD_SHARED_LIBS=OFF` for its bundled `ggml`
+   unless **`-DSD_BUILD_SHARED_GGML_LIB=ON`** is passed alongside
+   `-DBUILD_SHARED_LIBS=ON -DSD_BUILD_SHARED_LIBS=ON`. With a static archive,
+   `sd-server` starts and loads weights cleanly, then immediately `SIGSEGV`s in
+   `sycl::_V1::detail::DeviceKernelInfo::setCompileTimeInfoIfNeeded` ←
+   `ProgramManager::getDeviceKernelInfo` ← `get_rows_sycl` on the first
+   inference request. Linking `libggml-sycl.so` dynamically fixes it completely.
+2. **Bundled `thirdparty/libwebm` rejects `icpx -fsycl`.** `libwebm`'s CMake
+   requires `-std=c++11`, which `icpx -fsycl` rejects (SYCL 2020 requires
+   C++17+). Use Ubuntu's `libwebm-dev` + `libwebp-dev` with
+   `-DSD_USE_SYSTEM_WEBM=ON -DSD_USE_SYSTEM_WEBP=ON`. Because Ubuntu's
+   `libwebm-dev` ships headers under `/usr/include/webm` without a `.pc` file,
+   `host-setup/12-build-sd-cpp.sh` synthesizes a local `libwebm.pc` inside the
+   build dir and prepends it to `PKG_CONFIG_PATH`.
+
+3. **Untiled 1024×1024 VAE decode overflows SYCL's 32-bit kernel range.**
+   Z-Image Turbo completed all 8 denoising steps at 1024×1024 in **24.16 s**
+   (**2.90 s/it**), then aborted during VAE decode (`ae.safetensors`) with
+   `The kernel was compiled with -fsycl-id-queries-range=int, but the provided
+   range/offset exceeds the maximum value storable in an int` in `Error OP
+   IM2COL` (`ggml-sycl.cpp:6445`). Enabling `--vae-tiling` (`Model.sd_vae_tiling
+   = True`, on by default for `engine="sd.cpp"`) keeps each VAE tile well under
+   the 32-bit range limit and cuts peak decode VRAM.
+
+First smoke results on `SYCL1` (`lai smoke`, 256×256 PNG including lazy weight load):
+
+| Model | Cold load + 256×256 PNG | Output bytes | Notes |
+|---|---|---|---|
+| `z-image-turbo` (Q8_0 + Qwen3-4B Q8_0 + `ae.safetensors`) | **3.8 s** | 135,731 | 8 steps, `--cfg-scale 1.0`; 1024×1024 denoises in 24.2 s (`2.90 s/it`) |
+| `qwen-image-21` (Q8_0 + Qwen3VL-8B Q8_0 + mmproj F16 + VAE) | **9.2 s** | 187,528 | 20 steps, `--cfg-scale 2.5`, `--flow-shift 3.0`, supports `/v1/images/edits` |
+| `wan22-t2v` (Wan 2.2 A14B High+Low Q4_K_M + UMT5-XXL Q8_0) | passed smoke | — | With `--offload-to-cpu`, 832×480×33 took **1860 s** (sample 1076 s + VAE 55 s) streaming 9 GB experts over PCIe x8; switched to `sd_offload_cpu=False` on 32 GB `SYCL1` |
+
 ### Retired or parked configurations
 
 **gpt-oss-120b** (117B, 5.1B active, UD-Q8_K_XL, 60 GiB). 31–33 t/s decode at

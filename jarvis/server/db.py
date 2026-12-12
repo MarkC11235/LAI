@@ -86,6 +86,29 @@ CREATE TABLE IF NOT EXISTS todos (
 
 CREATE INDEX IF NOT EXISTS idx_todos_status_due
     ON todos(status, due_date);
+
+CREATE TABLE IF NOT EXISTS media_jobs (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    negative_prompt TEXT NOT NULL DEFAULT '',
+    params_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'queued',
+    progress REAL NOT NULL DEFAULT 0.0,
+    stage TEXT NOT NULL DEFAULT '',
+    upstream_job_id TEXT NOT NULL DEFAULT '',
+    file_name TEXT NOT NULL DEFAULT '',
+    mime_type TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    thread_id TEXT,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    completed_at REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_media_jobs_created
+    ON media_jobs(created_at DESC);
 """
 
 
@@ -110,6 +133,9 @@ class JarvisDB:
     def _init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(media_jobs)")}
+            if "stage" not in cols:
+                conn.execute("ALTER TABLE media_jobs ADD COLUMN stage TEXT NOT NULL DEFAULT ''")
 
     # --- settings -------------------------------------------------------------
 
@@ -562,3 +588,114 @@ class JarvisDB:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM todos WHERE id = ?", (todo_id,))
             return cur.rowcount > 0
+
+    # --- media jobs (image & video generation) --------------------------------
+
+    @staticmethod
+    def _decode_media_job(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        try:
+            d["params"] = json.loads(d.pop("params_json", "{}"))
+        except json.JSONDecodeError:
+            d["params"] = {}
+        file_name = d.get("file_name") or ""
+        d["file_url"] = f"/api/media/{d['id']}/file" if file_name else None
+        return d
+
+    def list_media_jobs(self, *, kind: str | None = None, limit: int = 80) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if kind in ("image", "video"):
+            clauses.append("kind = ?")
+            params.append(kind)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(int(limit), 200)))
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM media_jobs {where} ORDER BY created_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+            return [self._decode_media_job(r) for r in rows]
+
+    def get_media_job(self, job_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM media_jobs WHERE id = ?", (job_id,)).fetchone()
+            return self._decode_media_job(row) if row else None
+
+    def create_media_job(
+        self,
+        *,
+        kind: str,
+        model_id: str,
+        prompt: str,
+        negative_prompt: str = "",
+        params: dict[str, Any] | None = None,
+        thread_id: str | None = None,
+    ) -> dict[str, Any]:
+        now = time.time()
+        job_id = uuid.uuid4().hex[:12]
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO media_jobs "
+                "(id, kind, model_id, prompt, negative_prompt, params_json, status, progress, "
+                "upstream_job_id, file_name, mime_type, error, thread_id, "
+                "created_at, updated_at, completed_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'queued', 0.0, '', '', '', '', ?, ?, ?, NULL)",
+                (
+                    job_id,
+                    kind,
+                    model_id,
+                    prompt.strip(),
+                    negative_prompt.strip(),
+                    json.dumps(params or {}),
+                    thread_id,
+                    now,
+                    now,
+                ),
+            )
+        return self.get_media_job(job_id)  # type: ignore[return-value]
+
+    def update_media_job(self, job_id: str, **fields: Any) -> dict[str, Any] | None:
+        allowed = {
+            "status",
+            "progress",
+            "stage",
+            "upstream_job_id",
+            "file_name",
+            "mime_type",
+            "error",
+            "completed_at",
+        }
+        updates: list[str] = []
+        params: list[Any] = []
+        for k, v in fields.items():
+            if k not in allowed:
+                continue
+            updates.append(f"{k} = ?")
+            params.append(v)
+        if not updates:
+            return self.get_media_job(job_id)
+        updates.append("updated_at = ?")
+        params.append(time.time())
+        params.append(job_id)
+        with self._connect() as conn:
+            conn.execute(f"UPDATE media_jobs SET {', '.join(updates)} WHERE id = ?", params)
+        return self.get_media_job(job_id)
+
+    def delete_media_job(self, job_id: str) -> dict[str, Any] | None:
+        existing = self.get_media_job(job_id)
+        if not existing:
+            return None
+        with self._connect() as conn:
+            conn.execute("DELETE FROM media_jobs WHERE id = ?", (job_id,))
+        return existing
+
+    def mark_interrupted_media_jobs(self) -> int:
+        now = time.time()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE media_jobs SET status = 'failed', error = 'Interrupted by server restart', "
+                "updated_at = ?, completed_at = ? WHERE status IN ('queued', 'running')",
+                (now, now),
+            )
+            return cur.rowcount

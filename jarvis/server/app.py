@@ -22,6 +22,7 @@ from pydantic import BaseModel
 from jarvis.server.chat import stream_chat_turn
 from jarvis.server.config import ServerConfig, load_config
 from jarvis.server.db import JarvisDB
+from jarvis.server.media import MediaError, MediaManager
 from jarvis.server.metrics import collect_swap_activity
 from jarvis.server.opencode import OpenCodeClient, OpenCodeError
 from jarvis.server.telemetry import TelemetryCollector
@@ -186,6 +187,21 @@ class UpdateTodoRequest(BaseModel):
     coding_session_id: str | None = None
 
 
+class GenerateMediaRequest(BaseModel):
+    kind: str = "image"
+    prompt: str
+    model_id: str | None = None
+    negative_prompt: str = ""
+    width: int | None = None
+    height: int | None = None
+    steps: int | None = None
+    cfg_scale: float | None = None
+    seed: int | None = None
+    video_frames: int | None = None
+    fps: int | None = None
+    thread_id: str | None = None
+
+
 def create_app(config: ServerConfig | None = None) -> FastAPI:
     cfg = config or load_config()
     db = JarvisDB(cfg.db_path)
@@ -199,6 +215,13 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         telemetry=telemetry,
         publish=hub.publish,
     )
+    db.mark_interrupted_media_jobs()
+    media = MediaManager(
+        config=cfg,
+        db=db,
+        telemetry=telemetry,
+        publish=hub.publish,
+    )
     tools_runtime = ToolRuntime(
         cfg,
         db,
@@ -206,6 +229,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         telemetry,
         on_session_dispatched=watcher.mark_dispatched,
         publish=hub.publish,
+        media=media,
     )
     access_token = _load_or_create_secret(cfg.secret_file)
 
@@ -232,6 +256,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         finally:
             telemetry_task.cancel()
             watcher_task.cancel()
+            await media.shutdown()
             with suppress(asyncio.CancelledError):
                 await telemetry_task
             with suppress(asyncio.CancelledError):
@@ -244,6 +269,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.state.opencode = opencode
     app.state.tools = tools_runtime
     app.state.watcher = watcher
+    app.state.media = media
     app.state.hub = hub
     app.state.access_token = access_token
 
@@ -330,9 +356,14 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     @app.post("/api/models/{model_id}/load")
     async def load_model(model_id: str) -> dict[str, Any]:
         proxy = Proxy(cfg.swap_base_url)
-        resp = await asyncio.to_thread(
-            proxy.chat, model_id, [{"role": "user", "content": "hi"}], max_tokens=1, timeout=600,
-        )
+        _, reg_models = telemetry.load_registry_models()
+        entry = next((m for m in reg_models if m["id"] == model_id), None)
+        if entry and entry.get("engine") == "sd.cpp":
+            resp = await asyncio.to_thread(proxy.upstream, model_id, "/", timeout=600)
+        else:
+            resp = await asyncio.to_thread(
+                proxy.chat, model_id, [{"role": "user", "content": "hi"}], max_tokens=1, timeout=600,
+            )
         if not resp.ok:
             raise HTTPException(status_code=502, detail=f"HTTP {resp.status}: {resp.text[:300]}")
         snap = await asyncio.to_thread(telemetry.snapshot, include_services=True)
@@ -809,6 +840,72 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                 yield f"event: error\ndata: {json.dumps({'message': str(exc)})}\n\n"
 
         return StreamingResponse(gen(), media_type="text/event-stream")
+
+    # --- Media Generation (Image & Video via llama-swap + sd-server) ----------
+
+    @app.get("/api/media")
+    async def list_media(kind: str | None = None, limit: int = 80) -> dict[str, Any]:
+        return {
+            "jobs": db.list_media_jobs(kind=kind, limit=limit),
+            "image_models": media.available_models("image"),
+            "video_models": media.available_models("video"),
+        }
+
+    @app.post("/api/media/generate", status_code=202)
+    async def generate_media(body: GenerateMediaRequest) -> dict[str, Any]:
+        try:
+            return await media.start_job(
+                kind=body.kind,
+                prompt=body.prompt,
+                model_id=body.model_id,
+                negative_prompt=body.negative_prompt,
+                width=body.width,
+                height=body.height,
+                steps=body.steps,
+                cfg_scale=body.cfg_scale,
+                seed=body.seed,
+                video_frames=body.video_frames,
+                fps=body.fps,
+                thread_id=body.thread_id,
+                wait=False,
+            )
+        except MediaError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/media/{job_id}")
+    async def get_media_job(job_id: str) -> dict[str, Any]:
+        job = db.get_media_job(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Media job not found")
+        return job
+
+    @app.get("/api/media/{job_id}/file")
+    async def get_media_file(job_id: str) -> FileResponse:
+        job = db.get_media_job(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Media job not found")
+        file_path = media.resolve_file_path(job)
+        if not file_path:
+            raise HTTPException(status_code=404, detail="Generated media file not found")
+        return FileResponse(
+            file_path,
+            media_type=job.get("mime_type") or "application/octet-stream",
+            filename=file_path.name,
+        )
+
+    @app.post("/api/media/{job_id}/cancel")
+    async def cancel_media_job(job_id: str) -> dict[str, Any]:
+        job = await media.cancel_job(job_id)
+        if not job:
+            raise HTTPException(status_code=404, detail="Media job not found")
+        return job
+
+    @app.delete("/api/media/{job_id}")
+    async def delete_media_job(job_id: str) -> dict[str, Any]:
+        ok = await media.delete_job(job_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Media job not found")
+        return {"ok": True}
 
     # --- Static React PWA -----------------------------------------------------
 

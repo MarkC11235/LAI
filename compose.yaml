@@ -110,6 +110,13 @@ services:
       AUDIO_TTS_OPENAI_API_KEY: "dummy"
       AUDIO_TTS_MODEL: "tts-1"
       AUDIO_TTS_VOICE: "jarvis"
+      # Local image generation (sd-server behind llama-swap on SYCL1)
+      ENABLE_IMAGE_GENERATION: "true"
+      IMAGE_GENERATION_ENGINE: "openai"
+      IMAGES_OPENAI_API_BASE_URL: "http://127.0.0.1:9090/v1"
+      IMAGES_OPENAI_API_KEY: "dummy"
+      IMAGE_GENERATION_MODEL: "z-image-turbo"
+      IMAGE_SIZE: "1024x1024"
 
 volumes:
   # Explicit unprefixed names adopt existing standalone volumes without data loss.

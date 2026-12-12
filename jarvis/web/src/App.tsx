@@ -12,6 +12,7 @@ import {
   Minus,
   PanelRight,
   Settings,
+  Sparkles,
   Square,
   X,
 } from "lucide-react";
@@ -21,6 +22,7 @@ import { ChatView } from "./components/ChatView";
 import { CodingSessionPanel } from "./components/CodingSessionPanel";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
 import { SettingsModal } from "./components/SettingsModal";
+import { StudioView } from "./components/StudioView";
 import { SwapSystemsView } from "./components/SwapSystemsView";
 import { TelemetryRail } from "./components/TelemetryRail";
 import { TodoView } from "./components/TodoView";
@@ -42,6 +44,8 @@ import { VoiceEngine } from "./voice/voiceEngine";
 const DEFAULT_SETTINGS: JarvisSettings = {
   default_model: "qwen4-35b-c0-low",
   default_coding_model: "qwen4-35b-c1",
+  default_image_model: "z-image-turbo",
+  default_video_model: "wan22-t2v",
   projects_root: "~/projects",
   default_location: "",
   tts_enabled: true,
@@ -76,6 +80,7 @@ export function App() {
   const [voiceFocus, setVoiceFocus] = useState(false);
   const [focusedCodingSessionId, setFocusedCodingSessionId] = useState<string | null>(null);
   const [plannerSyncVersion, setPlannerSyncVersion] = useState(0);
+  const [mediaSyncVersion, setMediaSyncVersion] = useState(0);
 
   // Data
   const [settings, setSettings] = useState<JarvisSettings>(DEFAULT_SETTINGS);
@@ -224,6 +229,20 @@ export function App() {
         setSettings(payload.settings as JarvisSettings);
       } else if (ev === "calendar_updated" || ev === "todos_updated") {
         setPlannerSyncVersion((v) => v + 1);
+      } else if (
+        ev === "media_job_updated" ||
+        ev === "media_job_completed" ||
+        ev === "media_job_failed" ||
+        ev === "media_job_deleted"
+      ) {
+        setMediaSyncVersion((v) => v + 1);
+        if (ev === "media_job_completed" && payload.job && typeof payload.job === "object") {
+          const j = payload.job as { kind?: string; model_id?: string };
+          notify(`Studio: ${j.kind || "media"} ready (${j.model_id || "sd-server"})`, "ok");
+        } else if (ev === "media_job_failed" && payload.job && typeof payload.job === "object") {
+          const j = payload.job as { kind?: string; error?: string };
+          notify(`Studio ${j.kind || "media"} failed: ${j.error || "error"}`, "error");
+        }
       } else if (ev === "thread_created" && payload.thread) {
         const th = payload.thread as Thread;
         setThreads((prev) => (prev.some((x) => x.id === th.id) ? prev : [th, ...prev]));
@@ -374,9 +393,9 @@ export function App() {
       } else if (e.key === "Escape" && voiceFocus && !paletteOpen && !settingsOpen) {
         e.preventDefault();
         setVoiceFocus(false);
-      } else if (e.ctrlKey && ["1", "2", "3", "4", "5"].includes(e.key)) {
+      } else if (e.ctrlKey && ["1", "2", "3", "4", "5", "6"].includes(e.key)) {
         e.preventDefault();
-        const order: WorkspaceTab[] = ["jarvis", "coding", "calendar", "todos", "systems"];
+        const order: WorkspaceTab[] = ["jarvis", "coding", "studio", "calendar", "todos", "systems"];
         const target = order[Number(e.key) - 1];
         if (target) switchTab(target);
       }
@@ -572,9 +591,10 @@ export function App() {
     const list: PaletteAction[] = [
       { id: "tab-jarvis", label: "Workspace: J.A.R.V.I.S. Comms", category: "Workspace", hint: "Ctrl+1", run: () => switchTab("jarvis") },
       { id: "tab-coding", label: "Workspace: Coding Agents Control", category: "Workspace", hint: "Ctrl+2", run: () => switchTab("coding") },
-      { id: "tab-calendar", label: "Workspace: Calendar & Schedule", category: "Workspace", hint: "Ctrl+3", run: () => switchTab("calendar") },
-      { id: "tab-todos", label: "Workspace: Tasks & J.A.R.V.I.S. TODO Queue", category: "Workspace", hint: "Ctrl+4", run: () => switchTab("todos") },
-      { id: "tab-systems", label: "Workspace: Systems & Token Stats (llama-swap)", category: "Workspace", hint: "Ctrl+5", run: () => switchTab("systems") },
+      { id: "tab-studio", label: "Workspace: Media Studio (Image & Video)", category: "Workspace", hint: "Ctrl+3", run: () => switchTab("studio") },
+      { id: "tab-calendar", label: "Workspace: Calendar & Schedule", category: "Workspace", hint: "Ctrl+4", run: () => switchTab("calendar") },
+      { id: "tab-todos", label: "Workspace: Tasks & J.A.R.V.I.S. TODO Queue", category: "Workspace", hint: "Ctrl+5", run: () => switchTab("todos") },
+      { id: "tab-systems", label: "Workspace: Systems & Token Stats (llama-swap)", category: "Workspace", hint: "Ctrl+6", run: () => switchTab("systems") },
       { id: "toggle-voice-hud", label: "Toggle Full-Screen Voice HUD", category: "Voice", hint: "Alt+V", run: () => toggleVoiceHud() },
       { id: "voice-ptt", label: "Voice Mode: Push-to-Talk (Hold)", category: "Voice", run: () => void handleSaveSettings({ voice_mode: "ptt" }) },
       { id: "voice-toggle", label: "Voice Mode: Toggle (Tap On/Off)", category: "Voice", run: () => void handleSaveSettings({ voice_mode: "toggle" }) },
@@ -595,6 +615,9 @@ export function App() {
       { id: "open-settings", label: "Open J.A.R.V.I.S. Settings", category: "System", run: () => setSettingsOpen(true) },
     ];
     for (const m of models) {
+      if (m.engine === "sd.cpp" || m.modality === "image" || m.modality === "video") {
+        continue;
+      }
       list.push({
         id: `jarvis-model-${m.id}`,
         label: `Assign J.A.R.V.I.S. → ${m.id}`,
@@ -764,15 +787,19 @@ export function App() {
             <span>Agents</span>
             {focusedCodingSessionId && <span className="nav-badge" />}
           </button>
-          <button type="button" className={`nav-btn ${activeTab === "calendar" ? "active" : ""}`} onClick={() => switchTab("calendar")} title="Calendar & Schedule (Ctrl+3)">
+          <button type="button" className={`nav-btn ${activeTab === "studio" ? "active" : ""}`} onClick={() => switchTab("studio")} title="Media Studio · Image & Video (Ctrl+3)">
+            <Sparkles size={18} />
+            <span>Studio</span>
+          </button>
+          <button type="button" className={`nav-btn ${activeTab === "calendar" ? "active" : ""}`} onClick={() => switchTab("calendar")} title="Calendar & Schedule (Ctrl+4)">
             <Calendar size={18} />
             <span>Cal</span>
           </button>
-          <button type="button" className={`nav-btn ${activeTab === "todos" ? "active" : ""}`} onClick={() => switchTab("todos")} title="Tasks & J.A.R.V.I.S. TODO Queue (Ctrl+4)">
+          <button type="button" className={`nav-btn ${activeTab === "todos" ? "active" : ""}`} onClick={() => switchTab("todos")} title="Tasks & J.A.R.V.I.S. TODO Queue (Ctrl+5)">
             <CheckSquare size={18} />
             <span>Tasks</span>
           </button>
-          <button type="button" className={`nav-btn ${activeTab === "systems" ? "active" : ""}`} onClick={() => switchTab("systems")} title="Systems · llama-swap Run History & Token Stats (Ctrl+5)">
+          <button type="button" className={`nav-btn ${activeTab === "systems" ? "active" : ""}`} onClick={() => switchTab("systems")} title="Systems · llama-swap Run History & Token Stats (Ctrl+6)">
             <Activity size={18} />
             <span>Systems</span>
           </button>
@@ -863,6 +890,7 @@ export function App() {
                 setFocusedCodingSessionId(sid);
                 switchTab("coding");
               }}
+              onOpenStudio={() => switchTab("studio")}
               onCloseMobileThreads={() => setMobileThreadsOpen(false)}
             />
           )}
@@ -870,8 +898,17 @@ export function App() {
           {activeTab === "coding" && (
             <CodingSessionPanel
               settings={settings}
-              models={models}
+              models={models.filter((m) => m.engine !== "sd.cpp" && m.modality !== "image" && m.modality !== "video")}
               initialSessionId={focusedCodingSessionId}
+              onNotify={notify}
+            />
+          )}
+
+          {activeTab === "studio" && (
+            <StudioView
+              syncVersion={mediaSyncVersion}
+              settings={settings}
+              models={models}
               onNotify={notify}
             />
           )}
@@ -948,6 +985,10 @@ export function App() {
         <button type="button" className={`nav-btn ${activeTab === "coding" ? "active" : ""}`} onClick={() => switchTab("coding")}>
           <Code2 size={18} />
           <span>Agents</span>
+        </button>
+        <button type="button" className={`nav-btn ${activeTab === "studio" ? "active" : ""}`} onClick={() => switchTab("studio")}>
+          <Sparkles size={18} />
+          <span>Studio</span>
         </button>
         <button type="button" className={`nav-btn ${activeTab === "calendar" ? "active" : ""}`} onClick={() => switchTab("calendar")}>
           <Calendar size={18} />

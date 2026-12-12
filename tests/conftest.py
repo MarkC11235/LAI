@@ -48,6 +48,7 @@ def make_registry(*models: Model, **settings_overrides) -> Registry:
     settings = {
         "model_dir": Path("/models"),
         "llama_server": Path("/bin/llama-server"),
+        "sd_server": Path("/bin/sd-server"),
         "oneapi_setvars": Path("/opt/intel/oneapi/setvars.sh"),
         "cards": {"SYCL0": 31.0, "SYCL1": 32.0},
         "default_model": models[0].id,

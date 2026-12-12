@@ -98,8 +98,9 @@ def cmd_ls(app: App, args: argparse.Namespace) -> int:
         else:
             state, colour = "idle", term.DIM
         file_cell = _cell("ok" if present else "--", 6, term.GREEN if present else term.RED)
+        ctx_label = model.modality if model.engine == "sd.cpp" else str(model.slot_context)
         print(
-            f"{model.id:<{width}}{model.slot_context:>8}{model.vram_gb:>6.0f}G  "
+            f"{model.id:<{width}}{ctx_label:>8}{model.vram_gb:>6.0f}G  "
             f"{model.device or 'all':<7}{file_cell}{_cell(state, 8, colour)}{model.name}"
         )
 
@@ -252,8 +253,15 @@ def cmd_load(app: App, args: argparse.Namespace) -> int:
     model = app.registry.get(args.model)
     term.info(f"loading {model.id} ({model.vram_gb:.0f} GB): a cold load takes a while")
     started = time.monotonic()
-    response = app.proxy.chat(model.id, [{"role": "user", "content": "hi"}], max_tokens=1,
-                              timeout=app.registry.settings.health_timeout_s)
+    if model.engine == "sd.cpp":
+        response = app.proxy.upstream(
+            model.id,
+            model.sd_check_endpoint or "/",
+            timeout=app.registry.settings.health_timeout_s,
+        )
+    else:
+        response = app.proxy.chat(model.id, [{"role": "user", "content": "hi"}], max_tokens=1,
+                                  timeout=app.registry.settings.health_timeout_s)
     if not response.ok:
         raise LaiError(f"HTTP {response.status}: {response.text[:400]}")
     term.info(f"{model.id} resident after {time.monotonic() - started:.0f}s")
@@ -284,8 +292,10 @@ def cmd_run(app: App, args: argparse.Namespace) -> int:
     if args.port == app.registry.settings.listen_port:
         raise LaiError(f"port {args.port} is llama-swap's own listen port")
     argv = foreground_argv(app, model, args.port)
+    env = dict(os.environ)
+    env.update(render.effective_env(model, app.registry.settings))
     print(f"{term.DIM}{render.shell_join(argv)}{term.RESET}\n", flush=True)
-    os.execv(argv[0], argv)
+    os.execve(argv[0], argv, env)
     return 0  # not reached
 
 
@@ -295,6 +305,15 @@ def foreground_argv(app: App, model: Model, port: int) -> list[str]:
         if not launcher.exists():
             raise LaiError("no generated launcher. Run `lai gen` first.")
         return [str(launcher), str(port)]
+
+    if model.engine == "sd.cpp":
+        wrapper = render.sd_model_wrapper(app.gen_dir, model)
+        if not os.access(wrapper, os.X_OK):
+            raise LaiError(f"{wrapper} is missing or not executable. Run `lai gen` first.")
+        if app.host.find(model.weights) is None:
+            raise LaiError(f"no file matches {app.registry.settings.model_dir / model.weights}")
+        groups = render.sd_server_args(model, app.registry.settings, app.host)
+        return [str(wrapper)] + [token.replace("${PORT}", str(port)) for group in groups for token in group]
 
     wrapper = render.model_wrapper(app.gen_dir, model)
     if not os.access(wrapper, os.X_OK):
@@ -916,7 +935,11 @@ def _write_if_changed(path: Path, content: str, *, executable: bool) -> bool:
 
 
 def _remove_stale_launchers(gen_dir: Path, current: set[Path]) -> None:
-    for launcher in [*gen_dir.glob("vllm-*.sh"), *gen_dir.glob("llama-env-*.sh")]:
+    for launcher in [
+        *gen_dir.glob("vllm-*.sh"),
+        *gen_dir.glob("llama-env-*.sh"),
+        *gen_dir.glob("sd-env*.sh"),
+    ]:
         if launcher not in current:
             launcher.unlink()
             term.info(f"removed {launcher} (model no longer enabled)")

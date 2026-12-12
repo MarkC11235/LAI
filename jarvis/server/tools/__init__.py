@@ -11,9 +11,11 @@ import httpx
 
 from jarvis.server.config import ServerConfig
 from jarvis.server.db import JarvisDB
+from jarvis.server.media import MediaManager
 from jarvis.server.opencode import OpenCodeClient, OpenCodeError
 from jarvis.server.telemetry import TelemetryCollector
 from jarvis.server.tools import coding, mcpo, planner, project, web
+from jarvis.server.tools import media as media_tools
 from jarvis.server.tools.mcpo import McpoEndpoint, deref_schema, extract_request_schema
 from jarvis.server.tools.schemas import BUILTIN_SCHEMAS
 from jarvis.server.tools.web import assert_public_url
@@ -38,6 +40,7 @@ class ToolRuntime:
         telemetry: TelemetryCollector,
         on_session_dispatched: Callable[..., Any] | None = None,
         publish: Callable[[str, dict[str, Any]], None] | None = None,
+        media: MediaManager | None = None,
     ) -> None:
         self.config = config
         self.db = db
@@ -45,6 +48,7 @@ class ToolRuntime:
         self.telemetry = telemetry
         self.on_session_dispatched = on_session_dispatched
         self.publish = publish
+        self.media = media
         self._mcpo_map: dict[str, McpoEndpoint] = {}
         self._mcpo_cache_schemas: list[dict[str, Any]] = []
         self._mcpo_cache_until: float = 0.0
@@ -152,6 +156,22 @@ class ToolRuntime:
                 return planner.upsert_todo(self.db, arguments, publish=self.publish)
             if name == "delete_todo":
                 return planner.delete_todo(self.db, arguments, publish=self.publish)
+            if name == "generate_image":
+                if not self.media:
+                    return {"error": "Media manager is not initialized"}
+                return await media_tools.generate_image(self.media, arguments, thread_id=thread_id)
+            if name == "generate_video":
+                if not self.media:
+                    return {"error": "Media manager is not initialized"}
+                return await media_tools.generate_video(self.media, arguments, thread_id=thread_id)
+            if name == "check_media_job":
+                if not self.media:
+                    return {"error": "Media manager is not initialized"}
+                return media_tools.check_media_job(self.media, arguments)
+            if name == "list_media_jobs":
+                if not self.media:
+                    return {"error": "Media manager is not initialized"}
+                return media_tools.list_media_jobs(self.media, arguments)
             if name == "get_system_status":
                 return await asyncio.to_thread(self.telemetry.snapshot, include_services=True)
             if name == "load_model":

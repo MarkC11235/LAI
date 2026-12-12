@@ -5,6 +5,8 @@ import type {
   CodingSessionDetail,
   CodingSessionSummary,
   JarvisSettings,
+  MediaJob,
+  MediaKind,
   ProjectEntry,
   RegistryModel,
   SwapActivityResponse,
@@ -198,6 +200,36 @@ export const api = {
     }),
   deleteTodo: (id: string) =>
     req<{ ok: boolean }>(`/api/todos/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  // Media Studio (Image & Video)
+  listMedia: (params?: { kind?: MediaKind; limit?: number }) => {
+    const qs = new URLSearchParams();
+    if (params?.kind) qs.set("kind", params.kind);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return req<{ jobs: MediaJob[]; image_models: RegistryModel[]; video_models: RegistryModel[] }>(
+      `/api/media${suffix}`,
+    );
+  },
+  generateMedia: (body: {
+    kind: MediaKind;
+    prompt: string;
+    model_id?: string;
+    negative_prompt?: string;
+    width?: number;
+    height?: number;
+    steps?: number;
+    cfg_scale?: number;
+    seed?: number;
+    video_frames?: number;
+    fps?: number;
+    thread_id?: string;
+  }) => req<MediaJob>("/api/media/generate", { method: "POST", body: JSON.stringify(body) }),
+  getMediaJob: (id: string) => req<MediaJob>(`/api/media/${encodeURIComponent(id)}`),
+  cancelMediaJob: (id: string) =>
+    req<MediaJob>(`/api/media/${encodeURIComponent(id)}/cancel`, { method: "POST" }),
+  deleteMediaJob: (id: string) =>
+    req<{ ok: boolean }>(`/api/media/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
 /**
@@ -225,6 +257,10 @@ export function openEventStream(path: string, onEvent: (event: string, data: unk
     "coding_permission_needed",
     "calendar_updated",
     "todos_updated",
+    "media_job_updated",
+    "media_job_completed",
+    "media_job_failed",
+    "media_job_deleted",
     "settings_updated",
     "thread_created",
     "thread_updated",

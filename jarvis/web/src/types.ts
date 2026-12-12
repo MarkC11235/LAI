@@ -10,7 +10,31 @@ export type VoiceMode = "ptt" | "toggle";
 
 export type AgentNotifyMode = "vocal" | "quiet";
 
-export type WorkspaceTab = "jarvis" | "coding" | "calendar" | "todos" | "systems";
+export type WorkspaceTab = "jarvis" | "coding" | "studio" | "calendar" | "todos" | "systems";
+
+export type MediaKind = "image" | "video";
+export type MediaJobStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+
+export interface MediaJob {
+  id: string;
+  kind: MediaKind;
+  model_id: string;
+  prompt: string;
+  negative_prompt: string;
+  params: Record<string, unknown>;
+  status: MediaJobStatus;
+  progress: number;
+  stage?: string;
+  upstream_job_id: string;
+  file_name: string;
+  file_url: string | null;
+  mime_type: string;
+  error: string;
+  thread_id: string | null;
+  created_at: number;
+  updated_at: number;
+  completed_at: number | null;
+}
 
 export type CalendarCategory = "general" | "work" | "personal" | "deadline" | "reminder";
 
@@ -50,6 +74,8 @@ export interface TodoItem {
 export interface JarvisSettings {
   default_model: string;
   default_coding_model: string;
+  default_image_model?: string;
+  default_video_model?: string;
   projects_root: string;
   default_location: string;
   tts_enabled: boolean;
@@ -68,6 +94,7 @@ export interface RegistryModel {
   id: string;
   name: string;
   engine: string;
+  modality?: "text" | "image" | "video";
   device: string;
   vram_gb: number;
   context: number;

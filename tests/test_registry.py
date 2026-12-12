@@ -19,6 +19,9 @@ ROUTING_KEYS = {
     "qwen4-35b-c1",
     "qwen4-35b-c1-low",
     "nanbeige43-3b-c0",
+    "qwen-image-21",
+    "z-image-turbo",
+    "wan22-t2v",
 }
 
 

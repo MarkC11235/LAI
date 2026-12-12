@@ -6,6 +6,8 @@ network. `artifacts()` is the whole output of `lai gen`; cli.py only writes it.
     gen/llama-swap.yaml    one entry per enabled model + the co-residency matrix
     gen/llama-env.sh       environment wrapper every llama-server starts through
     gen/llama-env-<id>.sh  the same, for a model with its own llama_server binary
+    gen/sd-env.sh          environment wrapper every sd-server starts through (when sd.cpp enabled)
+    gen/sd-env-<id>.sh     the same, for a model with its own sd_server binary
     gen/vllm-<id>.sh       container launcher per engine="vllm" model
     gen/opencode.json      client config, installed to Settings.opencode_config
     gen/mcpo.json          MCP-to-HTTP bridge config for Open WebUI (when MCPs exist)
@@ -26,7 +28,7 @@ from pathlib import Path
 
 from lai import yamlout
 from lai.host import Host
-from lai.paths import REPO_ROOT, TEMPLATES_DIR, vllm_launcher, wrapper_path
+from lai.paths import REPO_ROOT, TEMPLATES_DIR, sd_wrapper_path, vllm_launcher, wrapper_path
 from lai.registry import Registry
 from lai.schema import Model, Settings
 
@@ -58,6 +60,14 @@ def artifacts(registry: Registry, host: Host, gen_dir: Path) -> list[Artifact]:
         Artifact(vllm_launcher(gen_dir, m.id), vllm_launcher_script(m, settings), executable=True)
         for m in registry.active()
         if m.engine == "vllm"
+    ]
+    sd_models = [m for m in registry.active() if m.engine == "sd.cpp"]
+    if any(m.sd_server is None for m in sd_models):
+        files.append(Artifact(sd_wrapper_path(gen_dir), sd_env_wrapper(settings), executable=True))
+    files += [
+        Artifact(sd_model_wrapper(gen_dir, m), sd_env_wrapper(settings, m.sd_server), executable=True)
+        for m in sd_models
+        if m.sd_server
     ]
     opencode = json.dumps(opencode_config(registry), indent=2, ensure_ascii=False) + "\n"
     files.append(Artifact(gen_dir / "opencode.json", opencode))
@@ -101,6 +111,57 @@ def llama_server_args(model: Model, settings: Settings, weights: str, mmproj: st
     groups += [[f"--{key.replace('_', '-')}", str(value)] for key, value in model.sampler.items()]
     groups += group_flags(model.extra_args)
     return groups
+
+
+def _resolve_weight(relative: str, settings: Settings, host: Host) -> str:
+    return host.find(relative) or f"MISSING:{settings.model_dir / relative}"
+
+
+def sd_server_args(model: Model, settings: Settings, host: Host) -> list[list[str]]:
+    """sd-server arguments as flag groups, mirroring llama_server_args()."""
+    groups = [
+        ["--listen-ip", settings.listen_host],
+        ["--listen-port", "${PORT}"],
+        ["--diffusion-model", _resolve_weight(model.weights, settings, host)],
+    ]
+    for flag, relative in (
+        ("--high-noise-diffusion-model", model.sd_high_noise_model),
+        ("--vae", model.sd_vae),
+        ("--llm", model.sd_llm),
+        ("--llm_vision", model.sd_llm_vision),
+        ("--t5xxl", model.sd_t5xxl),
+        ("--clip_l", model.sd_clip_l),
+    ):
+        if relative:
+            groups.append([flag, _resolve_weight(relative, settings, host)])
+    if model.sd_diffusion_fa:
+        groups.append(["--diffusion-fa"])
+    if model.sd_vae_tiling:
+        groups.append(["--vae-tiling"])
+    if model.sd_offload_cpu:
+        groups.append(["--offload-to-cpu"])
+    groups += group_flags(model.extra_args)
+    return groups
+
+
+_SYCL_DEVICE = re.compile(r"^SYCL(\d+)$")
+
+
+def effective_env(model: Model, settings: Settings) -> dict[str, str]:
+    """Per-model environment passed by llama-swap (and `lai run`).
+
+    For SYCL sd.cpp models, derive ONEAPI_DEVICE_SELECTOR from `device` so
+    `sd-server` is pinned to the same card llama-swap's matrix reserves for it,
+    and enable relaxed Level Zero allocation limits for multi-GB diffusion/video tensors.
+    """
+    env = dict(model.env)
+    if model.engine == "sd.cpp" and settings.oneapi_setvars is not None:
+        env.setdefault("UR_L0_ENABLE_RELAXED_ALLOCATION_LIMITS", "1")
+        if model.device:
+            match = _SYCL_DEVICE.match(model.device)
+            if match:
+                env.setdefault("ONEAPI_DEVICE_SELECTOR", f"level_zero:{match.group(1)}")
+    return env
 
 
 def group_flags(tokens: list[str]) -> list[list[str]]:
@@ -159,25 +220,42 @@ def swap_model_entry(model: Model, settings: Settings, host: Host, gen_dir: Path
     if model.notes:
         entry["description"] = model.notes
     entry["cmd"] = backend_command(model, settings, host, gen_dir)
-    if model.env:
-        entry["env"] = [f"{key}={value}" for key, value in sorted(model.env.items())]
+    if model.engine == "sd.cpp" and model.sd_check_endpoint:
+        entry["checkEndpoint"] = model.sd_check_endpoint
+    env = effective_env(model, settings)
+    if env:
+        entry["env"] = [f"{key}={value}" for key, value in sorted(env.items())]
     entry["ttl"] = model.ttl if model.ttl is not None else -1  # -1: use globalTTL
-    entry["capabilities"] = {
-        "tools": model.tools,
-        "context": model.slot_context,
-        "in": ["text", "image"] if model.vision else ["text"],
-        "out": ["text"],
-    }
+    if model.engine == "sd.cpp":
+        # llama-swap v249 validates capabilities.out against {text, audio, image}
+        # and rejects "video"; LAI & J.A.R.V.I.S. read Model.modality directly.
+        swap_out = "image" if model.modality in ("image", "video") else model.modality
+        entry["capabilities"] = {
+            "tools": False,
+            "in": ["text", "image"] if model.vision else ["text"],
+            "out": [swap_out],
+        }
+    else:
+        entry["capabilities"] = {
+            "tools": model.tools,
+            "context": model.slot_context,
+            "in": ["text", "image"] if model.vision else ["text"],
+            "out": [model.modality],
+        }
     if model.request_params:
         entry["setParams"] = model.request_params
     return entry
 
 
 def backend_command(model: Model, settings: Settings, host: Host, gen_dir: Path) -> str:
-    """The `cmd` block: wrapper + llama-server args, or the vLLM launcher."""
+    """The `cmd` block: wrapper + server args, or the vLLM launcher."""
     if model.engine == "vllm":
         return f"{vllm_launcher(gen_dir, model.id)} ${{PORT}}"
-    weights = host.find(model.weights) or f"MISSING:{settings.model_dir / model.weights}"
+    if model.engine == "sd.cpp":
+        lines = [str(sd_model_wrapper(gen_dir, model))]
+        lines += [shell_join(group) for group in sd_server_args(model, settings, host)]
+        return "\n".join(lines) + "\n"
+    weights = _resolve_weight(model.weights, settings, host)
     mmproj = host.find(model.mmproj) if model.mmproj else None
     lines = [str(model_wrapper(gen_dir, model))]
     lines += [shell_join(group) for group in llama_server_args(model, settings, weights, mmproj)]
@@ -237,23 +315,45 @@ def fill_template(name: str, **values: str) -> str:
     return text.replace("@BODY@", body) if body is not None else text
 
 def model_wrapper(gen_dir: Path, model: Model) -> Path:
-    """The wrapper a model starts through: its own if it has its own binary."""
+    """The wrapper a llama.cpp model starts through: its own if it has its own binary."""
     return wrapper_path(gen_dir, model.id if model.llama_server else None)
 
-def env_wrapper(settings: Settings, llama_server: Path | None = None) -> str:
-    """The wrapper every llama-server starts through. The oneAPI parts are only
-    emitted for a SYCL build; a CUDA or CPU build needs no environment prepared."""
+
+def sd_model_wrapper(gen_dir: Path, model: Model) -> Path:
+    """The wrapper an sd.cpp model starts through: its own if it has its own binary."""
+    return sd_wrapper_path(gen_dir, model.id if model.sd_server else None)
+
+
+def _oneapi_template_values(settings: Settings) -> tuple[str, str]:
     if settings.oneapi_setvars is not None:
         oneapi_line = f"ONEAPI_SETVARS={shlex.quote(str(settings.oneapi_setvars))}"
         oneapi_block = (TEMPLATES_DIR / "oneapi-block.sh").read_text().rstrip("\n")
     else:
         oneapi_line = "# No oneAPI on this host (Settings.oneapi_setvars is None)."
-        oneapi_block = "# No toolchain environment to prepare: this llama-server needs none."
+        oneapi_block = "# No toolchain environment to prepare: this backend needs none."
+    return oneapi_line, oneapi_block
+
+
+def env_wrapper(settings: Settings, llama_server: Path | None = None) -> str:
+    """The wrapper every llama-server starts through. The oneAPI parts are only
+    emitted for a SYCL build; a CUDA or CPU build needs no environment prepared."""
+    oneapi_line, oneapi_block = _oneapi_template_values(settings)
     return fill_template(
         "llama-env.sh",
         ONEAPI_LINE=oneapi_line,
         ONEAPI_BLOCK=oneapi_block,
         LLAMA_SERVER=shlex.quote(str(llama_server or settings.llama_server)),
+    )
+
+
+def sd_env_wrapper(settings: Settings, sd_server: Path | None = None) -> str:
+    """The wrapper every sd-server starts through."""
+    oneapi_line, oneapi_block = _oneapi_template_values(settings)
+    return fill_template(
+        "sd-env.sh",
+        ONEAPI_LINE=oneapi_line,
+        ONEAPI_BLOCK=oneapi_block,
+        SD_SERVER=shlex.quote(str(sd_server or settings.sd_server)),
     )
 
 def vllm_launcher_script(model: Model, settings: Settings, repo_root: Path = REPO_ROOT) -> str:
@@ -349,7 +449,11 @@ def opencode_config(registry: Registry) -> dict:
                 # baseURL must be inside `options`: at the provider root it is ignored
                 # and requests go to undefined/chat/completions.
                 "options": {"baseURL": f"{settings.base_url}/v1", "apiKey": "dummy"},
-                "models": {m.id: opencode_model_entry(m) for m in registry.active()},
+                "models": {
+                    m.id: opencode_model_entry(m)
+                    for m in registry.active()
+                    if m.modality == "text" and m.engine != "sd.cpp"
+                },
             }
         },
     }
