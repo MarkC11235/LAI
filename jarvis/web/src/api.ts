@@ -6,6 +6,7 @@ import type {
   JarvisSettings,
   ProjectEntry,
   RegistryModel,
+  SwapActivityResponse,
   TelemetrySnapshot,
   Thread,
 } from "./types";
@@ -69,6 +70,10 @@ export const api = {
     ),
 
   getTelemetry: () => req<TelemetrySnapshot>("/api/telemetry"),
+  getSwapActivity: (limit = 200, model?: string) =>
+    req<SwapActivityResponse>(
+      `/api/swap/activity?limit=${limit}${model ? `&model=${encodeURIComponent(model)}` : ""}`,
+    ),
   controlService: (name: string, action: "start" | "stop" | "restart") =>
     req<{ ok: boolean }>(`/api/stack/service/${encodeURIComponent(name)}/${action}`, { method: "POST" }),
 

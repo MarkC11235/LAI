@@ -69,7 +69,7 @@ bin/ldr                                            # only when doing research
 | `lai env` | Run the environment wrapper with `--version` | Fails → no llama.cpp model can start |
 | `lai run <id> [--port P]` | Run one model's generated command in the foreground | Bypasses the proxy; errors reach the terminal |
 | `lai ui` | Print the llama-swap web UI URL | |
-| `lai jarvis` | Start the J.A.R.V.I.S. HUD server (`127.0.0.1:3100`) or Electron shell (`--desktop`) | Supports `--install-service`, `--toggle`, `--show-secret`, `--reset-secret` |
+| `lai jarvis` | Start the J.A.R.V.I.S. HUD server (`127.0.0.1:3100`) or Electron shell (`--desktop`, `--desktop-toggle`) | Supports `--install-service`, `--toggle`, `--show-secret`, `--reset-secret`; `Super+Alt+J` opens/closes HUD |
 | `lai webui` (`lai chat`) | Open Open WebUI in your browser (`127.0.0.1:3000`) | Starts `open-webui` via Compose if down; bound to `Super+Alt+W` |
 | `lai ldr` | Start the Local Deep Research web UI on `127.0.0.1:5000` | Wraps `bin/ldr` (checks llama-swap + SearXNG) |
 | `lai opencode [dir]` | Start OpenCode web UI on `127.0.0.1:4096` | Managed Basic Auth in `~/.config/lai/opencode.password`; supports `--install-service`, `--toggle` (hotkeys), `--show-password`, `--reset-password`, `--serve`, `--no-auth` |

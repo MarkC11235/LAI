@@ -13,6 +13,7 @@ docs/operations.md is the place for when and why to use it.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import difflib
 import getpass
 import json
@@ -602,6 +603,27 @@ def cmd_jarvis(app: App, args: argparse.Namespace) -> int:
         term.info("or enable at login: `systemctl --user enable --now lai-jarvis`")
         return 0
 
+    if args.desktop_toggle:
+        pidfile = paths.JARVIS_DESKTOP_PIDFILE
+        pid: int | None = None
+        if pidfile.exists():
+            try:
+                cand = int(pidfile.read_text().strip())
+                os.kill(cand, 0)
+                pid = cand
+            except (OSError, ValueError):
+                pidfile.unlink(missing_ok=True)
+        if pid is not None:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGTERM)
+            pidfile.unlink(missing_ok=True)
+            stack.notify("J.A.R.V.I.S.", "Closed")
+            term.info(f"closed J.A.R.V.I.S. desktop HUD (pid {pid})")
+            return 0
+        # Not running -> launch detached so GNOME hotkey returns cleanly
+        args.desktop = True
+        args._detach_desktop = True
+
     if args.desktop:
         desktop_dir = paths.JARVIS_DIR / "desktop"
         electron_bin = desktop_dir / "node_modules/.bin/electron"
@@ -640,7 +662,16 @@ def cmd_jarvis(app: App, args: argparse.Namespace) -> int:
         env = dict(os.environ)
         env["LAI_JARVIS_PORT"] = str(args.port)
         env["LAI_REPO_ROOT"] = str(paths.REPO_ROOT)
+        env["LAI_JARVIS_DESKTOP_PIDFILE"] = str(paths.JARVIS_DESKTOP_PIDFILE)
         argv = [str(electron_bin), str(desktop_dir)]
+        if getattr(args, "_detach_desktop", False):
+            subprocess.Popen(
+                argv, env=env,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+            term.info(f"launched J.A.R.V.I.S. desktop HUD ({desktop_dir})")
+            return 0
         term.info(f"launching J.A.R.V.I.S. desktop HUD ({desktop_dir})")
         os.execve(argv[0], argv, env)
         return 0  # not reached
@@ -812,6 +843,10 @@ def build_parser() -> argparse.ArgumentParser:
     jv = add("jarvis", cmd_jarvis, "start J.A.R.V.I.S. HUD server or Electron desktop shell")
     jv.add_argument("--port", type=int, default=DEFAULT_JARVIS_PORT, help="loopback port (default: 3100)")
     jv.add_argument("--desktop", action="store_true", help="launch the Electron desktop HUD window")
+    jv.add_argument(
+        "--desktop-toggle", action="store_true",
+        help="open or close the Electron desktop HUD window (for Super+Alt+J hotkey)",
+    )
     jv.add_argument("--show-secret", action="store_true", help="print saved JARVIS access token and exit")
     jv.add_argument("--reset-secret", action="store_true", help="rotate saved JARVIS access token and exit")
     jv.add_argument("--install-service", action="store_true", help="install systemd --user unit and exit")

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type PointerEventHandler } from "react";
 import type { CoreState, GpuTelemetry } from "../types";
 
 interface JarvisCoreProps {
@@ -7,7 +7,11 @@ interface JarvisCoreProps {
   getSpectrum: () => Uint8Array | null;
   gpus: GpuTelemetry[];
   size?: number;
+  title?: string;
   onClick?: () => void;
+  onPointerDown?: PointerEventHandler<HTMLCanvasElement>;
+  onPointerUp?: PointerEventHandler<HTMLCanvasElement>;
+  onPointerCancel?: PointerEventHandler<HTMLCanvasElement>;
 }
 
 const PALETTE: Record<CoreState, { main: string; glow: string; sub: string }> = {
@@ -25,7 +29,11 @@ export function JarvisCore({
   getSpectrum,
   gpus,
   size = 188,
+  title,
   onClick,
+  onPointerDown,
+  onPointerUp,
+  onPointerCancel,
 }: JarvisCoreProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const stateRef = useRef(state);
@@ -190,17 +198,23 @@ export function JarvisCore({
     return () => cancelAnimationFrame(raf);
   }, [size, getAudioLevel, getSpectrum]);
 
+  const interactive = Boolean(onClick || onPointerDown);
   return (
     <canvas
       ref={canvasRef}
       style={{
         width: size,
         height: size,
-        cursor: onClick ? "pointer" : "default",
+        cursor: interactive ? "pointer" : "default",
         display: "block",
+        touchAction: "none",
+        userSelect: "none",
       }}
       onClick={onClick}
-      title="Click to toggle voice input"
+      onPointerDown={onPointerDown}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerCancel}
+      title={title ?? (onPointerDown ? "Hold to speak (Push-to-Talk)" : "Click to toggle voice input")}
     />
   );
 }

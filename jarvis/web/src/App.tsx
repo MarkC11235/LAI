@@ -5,16 +5,12 @@ import {
   Code2,
   Command,
   Cpu,
-  ExternalLink,
-  Globe,
   Menu,
   MessageSquare,
   Minus,
   PanelRight,
-  Search,
   Settings,
   Square,
-  Terminal,
   X,
 } from "lucide-react";
 import { api, openEventStream, setAuthToken, streamChat } from "./api";
@@ -22,6 +18,7 @@ import { ChatView } from "./components/ChatView";
 import { CodingSessionPanel } from "./components/CodingSessionPanel";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
 import { SettingsModal } from "./components/SettingsModal";
+import { SwapSystemsView } from "./components/SwapSystemsView";
 import { TelemetryRail } from "./components/TelemetryRail";
 import type {
   ChatMessage,
@@ -51,8 +48,6 @@ const DEFAULT_SETTINGS: JarvisSettings = {
   system_prompt: "",
 };
 
-const EMBEDDED_TABS = new Set<WorkspaceTab>(["opencode", "ldr", "webui", "swap"]);
-
 export function App() {
   const isDesktop = Boolean(window.jarvisDesktop?.isDesktop);
 
@@ -64,6 +59,7 @@ export function App() {
 
   // Navigation & chrome
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("jarvis");
+  const [threadsOpen, setThreadsOpen] = useState(true);
   const [rightRailOpen, setRightRailOpen] = useState(true);
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
   const [mobileThreadsOpen, setMobileThreadsOpen] = useState(false);
@@ -91,15 +87,26 @@ export function App() {
   const [listening, setListening] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [statusLine, setStatusLine] = useState("");
+  const [toast, setToast] = useState<{ id: number; text: string; kind: "info" | "ok" | "error" } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const voiceRef = useRef<VoiceEngine | null>(null);
   const activeThreadIdRef = useRef<string | null>(null);
   const rightRailOpenRef = useRef<boolean>(true);
   const creatingThreadRef = useRef<boolean>(false);
+  const toastTimerRef = useRef<number | null>(null);
   const sendRef = useRef<(text: string, images?: string[], spoken?: boolean) => Promise<void>>(
     async () => {},
   );
+
+  const notify = useCallback((text: string, kind: "info" | "ok" | "error" = "info") => {
+    setToast({ id: Date.now(), text, kind });
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, kind === "error" ? 4500 : 2800);
+  }, []);
 
   activeThreadIdRef.current = activeThreadId;
   rightRailOpenRef.current = rightRailOpen;
@@ -189,8 +196,11 @@ export function App() {
       }
     })();
 
-    const closeTelemetry = openEventStream("/api/telemetry/stream", (ev, data) => {
-      if (ev === "telemetry" && data && typeof data === "object") {
+    // Single shared SSE connection for telemetry + settings + cross-device thread sync
+    // (keeps Chromium's 6-connection HTTP/1.1 pool free for instant button actions).
+    const closeEvents = openEventStream("/api/events/stream", (ev, data) => {
+      if (!data || typeof data !== "object") return;
+      if (ev === "telemetry") {
         const incoming = data as TelemetrySnapshot;
         setTelemetry((prev) => ({
           ...incoming,
@@ -200,10 +210,8 @@ export function App() {
               : (prev?.services ?? []),
           gpus: incoming.gpus && incoming.gpus.length > 0 ? incoming.gpus : (prev?.gpus ?? []),
         }));
+        return;
       }
-    });
-    const closeEvents = openEventStream("/api/events/stream", (ev, data) => {
-      if (!data || typeof data !== "object") return;
       const payload = data as Record<string, unknown>;
       if (ev === "settings_updated" && payload.settings) {
         setSettings(payload.settings as JarvisSettings);
@@ -262,7 +270,6 @@ export function App() {
     document.addEventListener("visibilitychange", onWake);
 
     return () => {
-      closeTelemetry();
       closeEvents();
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onWake);
@@ -279,30 +286,21 @@ export function App() {
     });
   }, [authenticated, activeThreadId]);
 
-  // Desktop Electron IPC sync (global PTT hotkey + tab changes)
-  const switchTab = useCallback((tab: WorkspaceTab, url?: string) => {
+  // Desktop Electron IPC sync (global PTT hotkey)
+  const switchTab = useCallback((tab: WorkspaceTab) => {
     setVoiceFocus(false);
     setActiveTab(tab);
-    if (window.jarvisDesktop) {
-      void window.jarvisDesktop.setTab(tab, { url, rightRailOpen: rightRailOpenRef.current });
-    }
   }, []);
 
   useEffect(() => {
     if (!window.jarvisDesktop) return;
-    const unsubPtt = window.jarvisDesktop.onGlobalPtt(() => {
+    return window.jarvisDesktop.onGlobalPtt(() => {
       setActiveTab("jarvis");
-      void window.jarvisDesktop?.setTab("jarvis", { rightRailOpen: rightRailOpenRef.current });
       void voiceRef.current?.toggleListening();
     });
-    const unsubTab = window.jarvisDesktop.onTabChange((tab) => setActiveTab(tab));
-    return () => {
-      unsubPtt();
-      unsubTab();
-    };
   }, []);
 
-  // Global keyboard shortcuts (Ctrl+K, Ctrl+B, Ctrl+1..6)
+  // Global keyboard shortcuts (Ctrl+K, Ctrl+B, Ctrl+1..3)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -310,14 +308,10 @@ export function App() {
         setPaletteOpen((v) => !v);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
         e.preventDefault();
-        setRightRailOpen((prev) => {
-          const next = !prev;
-          void window.jarvisDesktop?.setRightRail(next);
-          return next;
-        });
-      } else if (e.ctrlKey && ["1", "2", "3", "4", "5", "6"].includes(e.key)) {
+        setRightRailOpen((prev) => !prev);
+      } else if (e.ctrlKey && ["1", "2", "3"].includes(e.key)) {
         e.preventDefault();
-        const order: WorkspaceTab[] = ["jarvis", "coding", "opencode", "ldr", "webui", "swap"];
+        const order: WorkspaceTab[] = ["jarvis", "coding", "systems"];
         const target = order[Number(e.key) - 1];
         if (target) switchTab(target);
       }
@@ -452,56 +446,88 @@ export function App() {
     return "idle";
   }, [telemetry, listening, loadingModel, isStreaming, streamingContent, speaking]);
 
-  const openInOpenCode = useCallback(
-    (localUrl: string, tailscaleUrl: string) => {
-      if (isDesktop) {
-        switchTab("opencode", localUrl);
-      } else {
-        // Stay inside the J.A.R.V.I.S. Agents tab on phone unless user explicitly opens raw URL
-        setActiveTab("coding");
-        void tailscaleUrl;
+  const handleSaveSettings = useCallback(
+    async (patch: Partial<JarvisSettings>) => {
+      try {
+        const updated = await api.patchSettings(patch);
+        setSettings(updated);
+      } catch (err) {
+        notify(`Settings error: ${err instanceof Error ? err.message : String(err)}`, "error");
       }
     },
-    [isDesktop, switchTab],
+    [notify],
   );
 
-  const handleSaveSettings = async (patch: Partial<JarvisSettings>) => {
-    const updated = await api.patchSettings(patch);
-    setSettings(updated);
-  };
+  // Right-sidebar & Systems assignment: directly controls J.A.R.V.I.S. and Coding Agent models
+  const handleAssignJarvisModel = useCallback(
+    async (id: string) => {
+      setActiveModelId(id);
+      try {
+        await handleSaveSettings({ default_model: id });
+        if (activeThreadIdRef.current) {
+          const tid = activeThreadIdRef.current;
+          await api.updateThread(tid, { model_id: id });
+          setThreads((prev) => prev.map((t) => (t.id === tid ? { ...t, model_id: id } : t)));
+        }
+        notify(`J.A.R.V.I.S. assigned -> ${id}`, "ok");
+      } catch (err) {
+        notify(`Assign J.A.R.V.I.S. failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      }
+    },
+    [handleSaveSettings, notify],
+  );
 
-  const handleSelectModel = async (id: string) => {
-    setActiveModelId(id);
-    if (activeThreadId) {
-      await api.updateThread(activeThreadId, { model_id: id });
-      setThreads((prev) => prev.map((t) => (t.id === activeThreadId ? { ...t, model_id: id } : t)));
-    }
-  };
+  const handleAssignAgentModel = useCallback(
+    async (id: string) => {
+      try {
+        await handleSaveSettings({ default_coding_model: id });
+        notify(`Coding Agent assigned -> ${id}`, "ok");
+      } catch (err) {
+        notify(`Assign Agent failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      }
+    },
+    [handleSaveSettings, notify],
+  );
 
   const paletteActions: PaletteAction[] = useMemo(() => {
     const list: PaletteAction[] = [
       { id: "tab-jarvis", label: "Workspace: J.A.R.V.I.S. Comms", category: "Workspace", hint: "Ctrl+1", run: () => switchTab("jarvis") },
-      { id: "tab-coding", label: "Workspace: Coding Sessions Control", category: "Workspace", hint: "Ctrl+2", run: () => switchTab("coding") },
-      { id: "tab-opencode", label: "Workspace: OpenCode IDE", category: "Workspace", hint: "Ctrl+3", run: () => switchTab("opencode") },
-      { id: "tab-ldr", label: "Workspace: Local Deep Research", category: "Workspace", hint: "Ctrl+4", run: () => switchTab("ldr") },
-      { id: "tab-webui", label: "Workspace: Open WebUI (Backup)", category: "Workspace", hint: "Ctrl+5", run: () => switchTab("webui") },
-      { id: "tab-swap", label: "Workspace: llama-swap Ops", category: "Workspace", hint: "Ctrl+6", run: () => switchTab("swap") },
+      { id: "tab-coding", label: "Workspace: Coding Agents Control", category: "Workspace", hint: "Ctrl+2", run: () => switchTab("coding") },
+      { id: "tab-systems", label: "Workspace: Systems & Token Stats (llama-swap)", category: "Workspace", hint: "Ctrl+3", run: () => switchTab("systems") },
       { id: "voice-ptt", label: "Voice Mode: Push-to-Talk (Hold)", category: "Voice", run: () => void handleSaveSettings({ voice_mode: "ptt" }) },
       { id: "voice-toggle", label: "Voice Mode: Toggle (Tap On/Off)", category: "Voice", run: () => void handleSaveSettings({ voice_mode: "toggle" }) },
-      { id: "unload-all", label: "Free All GPU VRAM (Unload Models)", category: "Hardware", run: () => void api.unloadModels() },
+      {
+        id: "unload-all",
+        label: "Free All GPU VRAM (Unload Models)",
+        category: "Hardware",
+        run: () => {
+          notify("Unloading all models...", "info");
+          void api
+            .unloadModels()
+            .then(() => notify("All GPU VRAM freed", "ok"))
+            .catch((err) => notify(`Unload failed: ${err instanceof Error ? err.message : String(err)}`, "error"));
+        },
+      },
       { id: "open-settings", label: "Open J.A.R.V.I.S. Settings", category: "System", run: () => setSettingsOpen(true) },
     ];
     for (const m of models) {
       list.push({
-        id: `model-${m.id}`,
-        label: `Switch Model → ${m.id}`,
+        id: `jarvis-model-${m.id}`,
+        label: `Assign J.A.R.V.I.S. → ${m.id}`,
         category: `Model (${m.device})`,
         hint: `${m.vram_gb}G`,
-        run: () => void handleSelectModel(m.id),
+        run: () => void handleAssignJarvisModel(m.id),
+      });
+      list.push({
+        id: `agent-model-${m.id}`,
+        label: `Assign Coding Agent → ${m.id}`,
+        category: `Model (${m.device})`,
+        hint: `${m.vram_gb}G`,
+        run: () => void handleAssignAgentModel(m.id),
       });
     }
     return list;
-  }, [models, switchTab]);
+  }, [models, switchTab, handleSaveSettings, handleAssignJarvisModel, handleAssignAgentModel, notify]);
 
   // --- Auth Gate (Phone / Standalone Browser) -------------------------------
   if (!authReady) {
@@ -565,31 +591,20 @@ export function App() {
     );
   }
 
-  // Helper for Tailscale URLs on Phone PWA when user clicks an embedded app tab
-  const remoteAppUrl = (tab: WorkspaceTab): string => {
-    const dns = telemetry?.tailscale_dns;
-    if (dns) {
-      if (tab === "opencode") return `https://${dns}:8443/`;
-      if (tab === "ldr") return `https://${dns}:5443/`;
-      if (tab === "webui") return `https://${dns}:3443/`;
-      if (tab === "swap") return `https://${dns}:9443/ui`;
-    }
-    if (tab === "opencode") return "http://127.0.0.1:4096/";
-    if (tab === "ldr") return "http://127.0.0.1:5000/";
-    if (tab === "webui") return "http://127.0.0.1:3000/";
-    return "http://127.0.0.1:9090/ui/";
-  };
-
   return (
     <div className="hud-root">
       {/* Top Stark Titlebar */}
       <header className="hud-titlebar">
         <div className="hud-titlebar-left">
           <button
+            type="button"
             className="btn ghost sm"
             style={{ display: "inline-flex" }}
-            onClick={() => setMobileThreadsOpen((v) => !v)}
-            title="Threads"
+            onClick={() => {
+              if (window.innerWidth <= 900) setMobileThreadsOpen((v) => !v);
+              else setThreadsOpen((v) => !v);
+            }}
+            title="Toggle Sessions Sidebar"
           >
             <Menu size={14} />
           </button>
@@ -602,6 +617,8 @@ export function App() {
           </span>
         </div>
 
+        <div className="hud-drag-spacer" />
+
         <div className="hud-titlebar-center desktop-only">
           {(telemetry?.gpus ?? []).map((g) => (
             <span key={g.id} className={`pill ${g.model_id ? (g.id === "SYCL0" ? "" : "amber") : "muted"}`}>
@@ -611,6 +628,8 @@ export function App() {
           ))}
         </div>
 
+        <div className="hud-drag-spacer" />
+
         <div className="hud-titlebar-right">
           <button className="btn ghost sm desktop-only" onClick={() => setPaletteOpen(true)} title="Command Palette (Ctrl+K)">
             <Command size={13} /> <span style={{ fontFamily: "var(--font-mono)", fontSize: 10 }}>Ctrl+K</span>
@@ -619,16 +638,13 @@ export function App() {
             <Settings size={14} />
           </button>
           <button
+            type="button"
             className="btn ghost sm"
             onClick={() => {
               if (window.innerWidth <= 900) {
                 setMobileRailOpen((v) => !v);
               } else {
-                setRightRailOpen((prev) => {
-                  const next = !prev;
-                  void window.jarvisDesktop?.setRightRail(next);
-                  return next;
-                });
+                setRightRailOpen((prev) => !prev);
               }
             }}
             title="Toggle Telemetry Rail (Ctrl+B)"
@@ -653,35 +669,23 @@ export function App() {
 
       {/* Main 3-Zone HUD Body */}
       <div className="hud-body">
-        {/* Left Slim Workspace Rail */}
+        {/* Left Slim Workspace Rail — 3 Native J.A.R.V.I.S. Workspaces */}
         <nav className="hud-nav">
-          <button className={`nav-btn ${activeTab === "jarvis" ? "active" : ""}`} onClick={() => switchTab("jarvis")} title="J.A.R.V.I.S. Comms (Ctrl+1)">
+          <button type="button" className={`nav-btn ${activeTab === "jarvis" ? "active" : ""}`} onClick={() => switchTab("jarvis")} title="J.A.R.V.I.S. Comms (Ctrl+1)">
             <Bot size={18} />
             <span>Comms</span>
           </button>
-          <button className={`nav-btn ${activeTab === "coding" ? "active" : ""}`} onClick={() => switchTab("coding")} title="Shared Coding Sessions Control (Ctrl+2)">
+          <button type="button" className={`nav-btn ${activeTab === "coding" ? "active" : ""}`} onClick={() => switchTab("coding")} title="Coding Agents Command Center (Ctrl+2)">
             <Code2 size={18} />
             <span>Agents</span>
             {focusedCodingSessionId && <span className="nav-badge" />}
           </button>
-          <button className={`nav-btn ${activeTab === "opencode" ? "active" : ""}`} onClick={() => switchTab("opencode")} title="OpenCode UI (Ctrl+3)">
-            <Terminal size={18} />
-            <span>Code</span>
-          </button>
-          <button className={`nav-btn ${activeTab === "ldr" ? "active" : ""}`} onClick={() => switchTab("ldr")} title="Local Deep Research (Ctrl+4)">
-            <Search size={18} />
-            <span>LDR</span>
-          </button>
-          <button className={`nav-btn ${activeTab === "webui" ? "active" : ""}`} onClick={() => switchTab("webui")} title="Open WebUI Backup (Ctrl+5)">
-            <Globe size={18} />
-            <span>WebUI</span>
-          </button>
-          <button className={`nav-btn ${activeTab === "swap" ? "active" : ""}`} onClick={() => switchTab("swap")} title="llama-swap Ops (Ctrl+6)">
+          <button type="button" className={`nav-btn ${activeTab === "systems" ? "active" : ""}`} onClick={() => switchTab("systems")} title="Systems · llama-swap Run History & Token Stats (Ctrl+3)">
             <Activity size={18} />
-            <span>Swap</span>
+            <span>Systems</span>
           </button>
           <div className="nav-spacer" />
-          <button className="nav-btn" onClick={() => setSettingsOpen(true)} title="Settings">
+          <button type="button" className="nav-btn" onClick={() => setSettingsOpen(true)} title="Settings">
             <Settings size={17} />
             <span>Cfg</span>
           </button>
@@ -704,6 +708,7 @@ export function App() {
               models={models}
               activeModelId={activeModelId}
               gpus={telemetry?.gpus ?? []}
+              threadsOpen={threadsOpen}
               mobileThreadsOpen={mobileThreadsOpen}
               voiceFocus={voiceFocus}
               getAudioLevel={() => voiceRef.current?.getAudioLevel() ?? 0}
@@ -711,9 +716,6 @@ export function App() {
               onOpenVoiceFocus={() => {
                 setMobileRailOpen(false);
                 setMobileThreadsOpen(false);
-                if (window.jarvisDesktop) {
-                  void window.jarvisDesktop.setTab("jarvis", { rightRailOpen: rightRailOpenRef.current });
-                }
                 setVoiceFocus(true);
               }}
               onCloseVoiceFocus={() => setVoiceFocus(false)}
@@ -733,6 +735,9 @@ export function App() {
                   setActiveThreadId(created.id);
                   setActiveModelId(created.model_id);
                   setMessages([]);
+                  notify("Started new comms session", "ok");
+                } catch (err) {
+                  notify(`New session failed: ${err instanceof Error ? err.message : String(err)}`, "error");
                 } finally {
                   creatingThreadRef.current = false;
                 }
@@ -752,7 +757,7 @@ export function App() {
                   /* ignore 404 if already removed from another client */
                 }
               }}
-              onSelectModel={(id) => void handleSelectModel(id)}
+              onSelectModel={(id) => void handleAssignJarvisModel(id)}
               onSend={(t, imgs) => void handleSend(t, imgs)}
               onAbortStream={() => abortRef.current?.abort()}
               onStartMic={() => void voiceRef.current?.startListening()}
@@ -765,7 +770,6 @@ export function App() {
                 setFocusedCodingSessionId(sid);
                 switchTab("coding");
               }}
-              onOpenInOpenCode={openInOpenCode}
               onCloseMobileThreads={() => setMobileThreadsOpen(false)}
             />
           )}
@@ -775,48 +779,19 @@ export function App() {
               settings={settings}
               models={models}
               initialSessionId={focusedCodingSessionId}
-              onOpenInOpenCode={openInOpenCode}
+              onNotify={notify}
             />
           )}
 
-          {EMBEDDED_TABS.has(activeTab) && (
-            <div
-              style={{
-                flex: 1,
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 12,
-                padding: 24,
-                textAlign: "center",
-              }}
-            >
-              {isDesktop ? (
-                <span style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--cyan)" }}>
-                  MOUNTING {activeTab.toUpperCase()} SURFACE...
-                </span>
-              ) : (
-                <div className="hud-card" style={{ maxWidth: 420 }}>
-                  <div className="hud-label">
-                    <span>REMOTE APP LAUNCHER</span>
-                  </div>
-                  <p style={{ fontSize: 13, color: "var(--text-muted)", marginTop: 0 }}>
-                    On desktop, <strong>{activeTab}</strong> renders embedded directly inside the Electron HUD. On
-                    mobile/browser, open it over your private Tailscale HTTPS endpoint:
-                  </p>
-                  <a
-                    className="btn primary"
-                    href={remoteAppUrl(activeTab)}
-                    target="_blank"
-                    rel="noreferrer"
-                    style={{ textDecoration: "none" }}
-                  >
-                    <ExternalLink size={13} /> Open {activeTab.toUpperCase()}
-                  </a>
-                </div>
-              )}
-            </div>
+          {activeTab === "systems" && (
+            <SwapSystemsView
+              telemetry={telemetry}
+              models={models}
+              settings={settings}
+              onAssignJarvis={(id) => void handleAssignJarvisModel(id)}
+              onAssignAgent={(id) => void handleAssignAgentModel(id)}
+              onNotify={notify}
+            />
           )}
         </main>
 
@@ -828,12 +803,18 @@ export function App() {
             statusLine={statusLine}
             telemetry={telemetry}
             models={models}
-            activeModelId={activeModelId}
+            jarvisModelId={activeModelId}
+            agentModelId={settings.default_coding_model}
+            voiceMode={settings.voice_mode}
             lastMetrics={lastMetrics}
             getAudioLevel={() => voiceRef.current?.getAudioLevel() ?? 0}
             getSpectrum={() => voiceRef.current?.getSpectrum() ?? null}
-            onCoreClick={() => void voiceRef.current?.toggleListening()}
-            onSelectModel={(id) => void handleSelectModel(id)}
+            onStartMic={() => void voiceRef.current?.startListening()}
+            onStopMic={() => void voiceRef.current?.stopRecordingAndTranscribe()}
+            onToggleMic={() => void voiceRef.current?.toggleListening()}
+            onAssignJarvis={(id) => void handleAssignJarvisModel(id)}
+            onAssignAgent={(id) => void handleAssignAgentModel(id)}
+            onNotify={notify}
           />
         )}
       </div>
@@ -851,15 +832,20 @@ export function App() {
 
       {/* Mobile Bottom Dock (Phone PWA) */}
       <nav className="mobile-dock">
-        <button className={`nav-btn ${activeTab === "jarvis" ? "active" : ""}`} onClick={() => switchTab("jarvis")}>
+        <button type="button" className={`nav-btn ${activeTab === "jarvis" ? "active" : ""}`} onClick={() => switchTab("jarvis")}>
           <MessageSquare size={18} />
           <span>Comms</span>
         </button>
-        <button className={`nav-btn ${activeTab === "coding" ? "active" : ""}`} onClick={() => switchTab("coding")}>
+        <button type="button" className={`nav-btn ${activeTab === "coding" ? "active" : ""}`} onClick={() => switchTab("coding")}>
           <Code2 size={18} />
           <span>Agents</span>
         </button>
+        <button type="button" className={`nav-btn ${activeTab === "systems" ? "active" : ""}`} onClick={() => switchTab("systems")}>
+          <Activity size={18} />
+          <span>Systems</span>
+        </button>
         <button
+          type="button"
           className="nav-btn"
           onClick={() => {
             setMobileRailOpen(false);
@@ -871,11 +857,17 @@ export function App() {
           <Bot size={18} />
           <span>Voice</span>
         </button>
-        <button className={`nav-btn ${mobileRailOpen ? "active" : ""}`} onClick={() => setMobileRailOpen((v) => !v)}>
+        <button type="button" className={`nav-btn ${mobileRailOpen ? "active" : ""}`} onClick={() => setMobileRailOpen((v) => !v)}>
           <Cpu size={18} />
           <span>GPUs</span>
         </button>
       </nav>
+
+      {toast && (
+        <div key={toast.id} className={`hud-toast ${toast.kind}`} role="status">
+          {toast.text}
+        </div>
+      )}
 
       {settingsOpen && (
         <SettingsModal

@@ -38,6 +38,7 @@ LAI_CONFIG_DIR = Path.home() / ".config/lai"
 OPENCODE_PASSWORD_FILE = LAI_CONFIG_DIR / "opencode.password"
 OPEN_WEBUI_SECRET_FILE = LAI_CONFIG_DIR / "open-webui.secret"
 JARVIS_SECRET_FILE = LAI_CONFIG_DIR / "jarvis.secret"
+JARVIS_DESKTOP_PIDFILE = Path.home() / ".local/share/lai-jarvis/desktop.pid"
 
 GEN_DIR = REPO_ROOT / "gen"
 """Everything `lai gen` writes. Never edited by hand; not committed."""

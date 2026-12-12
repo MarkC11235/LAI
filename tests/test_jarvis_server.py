@@ -92,14 +92,14 @@ def test_fastapi_auth_and_settings_endpoints(tmp_path: Path):
         db_path=tmp_path / "jarvis.db",
         secret_file=tmp_path / "jarvis.secret",
         opencode_password_file=tmp_path / "opencode.password",
-        swap_base_url="http://127.0.0.1:9090",
-        speaches_url="http://127.0.0.1:8001",
-        jarvis_tts_url="http://127.0.0.1:8003",
-        chatterbox_url="http://127.0.0.1:8004",
-        mcpo_url="http://127.0.0.1:8002",
-        opencode_url="http://127.0.0.1:4096",
-        ldr_url="http://127.0.0.1:5000",
-        webui_url="http://127.0.0.1:3000",
+        swap_base_url="http://127.0.0.1:1",
+        speaches_url="http://127.0.0.1:1",
+        jarvis_tts_url="http://127.0.0.1:1",
+        chatterbox_url="http://127.0.0.1:1",
+        mcpo_url="http://127.0.0.1:1",
+        opencode_url="http://127.0.0.1:1",
+        ldr_url="http://127.0.0.1:1",
+        webui_url="http://127.0.0.1:1",
         web_dist_dir=tmp_path / "dist",
     )
     app = create_app(cfg)
@@ -121,3 +121,23 @@ def test_fastapi_auth_and_settings_endpoints(tmp_path: Path):
     created = client.post("/api/threads", headers=headers, json={"title": "Demo"}).json()
     assert created["title"] == "Demo"
     assert len(client.get("/api/threads", headers=headers).json()) == 1
+
+    # Verify /api/swap/activity returns summary + per-model + runs (falling back to jarvis.db)
+    app.state.db.add_message(
+        created["id"],
+        "assistant",
+        "Systems nominal, sir.",
+        meta={
+            "model_id": "qwen4-35b-c0-low",
+            "prompt_tokens": 1200,
+            "completion_tokens": 45,
+            "tokens_per_sec": 71.2,
+            "prefill_tps": 1950.0,
+            "elapsed_s": 0.9,
+        },
+    )
+    act = client.get("/api/swap/activity", headers=headers)
+    assert act.status_code == 200
+    payload = act.json()
+    assert payload["summary"]["total_runs"] >= 1
+    assert any(m["model_id"] == "qwen4-35b-c0-low" for m in payload["by_model"])

@@ -41,7 +41,7 @@ export class VoiceEngine {
   private sfxEnabled = true;
   private textBuffer = "";
   private firstChunkSent = false;
-  private ttsQueue: Array<Promise<ArrayBuffer | null>> = [];
+  private pendingSentences: string[] = [];
   private currentSource: AudioBufferSourceNode | null = null;
   private playingTts = false;
   private ttsGeneration = 0;
@@ -275,13 +275,16 @@ export class VoiceEngine {
     if (rem) this.enqueueSentence(rem);
   }
 
-  private enqueueSentence(sentence: string): void {
-    const gen = this.ttsGeneration;
-    const fetchPromise = api
+  private fetchSentence(sentence: string): Promise<ArrayBuffer | null> {
+    return api
       .synthesize(sentence, this.ttsEngine, this.ttsVoice)
       .then((buf) => (buf.byteLength > 100 ? buf : null))
       .catch(() => null);
-    this.ttsQueue.push(fetchPromise);
+  }
+
+  private enqueueSentence(sentence: string): void {
+    const gen = this.ttsGeneration;
+    this.pendingSentences.push(sentence);
     if (!this.playingTts) {
       void this.drainTtsQueue(gen);
     }
@@ -293,11 +296,30 @@ export class VoiceEngine {
     this.callbacks.onSpeakingChange(true);
 
     try {
-      while (this.ttsQueue.length > 0 && gen === this.ttsGeneration) {
-        const nextPromise = this.ttsQueue.shift()!;
-        const audioData = await nextPromise;
-        if (!audioData || gen !== this.ttsGeneration) continue;
-        await this.playAudioBuffer(audioData, gen);
+      // Keep at most ONE /api/voice/tts HTTP request in flight at a time (1-ahead
+      // pipelining while playing the current clip) so Chromium's 6-connection
+      // HTTP/1.1 pool is never starved when buttons are clicked.
+      let inFlight: Promise<ArrayBuffer | null> | null =
+        this.pendingSentences.length > 0
+          ? this.fetchSentence(this.pendingSentences.shift()!)
+          : null;
+
+      while (inFlight && gen === this.ttsGeneration) {
+        const audioData = await inFlight;
+        if (gen !== this.ttsGeneration) break;
+
+        inFlight =
+          this.pendingSentences.length > 0
+            ? this.fetchSentence(this.pendingSentences.shift()!)
+            : null;
+
+        if (audioData) {
+          await this.playAudioBuffer(audioData, gen);
+        }
+
+        if (!inFlight && this.pendingSentences.length > 0 && gen === this.ttsGeneration) {
+          inFlight = this.fetchSentence(this.pendingSentences.shift()!);
+        }
       }
     } finally {
       if (gen === this.ttsGeneration) {
@@ -329,7 +351,7 @@ export class VoiceEngine {
     this.ttsGeneration += 1;
     this.textBuffer = "";
     this.firstChunkSent = false;
-    this.ttsQueue = [];
+    this.pendingSentences = [];
     if (this.currentSource) {
       try {
         this.currentSource.stop();

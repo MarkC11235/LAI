@@ -8,13 +8,7 @@ export type CoreState =
 
 export type VoiceMode = "ptt" | "toggle";
 
-export type WorkspaceTab =
-  | "jarvis"
-  | "coding"
-  | "opencode"
-  | "ldr"
-  | "webui"
-  | "swap";
+export type WorkspaceTab = "jarvis" | "coding" | "systems";
 
 export interface JarvisSettings {
   default_model: string;
@@ -180,14 +174,52 @@ export interface ProjectEntry {
   is_git: boolean;
 }
 
+export interface SwapRunRecord {
+  id: string;
+  ts: number;
+  model_id: string;
+  prompt_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  prefill_tps: number | null;
+  decode_tps: number | null;
+  duration_s: number | null;
+  status: number | string;
+  source: string;
+}
+
+export interface SwapModelStats {
+  model_id: string;
+  runs: number;
+  prompt_tokens: number;
+  output_tokens: number;
+  avg_decode_tps: number | null;
+  peak_decode_tps: number | null;
+  avg_prefill_tps: number | null;
+  avg_duration_s: number | null;
+  last_ts: number;
+}
+
+export interface SwapActivityResponse {
+  source: string;
+  summary: {
+    total_runs: number;
+    total_prompt_tokens: number;
+    total_output_tokens: number;
+    total_tokens: number;
+    avg_decode_tps: number | null;
+    peak_decode_tps: number | null;
+    avg_prefill_tps: number | null;
+  };
+  by_model: SwapModelStats[];
+  runs: SwapRunRecord[];
+}
+
 export interface DesktopBridge {
   isDesktop: true;
   getToken: () => Promise<string | null>;
-  setTab: (tab: WorkspaceTab, options?: { url?: string; rightRailOpen?: boolean }) => Promise<void>;
-  setRightRail: (open: boolean) => Promise<void>;
   windowAction: (action: "minimize" | "maximize" | "close") => Promise<void>;
   onGlobalPtt: (cb: () => void) => () => void;
-  onTabChange: (cb: (tab: WorkspaceTab) => void) => () => void;
 }
 
 declare global {

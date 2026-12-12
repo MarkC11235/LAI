@@ -1,20 +1,26 @@
-import { useEffect, useRef, useState } from "react";
-import { Activity, Cpu, Power, RefreshCw, Terminal, Trash2 } from "lucide-react";
-import { api, openEventStream } from "../api";
+import { useState } from "react";
+import { Activity, Cpu, Power, RefreshCw, Trash2 } from "lucide-react";
+import { api } from "../api";
 import { JarvisCore } from "../core/JarvisCore";
-import type { ChatMetrics, CoreState, RegistryModel, TelemetrySnapshot } from "../types";
+import type { ChatMetrics, CoreState, RegistryModel, TelemetrySnapshot, VoiceMode } from "../types";
 
 interface TelemetryRailProps {
   coreState: CoreState;
   statusLine: string;
   telemetry: TelemetrySnapshot | null;
   models: RegistryModel[];
-  activeModelId: string;
+  jarvisModelId: string;
+  agentModelId: string;
+  voiceMode: VoiceMode;
   lastMetrics: Partial<ChatMetrics> | null;
   getAudioLevel: () => number;
   getSpectrum: () => Uint8Array | null;
-  onCoreClick: () => void;
-  onSelectModel: (id: string) => void;
+  onStartMic: () => void;
+  onStopMic: () => void;
+  onToggleMic: () => void;
+  onAssignJarvis: (id: string) => void;
+  onAssignAgent: (id: string) => void;
+  onNotify: (text: string, kind?: "info" | "ok" | "error") => void;
   className?: string;
 }
 
@@ -41,50 +47,22 @@ export function TelemetryRail({
   statusLine,
   telemetry,
   models,
-  activeModelId,
+  jarvisModelId,
+  agentModelId,
+  voiceMode,
   lastMetrics,
   getAudioLevel,
   getSpectrum,
-  onCoreClick,
-  onSelectModel,
+  onStartMic,
+  onStopMic,
+  onToggleMic,
+  onAssignJarvis,
+  onAssignAgent,
+  onNotify,
   className = "",
 }: TelemetryRailProps) {
-  const [busyModel, setBusyModel] = useState<string | null>(null);
-  const [busyService, setBusyService] = useState<string | null>(null);
-  const [logsOpen, setLogsOpen] = useState(false);
-  const [logLines, setLogLines] = useState<string[]>([]);
-  const [logConnected, setLogConnected] = useState(false);
-  const logsCardRef = useRef<HTMLDivElement | null>(null);
-  const logsPreRef = useRef<HTMLPreElement | null>(null);
-
-  useEffect(() => {
-    if (!logsOpen) {
-      setLogConnected(false);
-      return;
-    }
-    setLogLines([]);
-    setLogConnected(true);
-    // Ensure the expanded log drawer scrolls cleanly into view inside the sidebar
-    requestAnimationFrame(() => {
-      logsCardRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-    });
-    const close = openEventStream("/api/logs/stream", (ev, data) => {
-      if (ev === "log" && data && typeof data === "object" && "line" in data) {
-        const line = String((data as { line: string }).line);
-        setLogLines((prev) => [...prev.slice(-180), line]);
-      } else if (ev === "error" && data && typeof data === "object" && "message" in data) {
-        const msg = String((data as { message: string }).message);
-        setLogLines((prev) => [...prev.slice(-180), `[stream error] ${msg}`]);
-      }
-    });
-    return close;
-  }, [logsOpen]);
-
-  useEffect(() => {
-    if (logsOpen && logsPreRef.current) {
-      logsPreRef.current.scrollTop = logsPreRef.current.scrollHeight;
-    }
-  }, [logLines.length, logsOpen]);
+  const [busyModels, setBusyModels] = useState<Record<string, boolean>>({});
+  const [busyServices, setBusyServices] = useState<Record<string, boolean>>({});
 
   const gpus = telemetry?.gpus ?? [];
   const loaded = new Set(telemetry?.loaded_models ?? []);
@@ -95,34 +73,92 @@ export function TelemetryRail({
     grouped[key].push(m);
   }
 
+  const setModelBusy = (key: string, val: boolean) => {
+    setBusyModels((prev) => {
+      const next = { ...prev };
+      if (val) next[key] = true;
+      else delete next[key];
+      return next;
+    });
+  };
+
+  const setServiceBusy = (key: string, val: boolean) => {
+    setBusyServices((prev) => {
+      const next = { ...prev };
+      if (val) next[key] = true;
+      else delete next[key];
+      return next;
+    });
+  };
+
   const handleLoad = async (id: string) => {
-    setBusyModel(id);
+    setModelBusy(id, true);
+    onNotify(`Loading ${id} into VRAM...`, "info");
     try {
       await api.loadModel(id);
+      onNotify(`Loaded ${id}`, "ok");
+    } catch (err) {
+      onNotify(`Load ${id} failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     } finally {
-      setBusyModel(null);
+      setModelBusy(id, false);
     }
   };
 
   const handleUnload = async (id?: string) => {
-    setBusyModel(id ?? "__all__");
+    const key = id ?? "__all__";
+    setModelBusy(key, true);
+    onNotify(id ? `Unloading ${id}...` : "Freeing all GPU VRAM...", "info");
     try {
       await api.unloadModels(id);
+      onNotify(id ? `Unloaded ${id}` : "All GPU VRAM freed", "ok");
+    } catch (err) {
+      onNotify(`Unload failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     } finally {
-      setBusyModel(null);
+      setModelBusy(key, false);
     }
   };
 
   const handleServiceToggle = async (name: string, up: boolean) => {
-    setBusyService(name);
+    const action = up ? "stop" : "start";
+    setServiceBusy(name, true);
+    onNotify(`${action === "start" ? "Starting" : "Stopping"} ${name}...`, "info");
     try {
-      await api.controlService(name, up ? "stop" : "start");
-    } catch {
-      /* surfaced on next telemetry tick */
+      await api.controlService(name, action);
+      onNotify(`${name} ${action === "start" ? "started" : "stopped"}`, "ok");
+    } catch (err) {
+      onNotify(`${name} ${action} failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     } finally {
-      setBusyService(null);
+      setServiceBusy(name, false);
     }
   };
+
+  const coreHandlers =
+    voiceMode === "ptt"
+      ? {
+          onPointerDown: (e: React.PointerEvent<HTMLCanvasElement>) => {
+            e.preventDefault();
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              /* ignore */
+            }
+            onStartMic();
+          },
+          onPointerUp: (e: React.PointerEvent<HTMLCanvasElement>) => {
+            try {
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              }
+            } catch {
+              /* ignore */
+            }
+            onStopMic();
+          },
+          onPointerCancel: () => onStopMic(),
+        }
+      : {
+          onClick: onToggleMic,
+        };
 
   const statePillClass =
     coreState === "thinking" || coreState === "loading"
@@ -147,7 +183,7 @@ export function TelemetryRail({
           getSpectrum={getSpectrum}
           gpus={gpus}
           size={168}
-          onClick={onCoreClick}
+          {...coreHandlers}
         />
         <div
           style={{
@@ -170,12 +206,13 @@ export function TelemetryRail({
           </span>
           {loaded.size > 0 && (
             <button
+              type="button"
               className="btn ghost sm"
               onClick={() => void handleUnload()}
-              disabled={busyModel !== null}
+              disabled={Boolean(busyModels.__all__)}
               title="Unload all models to free VRAM"
             >
-              <Trash2 size={11} /> Free All
+              <Trash2 size={11} /> {busyModels.__all__ ? "Freeing..." : "Free All"}
             </button>
           )}
         </div>
@@ -240,12 +277,13 @@ export function TelemetryRail({
                   </div>
                   {gpu.model_id && (
                     <button
+                      type="button"
                       className="btn ghost sm"
                       onClick={() => void handleUnload(gpu.model_id!)}
-                      disabled={busyModel !== null}
+                      disabled={Boolean(busyModels[gpu.model_id!])}
                       style={{ padding: "2px 6px", fontSize: 10, flexShrink: 0 }}
                     >
-                      Unload
+                      {busyModels[gpu.model_id!] ? "..." : "Unload"}
                     </button>
                   )}
                 </div>
@@ -390,12 +428,28 @@ export function TelemetryRail({
         </div>
       )}
 
-      {/* Co-Residency Model Matrix */}
+      {/* Co-Residency Model Matrix — directly controls active J.A.R.V.I.S. & Coding Agent models */}
       <div className="hud-card">
         <div className="hud-label">
-          <span>MODEL CO-RESIDENCY MATRIX</span>
-          <span style={{ fontSize: 9, color: "var(--text-dim)" }}>{models.length} active</span>
+          <span>ACTIVE MODEL ASSIGNMENT</span>
+          <span style={{ fontSize: 9, color: "var(--text-dim)" }}>Click to assign</span>
         </div>
+
+        <div className="telemetry-grid" style={{ marginBottom: 10 }}>
+          <div className="telemetry-cell">
+            <span style={{ color: "var(--cyan)" }}>J.A.R.V.I.S.</span>
+            <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {jarvisModelId}
+            </strong>
+          </div>
+          <div className="telemetry-cell">
+            <span style={{ color: "var(--amber)" }}>CODING AGENT</span>
+            <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {agentModelId}
+            </strong>
+          </div>
+        </div>
+
         {(["SYCL0", "SYCL1", "ALL"] as const).map((group) =>
           grouped[group].length > 0 ? (
             <div key={group} style={{ marginBottom: 9 }}>
@@ -410,12 +464,19 @@ export function TelemetryRail({
               >
                 {group === "ALL"
                   ? "BOTH CARDS (EVICTS SYCL0 + SYCL1)"
-                  : `${group} · ${CARD_ROLES[group] ?? "PINNED"}`}
+                  : group === "SYCL0"
+                    ? "SYCL0 · CLICK FOR J.A.R.V.I.S."
+                    : "SYCL1 · CLICK FOR CODING AGENT"}
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                 {grouped[group].map((m) => {
                   const isLoaded = loaded.has(m.id);
-                  const isActive = activeModelId === m.id;
+                  const isJarvis = jarvisModelId === m.id;
+                  const isAgent = agentModelId === m.id;
+                  const defaultAssign = () => {
+                    if (group === "SYCL1") onAssignAgent(m.id);
+                    else onAssignJarvis(m.id);
+                  };
                   return (
                     <div
                       key={m.id}
@@ -425,13 +486,24 @@ export function TelemetryRail({
                         gap: 7,
                         padding: "6px 8px",
                         borderRadius: 7,
-                        border: `1px solid ${isActive ? "var(--border-bright)" : "rgba(56,232,255,0.1)"}`,
-                        background: isActive ? "rgba(56,232,255,0.11)" : "rgba(4,10,16,0.55)",
+                        border: `1px solid ${
+                          isJarvis
+                            ? "var(--border-bright)"
+                            : isAgent
+                              ? "rgba(245,166,35,0.55)"
+                              : "rgba(56,232,255,0.1)"
+                        }`,
+                        background: isJarvis
+                          ? "rgba(56,232,255,0.12)"
+                          : isAgent
+                            ? "rgba(245,166,35,0.1)"
+                            : "rgba(4,10,16,0.55)",
                       }}
                     >
                       <span className={`hud-dot ${isLoaded ? "emerald" : "off"}`} />
                       <button
-                        onClick={() => onSelectModel(m.id)}
+                        type="button"
+                        onClick={defaultAssign}
                         style={{
                           flex: 1,
                           background: "transparent",
@@ -445,36 +517,71 @@ export function TelemetryRail({
                       >
                         <div
                           style={{
-                            fontSize: 11,
+                            fontSize: 11.5,
                             fontWeight: 600,
-                            color: isActive ? "var(--cyan)" : "var(--text-main)",
+                            color: isJarvis ? "var(--cyan)" : isAgent ? "var(--amber)" : "var(--text-main)",
                             overflow: "hidden",
                             textOverflow: "ellipsis",
                             whiteSpace: "nowrap",
                           }}
                         >
-                          {m.name}
+                          {m.id}
                         </div>
-                        <div style={{ fontFamily: "var(--font-mono)", fontSize: 9, color: "var(--text-muted)" }}>
-                          {m.id} · {m.vram_gb}GB · {(m.slot_context / 1024).toFixed(0)}k ctx
+                        <div style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, color: "var(--text-muted)" }}>
+                          {m.vram_gb}GB · {(m.slot_context / 1024).toFixed(0)}k ctx
                           {m.vision ? " · Vision" : ""}
                         </div>
                       </button>
-                      {isLoaded ? (
-                        <span className="pill emerald" style={{ fontSize: 8, padding: "1px 5px" }}>
-                          HOT
-                        </span>
-                      ) : (
-                        <button
-                          className="btn ghost sm"
-                          onClick={() => void handleLoad(m.id)}
-                          disabled={busyModel !== null}
-                          title="Pre-load model into VRAM"
-                          style={{ padding: "2px 6px", fontSize: 10 }}
-                        >
-                          {busyModel === m.id ? <RefreshCw size={10} /> : "Load"}
-                        </button>
-                      )}
+
+                      <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                        {group === "ALL" ? (
+                          <>
+                            <button
+                              type="button"
+                              className={`btn sm ${isJarvis ? "primary" : "ghost"}`}
+                              style={{ padding: "1px 5px", fontSize: 9 }}
+                              onClick={() => onAssignJarvis(m.id)}
+                              title="Assign to J.A.R.V.I.S."
+                            >
+                              J
+                            </button>
+                            <button
+                              type="button"
+                              className={`btn sm ${isAgent ? "amber" : "ghost"}`}
+                              style={{ padding: "1px 5px", fontSize: 9 }}
+                              onClick={() => onAssignAgent(m.id)}
+                              title="Assign to Coding Agents"
+                            >
+                              A
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            {isJarvis && (
+                              <span className="pill" style={{ fontSize: 8, padding: "1px 5px" }}>
+                                JARVIS
+                              </span>
+                            )}
+                            {isAgent && (
+                              <span className="pill amber" style={{ fontSize: 8, padding: "1px 5px" }}>
+                                AGENT
+                              </span>
+                            )}
+                          </>
+                        )}
+                        {!isLoaded && (
+                          <button
+                            type="button"
+                            className="btn ghost sm"
+                            onClick={() => void handleLoad(m.id)}
+                            disabled={Boolean(busyModels[m.id])}
+                            title="Pre-load model into VRAM"
+                            style={{ padding: "2px 6px", fontSize: 10 }}
+                          >
+                            {busyModels[m.id] ? <RefreshCw size={10} /> : "Load"}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
@@ -495,9 +602,10 @@ export function TelemetryRail({
             const meta = SERVICE_META[svc.name] ?? { label: svc.name, port: "" };
             return (
               <button
+                type="button"
                 key={svc.name}
                 onClick={() => svc.name !== "jarvis" && void handleServiceToggle(svc.name, svc.up)}
-                disabled={busyService === svc.name || svc.name === "jarvis"}
+                disabled={Boolean(busyServices[svc.name]) || svc.name === "jarvis"}
                 style={{
                   display: "flex",
                   alignItems: "center",
@@ -545,7 +653,7 @@ export function TelemetryRail({
                       color: svc.up ? "var(--emerald)" : "var(--text-dim)",
                     }}
                   >
-                    {svc.up ? "UP" : "OFF"}
+                    {busyServices[svc.name] ? "..." : svc.up ? "UP" : "OFF"}
                   </span>
                   {svc.name !== "jarvis" && <Power size={11} style={{ opacity: 0.6 }} />}
                 </span>
@@ -553,52 +661,6 @@ export function TelemetryRail({
             );
           })}
         </div>
-      </div>
-
-      {/* Live llama-swap Log Drawer */}
-      <div className="hud-card" ref={logsCardRef}>
-        <div className="hud-label" style={{ marginBottom: logsOpen ? 8 : 0 }}>
-          <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            <Terminal size={12} /> LLAMA-SWAP LIVE LOGS
-          </span>
-          <div style={{ display: "flex", gap: 4 }}>
-            {logsOpen && logLines.length > 0 && (
-              <button type="button" className="btn ghost sm" onClick={() => setLogLines([])}>
-                Clear
-              </button>
-            )}
-            <button type="button" className="btn sm" onClick={() => setLogsOpen((v) => !v)}>
-              {logsOpen ? "Hide" : "Stream"}
-            </button>
-          </div>
-        </div>
-        {logsOpen && (
-          <pre
-            ref={logsPreRef}
-            style={{
-              margin: 0,
-              minHeight: 110,
-              maxHeight: 220,
-              overflowY: "auto",
-              fontFamily: "var(--font-mono)",
-              fontSize: 10,
-              lineHeight: 1.45,
-              color: "var(--text-muted)",
-              background: "#020509",
-              border: "1px solid rgba(56,232,255,0.12)",
-              padding: 8,
-              borderRadius: 6,
-              whiteSpace: "pre-wrap",
-              wordBreak: "break-word",
-            }}
-          >
-            {logLines.length > 0
-              ? logLines.join("\n")
-              : logConnected
-                ? "Connected — waiting for llama-swap log output..."
-                : "Connecting to llama-swap /logs/stream..."}
-          </pre>
-        )}
       </div>
     </aside>
   );

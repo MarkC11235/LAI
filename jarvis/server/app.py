@@ -9,6 +9,7 @@ import secrets
 import subprocess
 import time
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from pydantic import BaseModel
 from jarvis.server.chat import stream_chat_turn
 from jarvis.server.config import ServerConfig, load_config
 from jarvis.server.db import JarvisDB
+from jarvis.server.metrics import collect_swap_activity
 from jarvis.server.opencode import OpenCodeClient, OpenCodeError
 from jarvis.server.telemetry import TelemetryCollector
 from jarvis.server.tools import ToolRuntime
@@ -57,6 +59,10 @@ class EventHub:
                     yield ": ping\n\n"
         finally:
             self._subscribers.discard(q)
+
+    @property
+    def subscriber_count(self) -> int:
+        return len(self._subscribers)
 
 
 def _load_or_create_secret(secret_file: Path) -> str:
@@ -131,7 +137,31 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     hub = EventHub()
     access_token = _load_or_create_secret(cfg.secret_file)
 
-    app = FastAPI(title="LAI J.A.R.V.I.S. HUD", version="0.1.0")
+    async def _telemetry_broadcaster() -> None:
+        tick = 0
+        while True:
+            if hub.subscriber_count > 0:
+                try:
+                    snap = await asyncio.to_thread(
+                        telemetry.snapshot, include_services=(tick % 3 == 0),
+                    )
+                    hub.publish("telemetry", snap)
+                except Exception:
+                    pass
+                tick += 1
+            await asyncio.sleep(2.0)
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        task = asyncio.create_task(_telemetry_broadcaster())
+        try:
+            yield
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    app = FastAPI(title="LAI J.A.R.V.I.S. HUD", version="0.1.0", lifespan=_lifespan)
     app.state.config = cfg
     app.state.db = db
     app.state.telemetry = telemetry
@@ -224,6 +254,8 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         )
         if not resp.ok:
             raise HTTPException(status_code=502, detail=f"HTTP {resp.status}: {resp.text[:300]}")
+        snap = await asyncio.to_thread(telemetry.snapshot, include_services=True)
+        hub.publish("telemetry", snap)
         return {"ok": True, "model_id": model_id}
 
     @app.post("/api/models/unload")
@@ -232,11 +264,20 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         resp = await asyncio.to_thread(proxy.unload, model_id)
         if resp.status not in (200, 204):
             raise HTTPException(status_code=502, detail=f"HTTP {resp.status}: {resp.text[:300]}")
+        snap = await asyncio.to_thread(telemetry.snapshot, include_services=True)
+        hub.publish("telemetry", snap)
         return {"ok": True, "unloaded": model_id or "all"}
 
     @app.get("/api/telemetry")
     async def get_telemetry() -> dict[str, Any]:
         return await asyncio.to_thread(telemetry.snapshot, include_services=True)
+
+    @app.get("/api/swap/activity")
+    async def get_swap_activity(limit: int = 200, model: str | None = None) -> dict[str, Any]:
+        bounded = max(1, min(limit, 500))
+        return await asyncio.to_thread(
+            collect_swap_activity, cfg.swap_base_url, db, limit=bounded, model_filter=model,
+        )
 
     @app.get("/api/telemetry/stream")
     async def stream_telemetry(request: Request) -> StreamingResponse:
@@ -299,6 +340,11 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         }
         compose_services = {"searxng", "open-webui", "speaches", "jarvis-tts"}
 
+        async def _push_refresh() -> None:
+            await asyncio.sleep(0.5)
+            snap = await asyncio.to_thread(telemetry.snapshot, include_services=True)
+            hub.publish("telemetry", snap)
+
         if name in unit_map:
             proc = await asyncio.to_thread(
                 subprocess.run,
@@ -310,11 +356,13 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             if proc.returncode != 0:
                 msg = proc.stderr.strip() or f"systemctl {action} failed"
                 raise HTTPException(status_code=500, detail=msg)
+            await _push_refresh()
             return {"ok": True, "service": name, "action": action}
 
         if name in compose_services:
             cmd = ["up", "-d", name] if action == "start" else [action, name]
             await asyncio.to_thread(stack.compose_run, paths.COMPOSE_FILE, paths.OPEN_WEBUI_SECRET_FILE, cmd)
+            await _push_refresh()
             return {"ok": True, "service": name, "action": action}
 
         if name == "chatterbox":
@@ -324,18 +372,28 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                 else ["--profile", "chatterbox", action, "jarvis-chatterbox"]
             )
             await asyncio.to_thread(stack.compose_run, paths.COMPOSE_FILE, paths.OPEN_WEBUI_SECRET_FILE, cmd)
+            await _push_refresh()
             return {"ok": True, "service": name, "action": action}
 
-        if name == "ldr" and action == "start":
-            if not os.access(paths.LDR_SCRIPT, os.X_OK):
-                raise HTTPException(status_code=404, detail="bin/ldr not found")
-            subprocess.Popen(
-                [str(paths.LDR_SCRIPT)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            return {"ok": True, "service": "ldr", "action": "start"}
+        if name == "ldr":
+            if action == "start":
+                if not os.access(paths.LDR_SCRIPT, os.X_OK):
+                    raise HTTPException(status_code=404, detail="bin/ldr not found")
+                subprocess.Popen(
+                    [str(paths.LDR_SCRIPT)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+            elif action == "stop":
+                await asyncio.to_thread(
+                    subprocess.run,
+                    ["pkill", "-f", "local_deep_research"],
+                    capture_output=True,
+                    check=False,
+                )
+            await _push_refresh()
+            return {"ok": True, "service": "ldr", "action": action}
 
         raise HTTPException(status_code=400, detail=f"Unsupported service/action: {name}/{action}")
 
@@ -431,7 +489,11 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
 
     @app.get("/api/events/stream")
     async def events_stream() -> StreamingResponse:
-        return StreamingResponse(hub.subscribe(), media_type="text/event-stream")
+        return StreamingResponse(
+            hub.subscribe(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     # --- Shared Human + JARVIS OpenCode Coding Sessions -----------------------
 

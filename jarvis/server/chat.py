@@ -115,6 +115,7 @@ async def stream_chat_turn(
     total_prompt_tokens = 0
     total_completion_tokens = 0
     last_tps: float | None = None
+    last_prefill_tps: float | None = None
     turn_started = time.monotonic()
 
     try:
@@ -162,8 +163,11 @@ async def stream_chat_turn(
                             total_completion_tokens += int(usage.get("completion_tokens") or 0)
 
                         timings = chunk.get("timings")
-                        if isinstance(timings, dict) and timings.get("predicted_per_second"):
-                            last_tps = round(float(timings["predicted_per_second"]), 1)
+                        if isinstance(timings, dict):
+                            if timings.get("predicted_per_second"):
+                                last_tps = round(float(timings["predicted_per_second"]), 1)
+                            if timings.get("prompt_per_second"):
+                                last_prefill_tps = round(float(timings["prompt_per_second"]), 1)
 
                         choices = chunk.get("choices") or []
                         if not choices:
@@ -268,6 +272,7 @@ async def stream_chat_turn(
             "slot_context": slot_context,
             "context_pct": round(100.0 * total_prompt_tokens / max(1, slot_context), 1),
             "tokens_per_sec": last_tps,
+            "prefill_tps": last_prefill_tps,
             "elapsed_s": elapsed_s,
         }
 

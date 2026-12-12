@@ -129,6 +129,7 @@ def test_parser_knows_every_command():
                  ["mcpo"], ["mcpo", "--port", "8003"], ["mcpo", "--install-service"],
                  ["mcpo", "--toggle", "--no-open"],
                  ["jarvis"], ["jarvis", "--port", "3101"], ["jarvis", "--desktop"],
+                 ["jarvis", "--desktop-toggle"],
                  ["jarvis", "--show-secret"], ["jarvis", "--reset-secret"],
                  ["jarvis", "--install-service"], ["jarvis", "--toggle", "--no-open"],
                  ["webui"], ["chat", "--url-only"],
@@ -336,7 +337,7 @@ def test_jarvis_execs_server_and_installs_service(app, tmp_path, monkeypatch):
     monkeypatch.setattr(cli.subprocess, "run", lambda *a, **kw: None)
 
     base = dict(
-        port=3100, desktop=False, show_secret=False,
+        port=3100, desktop=False, desktop_toggle=False, show_secret=False,
         reset_secret=False, install_service=False, toggle=False, no_open=False,
     )
     assert cli.cmd_jarvis(app, argparse.Namespace(**{**base, "install_service": True})) == 0

@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { marked } from "marked";
 import {
   Check,
-  ExternalLink,
   FolderGit2,
   Play,
   RefreshCw,
@@ -25,14 +24,14 @@ interface CodingSessionPanelProps {
   settings: JarvisSettings;
   models: RegistryModel[];
   initialSessionId?: string | null;
-  onOpenInOpenCode: (sessionUrl: string, tailscaleUrl: string) => void;
+  onNotify: (text: string, kind?: "info" | "ok" | "error") => void;
 }
 
 export function CodingSessionPanel({
   settings,
   models,
   initialSessionId,
-  onOpenInOpenCode,
+  onNotify,
 }: CodingSessionPanelProps) {
   const [opencodeUp, setOpencodeUp] = useState(false);
   const [sessions, setSessions] = useState<CodingSessionSummary[]>([]);
@@ -52,36 +51,55 @@ export function CodingSessionPanel({
   // Follow-up control
   const [followUp, setFollowUp] = useState("");
   const [sending, setSending] = useState(false);
+  const [waking, setWaking] = useState(false);
+
+  const selectedIdRef = useRef<string | null>(selectedId);
+  const listInFlightRef = useRef(false);
+  const detailInFlightRef = useRef(false);
+  selectedIdRef.current = selectedId;
+
+  // Sync coding model whenever user switches the SYCL1 Coding Agent model in the right sidebar
+  useEffect(() => {
+    setCodingModel(settings.default_coding_model);
+  }, [settings.default_coding_model]);
 
   useEffect(() => {
     if (initialSessionId) setSelectedId(initialSessionId);
   }, [initialSessionId]);
 
   const refreshList = useCallback(async () => {
+    if (listInFlightRef.current) return;
+    listInFlightRef.current = true;
     try {
       const [sessRes, projRes] = await Promise.all([api.codingSessions(), api.codingProjects()]);
       setOpencodeUp(sessRes.opencode_up);
       setSessions(sessRes.sessions);
       setPermissions(sessRes.permissions);
       setProjects(projRes.projects);
-      if (!projectInput && projRes.projects.length > 0) {
-        setProjectInput(projRes.projects[0].name);
+      if (projRes.projects.length > 0) {
+        setProjectInput((prev) => prev || projRes.projects[0].name);
       }
-      if (!selectedId && sessRes.sessions.length > 0) {
-        setSelectedId(sessRes.sessions[0].id);
+      if (sessRes.sessions.length > 0) {
+        setSelectedId((prev) => prev || sessRes.sessions[0].id);
       }
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      listInFlightRef.current = false;
     }
-  }, [projectInput, selectedId]);
+  }, []);
 
   const refreshDetail = useCallback(async (id: string) => {
+    if (detailInFlightRef.current) return;
+    detailInFlightRef.current = true;
     try {
       const d = await api.codingSessionDetail(id);
       setDetail(d);
     } catch {
       /* session might be offline */
+    } finally {
+      detailInFlightRef.current = false;
     }
   }, []);
 
@@ -89,10 +107,10 @@ export function CodingSessionPanel({
     void refreshList();
     const timer = window.setInterval(() => {
       void refreshList();
-      if (selectedId) void refreshDetail(selectedId);
-    }, 3000);
+      if (selectedIdRef.current) void refreshDetail(selectedIdRef.current);
+    }, 4000);
     return () => clearInterval(timer);
-  }, [refreshList, refreshDetail, selectedId]);
+  }, [refreshList, refreshDetail]);
 
   useEffect(() => {
     if (selectedId) void refreshDetail(selectedId);
@@ -111,10 +129,13 @@ export function CodingSessionPanel({
       const sid = String(res.session_id || "");
       setTaskInput("");
       setNewOpen(false);
+      onNotify("Coding session launched", "ok");
       await refreshList();
       if (sid) setSelectedId(sid);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      onNotify(`Launch failed: ${msg}`, "error");
     } finally {
       setCreating(false);
     }
@@ -126,9 +147,12 @@ export function CodingSessionPanel({
     try {
       await api.sendCodingMessage(selectedId, followUp.trim(), codingModel);
       setFollowUp("");
+      onNotify("Instruction sent to coding agent", "ok");
       await refreshDetail(selectedId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      onNotify(`Send failed: ${msg}`, "error");
     } finally {
       setSending(false);
     }
@@ -137,20 +161,26 @@ export function CodingSessionPanel({
   const handleAbort = async (id: string) => {
     try {
       await api.abortCodingSession(id);
+      onNotify("Coding session aborted", "ok");
       await refreshDetail(id);
       await refreshList();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      onNotify(`Abort failed: ${msg}`, "error");
     }
   };
 
   const handlePermission = async (sid: string, pid: string, decision: "once" | "always" | "reject") => {
     try {
       await api.replyCodingPermission(sid, pid, decision);
+      onNotify(`Permission ${decision}`, "ok");
       await refreshDetail(sid);
       await refreshList();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      onNotify(`Permission reply failed: ${msg}`, "error");
     }
   };
 
@@ -179,14 +209,25 @@ export function CodingSessionPanel({
           <div className="hud-card" style={{ fontSize: 12, color: "var(--text-muted)" }}>
             OpenCode (:4096) is in standby. Starting a new session wakes it automatically on SYCL1.
             <button
+              type="button"
               className="btn sm amber"
               style={{ marginTop: 8, width: "100%" }}
+              disabled={waking}
               onClick={async () => {
-                await api.controlService("opencode", "start");
-                setTimeout(() => void refreshList(), 1200);
+                setWaking(true);
+                onNotify("Starting OpenCode (:4096)...", "info");
+                try {
+                  await api.controlService("opencode", "start");
+                  onNotify("OpenCode started", "ok");
+                  setTimeout(() => void refreshList(), 1200);
+                } catch (err) {
+                  onNotify(`OpenCode start failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+                } finally {
+                  setWaking(false);
+                }
               }}
             >
-              Wake OpenCode Now
+              {waking ? "Starting OpenCode..." : "Wake OpenCode Now"}
             </button>
           </div>
         )}
@@ -359,14 +400,6 @@ export function CodingSessionPanel({
                 <span className={`pill ${detail.status?.type !== "idle" ? "amber" : "emerald"}`}>
                   {detail.status?.type || "idle"}
                 </span>
-                {window.jarvisDesktop && (
-                  <button
-                    className="btn primary sm"
-                    onClick={() => onOpenInOpenCode(detail.local_url, detail.tailscale_url)}
-                  >
-                    <ExternalLink size={12} /> Full OpenCode View
-                  </button>
-                )}
                 <button className="btn danger sm" onClick={() => void handleAbort(selectedId)}>
                   <Square size={11} /> Abort
                 </button>
