@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { renderSafeMarkdown } from "../utils/markdown";
+import { findModelTarget, groupModelsByTarget, resolveEffectiveTargetModels } from "../utils/targets";
 import type {
   CodingPermission,
   CodingSessionDetail,
@@ -194,8 +195,15 @@ export function CodingSessionPanel({
   const [newOpen, setNewOpen] = useState(false);
   const [projectInput, setProjectInput] = useState("");
   const [taskInput, setTaskInput] = useState("");
+  const [selectedTarget, setSelectedTarget] = useState<string>("");
   const [codingModel, setCodingModel] = useState(settings.default_coding_model);
   const [creating, setCreating] = useState(false);
+
+  const targetGroups = useMemo(() => groupModelsByTarget(models), [models]);
+  const effectiveTargets = useMemo(
+    () => resolveEffectiveTargetModels(settings, models),
+    [settings, models],
+  );
 
   // Transcript controls: controlled tool dropdown state + smart auto-scroll
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
@@ -214,10 +222,14 @@ export function CodingSessionPanel({
   const lastScrolledSessionRef = useRef<string | null>(null);
   selectedIdRef.current = selectedId;
 
-  // Sync coding model whenever user switches the SYCL1 Coding Agent model in the right sidebar
+  // Sync coding model whenever user switches machine target or default coding model
   useEffect(() => {
-    setCodingModel(settings.default_coding_model);
-  }, [settings.default_coding_model]);
+    if (selectedTarget && effectiveTargets[selectedTarget]) {
+      setCodingModel(effectiveTargets[selectedTarget]);
+    } else if (!selectedTarget) {
+      setCodingModel(settings.default_coding_model);
+    }
+  }, [selectedTarget, effectiveTargets, settings.default_coding_model]);
 
   useEffect(() => {
     if (initialSessionId) setSelectedId(initialSessionId);
@@ -323,11 +335,17 @@ export function CodingSessionPanel({
         project: projectInput.trim(),
         task: taskInput.trim(),
         model_id: codingModel,
+        target: selectedTarget || undefined,
       });
       const sid = String(res.session_id || "");
       setTaskInput("");
       setNewOpen(false);
-      onNotify("Coding session launched", "ok");
+      onNotify(
+        selectedTarget
+          ? `Coding session launched on ${selectedTarget} (${codingModel})`
+          : `Coding session launched (${codingModel})`,
+        "ok",
+      );
       await refreshList();
       if (sid) setSelectedId(sid);
     } catch (err) {
@@ -344,7 +362,8 @@ export function CodingSessionPanel({
     setSending(true);
     stickToBottomRef.current = true;
     try {
-      await api.sendCodingMessage(selectedId, followUp.trim(), codingModel);
+      const sessionModel = selectedSummary?.model_id || codingModel;
+      await api.sendCodingMessage(selectedId, followUp.trim(), sessionModel);
       setFollowUp("");
       onNotify("Instruction sent to coding agent", "ok");
       await refreshDetail(selectedId);
@@ -510,18 +529,58 @@ export function CodingSessionPanel({
                 </datalist>
               </div>
               <div>
+                <div style={{ fontSize: 10, color: "var(--text-muted)", marginBottom: 4 }}>
+                  Machine / Compute Target
+                </div>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 6 }}>
+                  <button
+                    type="button"
+                    className={`btn sm ${selectedTarget === "" ? "primary" : "ghost"}`}
+                    style={{ fontSize: 10, padding: "2px 7px" }}
+                    onClick={() => {
+                      setSelectedTarget("");
+                      setCodingModel(settings.default_coding_model);
+                    }}
+                  >
+                    Default
+                  </button>
+                  {targetGroups.map((g) => (
+                    <button
+                      type="button"
+                      key={g.id}
+                      className={`btn sm ${selectedTarget === g.id ? (g.isPeer ? "primary" : "amber") : "ghost"}`}
+                      style={{ fontSize: 10, padding: "2px 7px" }}
+                      onClick={() => {
+                        setSelectedTarget(g.id);
+                        if (effectiveTargets[g.id]) setCodingModel(effectiveTargets[g.id]);
+                      }}
+                      title={`Run on ${g.label} (${effectiveTargets[g.id] ?? ""})`}
+                    >
+                      {g.id}
+                    </button>
+                  ))}
+                </div>
                 <div style={{ fontSize: 10, color: "var(--text-muted)", marginBottom: 3 }}>
-                  Model (prefer SYCL1 so SYCL0 JARVIS stays hot)
+                  Model
                 </div>
                 <select
                   className="select"
                   value={codingModel}
-                  onChange={(e) => setCodingModel(e.target.value)}
+                  onChange={(e) => {
+                    const nextModel = e.target.value;
+                    setCodingModel(nextModel);
+                    const tgt = findModelTarget(nextModel, models);
+                    if (tgt) setSelectedTarget(tgt);
+                  }}
                 >
-                  {models.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      [{m.device}] {m.id}
-                    </option>
+                  {targetGroups.map((g) => (
+                    <optgroup key={g.id} label={g.label}>
+                      {g.models.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          [{g.id}] {m.id}
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
               </div>
@@ -625,7 +684,13 @@ export function CodingSessionPanel({
                     {s.model_id && (
                       <span className="coding-meta-chip muted">
                         <Cpu size={10} />
-                        {s.model_id.replace("-mtp", "")}
+                        {(() => {
+                          const tgt = findModelTarget(s.model_id, models);
+                          const short = s.model_id.replace("-mtp", "");
+                          return tgt && !short.toLowerCase().startsWith(`${tgt.toLowerCase()}/`)
+                            ? `${tgt} · ${short}`
+                            : short;
+                        })()}
                       </span>
                     )}
                     {s.updated_at > 0 && (

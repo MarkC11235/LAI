@@ -32,6 +32,173 @@ def _read_str(path: Path) -> str | None:
         return None
 
 
+def is_text_model(model: dict[str, Any]) -> bool:
+    """Return True for chat/coding LLMs (excludes sd.cpp image/video generators)."""
+    return model.get("engine") != "sd.cpp" and model.get("modality") not in ("image", "video")
+
+
+def _norm_token(value: str) -> str:
+    return "".join(ch for ch in value.strip().lower() if ch.isalnum())
+
+
+def effective_target_models(
+    settings: dict[str, Any],
+    models: list[dict[str, Any]],
+) -> dict[str, str]:
+    """Return the effective coding-agent model ID for every compute target with text models.
+
+    Keys are canonical target IDs (e.g. ``"SYCL0"``, ``"SYCL1"``, ``"ALL"``, ``"HP"``).
+    Saved overrides in ``settings["agent_models_by_target"]`` win when they point to an
+    enabled text model on that target; otherwise ``default_coding_model`` (if on that target)
+    or the target's first enabled text model is used.
+    """
+    text_models = [m for m in models if is_text_model(m)]
+    by_target: dict[str, list[dict[str, Any]]] = {}
+    for m in text_models:
+        dev = str(m.get("device") or "ALL").upper()
+        by_target.setdefault(dev, []).append(m)
+
+    raw_overrides = settings.get("agent_models_by_target")
+    overrides: dict[str, str] = {}
+    if isinstance(raw_overrides, dict):
+        for k, v in raw_overrides.items():
+            if isinstance(k, str) and isinstance(v, str) and v.strip():
+                overrides[k.strip().upper()] = v.strip()
+
+    default_coding = str(settings.get("default_coding_model") or "").strip()
+    result: dict[str, str] = {}
+    for target_key, candidates in by_target.items():
+        candidate_ids = {str(m["id"]) for m in candidates}
+        chosen = overrides.get(target_key)
+        if chosen in candidate_ids:
+            result[target_key] = chosen
+        elif default_coding in candidate_ids:
+            result[target_key] = default_coding
+        else:
+            result[target_key] = str(candidates[0]["id"])
+    return result
+
+
+def resolve_target_key(raw_target: str, models: list[dict[str, Any]]) -> str | None:
+    """Resolve a machine or GPU hint (e.g. 'hp', 'mark-HP', 'sycl1', 'c1') to a target ID."""
+    norm = _norm_token(raw_target)
+    if not norm:
+        return None
+
+    text_models = [m for m in models if is_text_model(m)]
+    available_targets = {str(m.get("device") or "ALL").upper() for m in text_models}
+
+    local_aliases = {
+        "sycl0": "SYCL0",
+        "c0": "SYCL0",
+        "gpu0": "SYCL0",
+        "card0": "SYCL0",
+        "b700": "SYCL0",
+        "sycl1": "SYCL1",
+        "c1": "SYCL1",
+        "gpu1": "SYCL1",
+        "card1": "SYCL1",
+        "b701": "SYCL1",
+        "local": "SYCL1",
+        "desktop": "SYCL1",
+        "marksdesktop": "SYCL1",
+        "all": "ALL",
+        "both": "ALL",
+        "dual": "ALL",
+        "dualcard": "ALL",
+    }
+    if norm in local_aliases and local_aliases[norm] in available_targets:
+        return local_aliases[norm]
+
+    # Exact match against device / peer key / peer label
+    for m in text_models:
+        dev = str(m.get("device") or "ALL").upper()
+        tokens = {_norm_token(dev)}
+        if m.get("peer"):
+            tokens.add(_norm_token(str(m["peer"])))
+        if m.get("peer_label"):
+            tokens.add(_norm_token(str(m["peer_label"])))
+        if norm in tokens:
+            return dev
+
+    # Prefix / substring match (e.g. "hpnode" or "mark" -> HP)
+    for m in text_models:
+        dev = str(m.get("device") or "ALL").upper()
+        for candidate in (dev, str(m.get("peer") or ""), str(m.get("peer_label") or "")):
+            cn = _norm_token(candidate)
+            if cn and (norm in cn or cn in norm):
+                return dev
+    return None
+
+
+def resolve_coding_model(
+    settings: dict[str, Any],
+    models: list[dict[str, Any]],
+    *,
+    model: str | None = None,
+    target: str | None = None,
+) -> tuple[str, str | None]:
+    """Resolve (model_id, target_key) for a coding session from explicit model, target, or defaults."""
+    text_models = [m for m in models if is_text_model(m)]
+    by_id = {str(m["id"]): m for m in text_models}
+    eff_targets = effective_target_models(settings, models)
+
+    raw_model = str(model or "").strip()
+    raw_target = str(target or "").strip()
+
+    if raw_model:
+        # Exact match first
+        if raw_model in by_id:
+            dev = str(by_id[raw_model].get("device") or "ALL").upper()
+            return raw_model, dev
+        # If target was also given and raw_model is a bare peer model id, try "<peer>/<model>"
+        if raw_target:
+            resolved_target = resolve_target_key(raw_target, models)
+            if resolved_target:
+                for m in text_models:
+                    dev = str(m.get("device") or "").upper()
+                    if dev == resolved_target and str(m["id"]).endswith(f"/{raw_model}"):
+                        return str(m["id"]), resolved_target
+        # Case-insensitive or bare-suffix unique match on peer models
+        low = raw_model.lower()
+        for mid, m in by_id.items():
+            if mid.lower() == low:
+                return mid, str(m.get("device") or "ALL").upper()
+        suffix_matches = [m for mid, m in by_id.items() if mid.lower().endswith(f"/{low}")]
+        if len(suffix_matches) == 1:
+            m = suffix_matches[0]
+            return str(m["id"]), str(m.get("device") or "ALL").upper()
+        # Preserve unknown explicit model IDs (tests or custom llama-swap entries)
+        return raw_model, (resolve_target_key(raw_target, models) if raw_target else None)
+
+    if raw_target:
+        resolved_target = resolve_target_key(raw_target, models)
+        if not resolved_target or resolved_target not in eff_targets:
+            known = ", ".join(f"{k} ({v})" for k, v in eff_targets.items()) or "none"
+            raise ValueError(f"Unknown compute target '{raw_target}'. Available targets: {known}")
+        return eff_targets[resolved_target], resolved_target
+
+    default_model = str(settings.get("default_coding_model") or "")
+    if default_model in by_id:
+        return default_model, str(by_id[default_model].get("device") or "ALL").upper()
+    return default_model, None
+
+
+def resolve_unload_target(
+    swap_base_url: str,
+    models: list[dict[str, Any]],
+    model_id: str | None,
+) -> tuple[str, str | None]:
+    """Return ``(proxy_url, model_id_for_proxy)`` for unloading a local or peer model."""
+    if not model_id:
+        return swap_base_url, None
+    entry = next((m for m in models if m["id"] == model_id), None)
+    if entry and entry.get("peer") and entry.get("peer_url"):
+        bare = model_id.split("/", 1)[1] if "/" in model_id else model_id
+        return str(entry["peer_url"]).rstrip("/"), bare
+    return swap_base_url, model_id
+
+
 class TelemetryCollector:
     """Samples dual Intel Arc B70 sysfs sensors, host CPU/RAM, and LAI stack state."""
 
@@ -42,6 +209,7 @@ class TelemetryCollector:
         self._energy_prev: dict[str, tuple[float, int]] = {}
         self._cpu_prev: tuple[int, int] | None = None
         self._cached_services: list[dict[str, Any]] = []
+        self._cached_peers: list[dict[str, Any]] = []
         self._cached_tailscale_dns: str | None = None
         self._services_lock = threading.Lock()
 
@@ -54,6 +222,9 @@ class TelemetryCollector:
                 "engine": m.engine,
                 "modality": m.modality,
                 "device": m.device or "ALL",
+                "peer": None,
+                "peer_label": None,
+                "peer_url": None,
                 "vram_gb": m.vram_gb,
                 "context": m.context,
                 "slot_context": m.slot_context,
@@ -66,6 +237,27 @@ class TelemetryCollector:
             }
             for m in reg.active()
         ]
+        for pm in reg.peers:
+            for m in pm.models:
+                models.append({
+                    "id": pm.qualified_id(m),
+                    "name": f"{m.name} · {pm.label}",
+                    "engine": m.engine,
+                    "modality": m.modality,
+                    "device": pm.key.upper(),
+                    "peer": pm.key,
+                    "peer_label": pm.label,
+                    "peer_url": pm.peer.url.rstrip("/"),
+                    "vram_gb": m.vram_gb,
+                    "context": m.context,
+                    "slot_context": m.slot_context,
+                    "max_output": m.max_output,
+                    "vision": m.vision,
+                    "tools": m.tools,
+                    "reasoning_field": m.reasoning_field,
+                    "ttl": m.ttl if m.ttl is not None else reg.settings.idle_ttl_s,
+                    "notes": m.notes,
+                })
         return dict(reg.settings.cards), models
 
     def _discover_intel_cards(self) -> list[Path]:
@@ -299,24 +491,67 @@ class TelemetryCollector:
 
         if include_services or not self._cached_services:
             with self._services_lock:
+                reg_peers = registry.load(paths.registry_file()).peers
                 rows = stack.collect_status(proxy, jarvis_port=self.jarvis_port)
-                if rows:
-                    self._cached_services = [
-                        {
-                            "name": r.name,
-                            "url": r.url,
-                            "up": True if r.name == "jarvis" else r.up,
-                            "detail": r.detail,
-                        }
-                        for r in rows
-                    ]
+                services_list = [
+                    {
+                        "name": r.name,
+                        "url": r.url,
+                        "up": True if r.name == "jarvis" else r.up,
+                        "detail": r.detail,
+                    }
+                    for r in rows
+                ]
+                peer_states: list[dict[str, Any]] = []
+                for pm in reg_peers:
+                    peer_url = pm.peer.url.rstrip("/")
+                    peer_proxy = Proxy(peer_url)
+                    peer_up = peer_proxy.healthy(timeout=1.5)
+                    peer_loaded: list[str] = []
+                    bare_loaded: list[str] = []
+                    if peer_up:
+                        for item in parse_running(peer_proxy.running(timeout=2.0)):
+                            bare = str(item.get("model") or "")
+                            if bare:
+                                bare_loaded.append(bare)
+                                peer_loaded.append(f"{pm.key}/{bare}")
+                    peer_states.append({
+                        "key": pm.key,
+                        "id": pm.key.upper(),
+                        "label": pm.label,
+                        "url": peer_url,
+                        "up": peer_up,
+                        "loaded_models": peer_loaded,
+                    })
+                    services_list.append({
+                        "name": f"peer:{pm.key}",
+                        "url": peer_url,
+                        "up": peer_up,
+                        "detail": (
+                            f"{pm.label} · loaded: {', '.join(bare_loaded)}"
+                            if peer_up and bare_loaded
+                            else f"{pm.label} · idle"
+                            if peer_up
+                            else f"{pm.label} · unreachable"
+                        ),
+                    })
+                if services_list:
+                    self._cached_services = services_list
+                self._cached_peers = peer_states
                 self._cached_tailscale_dns = stack.tailscale_dns_name()
+
+        all_loaded = list(loaded_ids)
+        for peer_info in self._cached_peers:
+            for mid in peer_info.get("loaded_models", []):
+                if mid not in all_loaded:
+                    all_loaded.append(mid)
 
         return {
             "ts": time.time(),
             "swap_up": swap_up,
-            "loaded_models": loaded_ids,
+            "loaded_models": all_loaded,
             "gpus": gpu_cards,
+            "peers": list(self._cached_peers),
             "host": self._sample_host(),
             "services": list(self._cached_services),
             "tailscale_dns": self._cached_tailscale_dns,

@@ -17,7 +17,9 @@ record the failure behind it in docs/findings.md.
 from __future__ import annotations
 
 import enum
+import ipaddress
 import re
+import urllib.parse
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 
@@ -123,6 +125,7 @@ def routing_keys_unique(registry: Registry, host: Host) -> Iterable[Finding]:
 
 def client_defaults_enabled(registry: Registry, host: Host) -> Iterable[Finding]:
     active = {m.id: m for m in registry.active()}
+    peer_models = {pm.qualified_id(m): m for pm in registry.peers for m in pm.models}
     settings = registry.settings
     for setting, model_id in (
         ("default_model", settings.default_model),
@@ -130,9 +133,81 @@ def client_defaults_enabled(registry: Registry, host: Host) -> Iterable[Finding]
     ):
         model = active.get(model_id)
         if model is None:
-            yield error(f"Settings.{setting}={model_id!r} is not an enabled model")
+            if model_id in peer_models:
+                yield warn(
+                    f"Settings.{setting}={model_id!r} is a remote peer model: "
+                    "if that node is offline, opencode cannot start a session"
+                )
+            else:
+                yield error(f"Settings.{setting}={model_id!r} is not an enabled model")
         elif model.modality != "text" or model.engine == "sd.cpp":
             yield error(f"Settings.{setting}={model_id!r} must be a text LLM, not {model.modality!r}")
+
+
+_PEER_KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+_TAILSCALE_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+
+
+def peer_keys_valid(registry: Registry, host: Host) -> Iterable[Finding]:
+    """Peer keys become the `<peer>/` routing prefix and must not contain slashes."""
+    for key in registry.settings.peers:
+        if "/" in key or not _PEER_KEY.fullmatch(key):
+            yield warn(
+                f"peer key {key!r} should be alphanumeric (with optional -/_) and contain no '/'"
+            )
+
+
+def _is_tailnet_host(hostname: str) -> bool:
+    lowered = hostname.rstrip(".").lower()
+    if lowered.endswith(".ts.net"):
+        return True
+    try:
+        return ipaddress.ip_address(lowered) in _TAILSCALE_CGNAT
+    except ValueError:
+        return False
+
+
+def peer_urls_tailnet_https(registry: Registry, host: Host) -> Iterable[Finding]:
+    """Peers should only be reached over Tailscale HTTPS (llama-swap has no default auth)."""
+    for key, peer in registry.settings.peers.items():
+        parsed = urllib.parse.urlparse(peer.url)
+        hostname = parsed.hostname or ""
+        if parsed.scheme != "https" or not hostname or not _is_tailnet_host(hostname):
+            yield warn(
+                f"peer {key!r} url {peer.url!r} is not https:// on *.ts.net or 100.64.0.0/10; "
+                "llama-swap has no built-in auth, so keep peers on private Tailscale HTTPS"
+            )
+
+
+def peer_model_id_collisions(registry: Registry, host: Host) -> Iterable[Finding]:
+    """An unqualified request matching both a local and peer model silently hits the local one."""
+    local_ids = {m.id for m in registry.active()}
+    seen_peer: dict[str, str] = {}
+    for pm in registry.peers:
+        if not pm.models:
+            yield warn(f"peer {pm.key!r} ({pm.peer.registry}) exposes no enabled text models")
+        allow = tuple(pm.peer.models)
+        if allow:
+            selected_ids = {m.id for m in pm.models}
+            for wanted in allow:
+                if wanted not in selected_ids:
+                    yield warn(
+                        f"peer {pm.key!r} allow-list includes {wanted!r}, "
+                        f"which is not an enabled text model in {pm.peer.registry}"
+                    )
+        for model in pm.models:
+            if model.id in local_ids:
+                yield warn(
+                    f"peer {pm.key!r} model {model.id!r} collides with local model {model.id!r}; "
+                    "an unqualified request would silently route to the local model"
+                )
+            elif model.id in seen_peer:
+                yield warn(
+                    f"peer {pm.key!r} model {model.id!r} also exists on peer {seen_peer[model.id]!r}; "
+                    "always address it with its peer prefix"
+                )
+            else:
+                seen_peer[model.id] = pm.key
 
 
 def build_supports_architectures(registry: Registry, host: Host) -> Iterable[Finding]:
@@ -453,6 +528,9 @@ REGISTRY_RULES: tuple[RegistryRule, ...] = (
     cards_declared,
     routing_keys_unique,
     client_defaults_enabled,
+    peer_keys_valid,
+    peer_urls_tailnet_https,
+    peer_model_id_collisions,
     build_supports_architectures,
     ldr_model_enabled,
     opencode_extra_does_not_replace_generated,

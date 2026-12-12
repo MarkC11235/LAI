@@ -188,7 +188,18 @@ media ladder: registered in `/v1/models`, cold load via
 | `qwen38-flash-next-*` | Largest model (both cards + host RAM) | 125B-A6B across both cards; evicts `SYCL0` + `SYCL1`; 82 GB cold load |
 | `z-image-turbo` | Fast daily-driver image generation (`SYCL1`, `sd.cpp`) | 8-step GGUF via `sd-server`; disabled in `models.py` until built & downloaded |
 | `flux1-dev` | Higher-quality image generation (`SYCL1`, `sd.cpp`) | FLUX.1-dev GGUF via `sd-server`; disabled in `models.py` until built & downloaded |
-| `wan22-t2v` | Wan 2.2 video generation (`SYCL1`, `sd.cpp`) | Dual-stage A14B via `sd-server` (`/upstream/wan22-t2v/sdcpp/v1/vid_gen`); disabled until built & downloaded |
+| `wan22-t2v` | Wan 2.2 video generation (`SYCL1`, `sd.cpp`) | Dual-stage A14B via `sd-server` (`/upstream/wan22-t2v/sdcpp/v1/vid_gen`); runs resident on `SYCL1` |
+| `hp/qwen35-9b`, `hp/lfm25-24b` | Remote CUDA compute node (`mark-HP`) | Proxied via `llama-swap` `peers:` over Tailscale HTTPS (`:9443`); 3rd concurrent GPU while `SYCL0`/`SYCL1` are busy |
+
+### Adding a compute node (peer)
+
+To add another PC as a remote `llama-swap` peer (see [compute-nodes-plan.md](compute-nodes-plan.md)):
+
+1. Set up the node's own `hosts/<hostname>.py` registry, `lai check && lai gen && lai service`, mask sleep targets, and publish `:9090` over private Tailscale HTTPS (`tailscale serve --bg --https=9443 http://127.0.0.1:9090`).
+2. Add a `Peer(...)` entry under `Settings.peers` in `models.py` pointing at the node's Tailscale URL and its `hosts/<hostname>.py` registry.
+3. Run `lai check && lai gen --dry-run && lai gen && lai restart`, then `lai smoke <peer>/<model-id>`.
+
+Models on a peer are addressed as `<peer>/<model-id>` (e.g. `hp/qwen35-9b`), and peer reachability appears in `lai ls`, `lai status`, `lai stack status`, and J.A.R.V.I.S. **Systems**.
 
 ## Benchmarking
 

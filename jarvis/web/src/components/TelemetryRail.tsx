@@ -1,14 +1,23 @@
 import { useState } from "react";
-import { Activity, Cpu, Power, RefreshCw, Trash2 } from "lucide-react";
+import { Activity, Cpu, Power, RefreshCw, Server, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { JarvisCore } from "../core/JarvisCore";
-import type { ChatMetrics, CoreState, RegistryModel, TelemetrySnapshot, VoiceMode } from "../types";
+import { groupModelsByTarget, resolveEffectiveTargetModels } from "../utils/targets";
+import type {
+  ChatMetrics,
+  CoreState,
+  JarvisSettings,
+  RegistryModel,
+  TelemetrySnapshot,
+  VoiceMode,
+} from "../types";
 
 interface TelemetryRailProps {
   coreState: CoreState;
   statusLine: string;
   telemetry: TelemetrySnapshot | null;
   models: RegistryModel[];
+  settings: JarvisSettings;
   jarvisModelId: string;
   agentModelId: string;
   voiceMode: VoiceMode;
@@ -20,6 +29,7 @@ interface TelemetryRailProps {
   onToggleMic: () => void;
   onAssignJarvis: (id: string) => void;
   onAssignAgent: (id: string) => void;
+  onAssignTargetAgent: (targetId: string, modelId: string) => void;
   onNotify: (text: string, kind?: "info" | "ok" | "error") => void;
   className?: string;
 }
@@ -47,6 +57,7 @@ export function TelemetryRail({
   statusLine,
   telemetry,
   models,
+  settings,
   jarvisModelId,
   agentModelId,
   voiceMode,
@@ -58,6 +69,7 @@ export function TelemetryRail({
   onToggleMic,
   onAssignJarvis,
   onAssignAgent,
+  onAssignTargetAgent,
   onNotify,
   className = "",
 }: TelemetryRailProps) {
@@ -65,13 +77,12 @@ export function TelemetryRail({
   const [busyServices, setBusyServices] = useState<Record<string, boolean>>({});
 
   const gpus = telemetry?.gpus ?? [];
+  const peers = telemetry?.peers ?? [];
   const loaded = new Set(telemetry?.loaded_models ?? []);
 
-  const grouped: Record<string, RegistryModel[]> = { SYCL0: [], SYCL1: [], ALL: [] };
-  for (const m of models) {
-    const key = m.device === "SYCL0" || m.device === "SYCL1" ? m.device : "ALL";
-    grouped[key].push(m);
-  }
+  const targetGroups = groupModelsByTarget(models, peers);
+  const effectiveTargets = resolveEffectiveTargetModels(settings, models);
+  const localServices = (telemetry?.services ?? []).filter((svc) => !svc.name.startsWith("peer:"));
 
   const setModelBusy = (key: string, val: boolean) => {
     setBusyModels((prev) => {
@@ -312,6 +323,69 @@ export function TelemetryRail({
               </div>
             );
           })}
+
+          {peers.map((peer) => {
+            const resident = peer.loaded_models[0] ?? null;
+            return (
+              <div className="gpu-box" key={peer.id}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                    <span className={`hud-dot ${peer.up ? "emerald" : "off"}`} />
+                    <div style={{ minWidth: 0 }}>
+                      <div
+                        style={{
+                          fontFamily: "var(--font-mono)",
+                          fontSize: 11,
+                          fontWeight: 700,
+                          color: peer.up ? "var(--emerald)" : "var(--text-muted)",
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 5,
+                        }}
+                      >
+                        <Server size={11} />
+                        <span>{peer.id}</span>
+                      </div>
+                      <div style={{ fontSize: 10, color: "var(--text-dim)" }}>
+                        {peer.label} · Remote Compute Node
+                      </div>
+                    </div>
+                  </div>
+                  <span className={`pill ${peer.up ? "emerald" : "muted"}`} style={{ fontSize: 9 }}>
+                    {peer.up ? "ONLINE" : "OFFLINE"}
+                  </span>
+                </div>
+
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 600,
+                        color: resident ? "var(--text-main)" : "var(--text-dim)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {resident || (peer.up ? "Standby (VRAM Free)" : "Unreachable")}
+                    </div>
+                  </div>
+                  {resident && (
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      onClick={() => void handleUnload(resident)}
+                      disabled={Boolean(busyModels[resident])}
+                      style={{ padding: "2px 6px", fontSize: 10, flexShrink: 0 }}
+                    >
+                      {busyModels[resident] ? "..." : "Unload"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
 
@@ -428,14 +502,14 @@ export function TelemetryRail({
         </div>
       )}
 
-      {/* Co-Residency Model Matrix — directly controls active J.A.R.V.I.S. & Coding Agent models */}
+      {/* Per-Machine Model Assignment — controls J.A.R.V.I.S. and per-machine Coding Agent models */}
       <div className="hud-card">
         <div className="hud-label">
           <span>ACTIVE MODEL ASSIGNMENT</span>
-          <span style={{ fontSize: 9, color: "var(--text-dim)" }}>Click to assign</span>
+          <span style={{ fontSize: 9, color: "var(--text-dim)" }}>By machine</span>
         </div>
 
-        <div className="telemetry-grid" style={{ marginBottom: 10 }}>
+        <div className="telemetry-grid" style={{ marginBottom: 8 }}>
           <div className="telemetry-cell">
             <span style={{ color: "var(--cyan)" }}>J.A.R.V.I.S.</span>
             <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -443,40 +517,105 @@ export function TelemetryRail({
             </strong>
           </div>
           <div className="telemetry-cell">
-            <span style={{ color: "var(--amber)" }}>CODING AGENT</span>
+            <span style={{ color: "var(--amber)" }}>DEFAULT AGENT</span>
             <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
               {agentModelId}
             </strong>
           </div>
         </div>
 
-        {(["SYCL0", "SYCL1", "ALL"] as const).map((group) =>
-          grouped[group].length > 0 ? (
-            <div key={group} style={{ marginBottom: 9 }}>
+        {targetGroups.filter((g) => g.id !== "SYCL0" && g.id !== "ALL").length > 0 && (
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: 4,
+              marginBottom: 10,
+            }}
+          >
+            {targetGroups
+              .filter((g) => g.id !== "SYCL0" && g.id !== "ALL")
+              .map((g) => {
+                const assigned = effectiveTargets[g.id];
+                if (!assigned) return null;
+                return (
+                  <span
+                    key={g.id}
+                    className={`pill ${g.isPeer ? "emerald" : "amber"}`}
+                    style={{ fontSize: 9, padding: "2px 6px" }}
+                    title={`Say "do task on ${g.id}" to run ${assigned}`}
+                  >
+                    {g.id}: {assigned}
+                  </span>
+                );
+              })}
+          </div>
+        )}
+
+        {targetGroups.map((group) => {
+          const headerColor =
+            group.tone === "crimson"
+              ? "var(--crimson)"
+              : group.tone === "cyan"
+                ? "var(--cyan)"
+                : group.tone === "emerald"
+                  ? "var(--emerald)"
+                  : "var(--amber)";
+          const targetAssignedId = effectiveTargets[group.id];
+          return (
+            <div key={group.id} style={{ marginBottom: 9 }}>
               <div
                 style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 6,
                   fontFamily: "var(--font-mono)",
                   fontSize: 9,
-                  letterSpacing: "0.1em",
-                  color: group === "ALL" ? "var(--crimson)" : group === "SYCL0" ? "var(--cyan)" : "var(--amber)",
+                  letterSpacing: "0.08em",
+                  color: headerColor,
                   marginBottom: 4,
                 }}
               >
-                {group === "ALL"
-                  ? "BOTH CARDS (EVICTS SYCL0 + SYCL1)"
-                  : group === "SYCL0"
-                    ? "SYCL0 · CLICK FOR J.A.R.V.I.S."
-                    : "SYCL1 · CLICK FOR CODING AGENT"}
+                <span>{group.subtitle}</span>
+                {group.isPeer && group.peerUp !== undefined && (
+                  <span style={{ color: group.peerUp ? "var(--emerald)" : "var(--text-dim)" }}>
+                    {group.peerUp ? "UP" : "OFF"}
+                  </span>
+                )}
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                {grouped[group].map((m) => {
+                {group.models.map((m) => {
                   const isLoaded = loaded.has(m.id);
                   const isJarvis = jarvisModelId === m.id;
-                  const isAgent = agentModelId === m.id;
-                  const defaultAssign = () => {
-                    if (group === "SYCL1") onAssignAgent(m.id);
-                    else onAssignJarvis(m.id);
+                  const isDefaultAgent = agentModelId === m.id;
+                  const isTargetAgent = targetAssignedId === m.id && group.id !== "SYCL0";
+                  const defaultClick = () => {
+                    if (group.id === "SYCL0") onAssignJarvis(m.id);
+                    else if (group.id === "ALL") onAssignJarvis(m.id);
+                    else onAssignTargetAgent(group.id, m.id);
                   };
+                  const borderColor = isJarvis
+                    ? "var(--border-bright)"
+                    : isTargetAgent || isDefaultAgent
+                      ? group.isPeer
+                        ? "rgba(46,229,157,0.55)"
+                        : "rgba(245,166,35,0.55)"
+                      : "rgba(56,232,255,0.1)";
+                  const bgColor = isJarvis
+                    ? "rgba(56,232,255,0.12)"
+                    : isTargetAgent || isDefaultAgent
+                      ? group.isPeer
+                        ? "rgba(46,229,157,0.09)"
+                        : "rgba(245,166,35,0.1)"
+                      : "rgba(4,10,16,0.55)";
+                  const nameColor = isJarvis
+                    ? "var(--cyan)"
+                    : isTargetAgent || isDefaultAgent
+                      ? group.isPeer
+                        ? "var(--emerald)"
+                        : "var(--amber)"
+                      : "var(--text-main)";
                   return (
                     <div
                       key={m.id}
@@ -486,24 +625,14 @@ export function TelemetryRail({
                         gap: 7,
                         padding: "6px 8px",
                         borderRadius: 7,
-                        border: `1px solid ${
-                          isJarvis
-                            ? "var(--border-bright)"
-                            : isAgent
-                              ? "rgba(245,166,35,0.55)"
-                              : "rgba(56,232,255,0.1)"
-                        }`,
-                        background: isJarvis
-                          ? "rgba(56,232,255,0.12)"
-                          : isAgent
-                            ? "rgba(245,166,35,0.1)"
-                            : "rgba(4,10,16,0.55)",
+                        border: `1px solid ${borderColor}`,
+                        background: bgColor,
                       }}
                     >
                       <span className={`hud-dot ${isLoaded ? "emerald" : "off"}`} />
                       <button
                         type="button"
-                        onClick={defaultAssign}
+                        onClick={defaultClick}
                         style={{
                           flex: 1,
                           background: "transparent",
@@ -513,13 +642,17 @@ export function TelemetryRail({
                           minWidth: 0,
                           padding: 0,
                         }}
-                        title={m.notes || m.name}
+                        title={
+                          group.id === "SYCL0"
+                            ? `Click to assign J.A.R.V.I.S. · ${m.notes || m.name}`
+                            : `Click to assign ${group.id} Agent · ${m.notes || m.name}`
+                        }
                       >
                         <div
                           style={{
                             fontSize: 11.5,
                             fontWeight: 600,
-                            color: isJarvis ? "var(--cyan)" : isAgent ? "var(--amber)" : "var(--text-main)",
+                            color: nameColor,
                             overflow: "hidden",
                             textOverflow: "ellipsis",
                             whiteSpace: "nowrap",
@@ -534,7 +667,7 @@ export function TelemetryRail({
                       </button>
 
                       <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                        {group === "ALL" ? (
+                        {group.id === "ALL" ? (
                           <>
                             <button
                               type="button"
@@ -547,7 +680,7 @@ export function TelemetryRail({
                             </button>
                             <button
                               type="button"
-                              className={`btn sm ${isAgent ? "amber" : "ghost"}`}
+                              className={`btn sm ${isDefaultAgent ? "amber" : "ghost"}`}
                               style={{ padding: "1px 5px", fontSize: 9 }}
                               onClick={() => onAssignAgent(m.id)}
                               title="Assign to Coding Agents"
@@ -562,14 +695,50 @@ export function TelemetryRail({
                                 JARVIS
                               </span>
                             )}
-                            {isAgent && (
-                              <span className="pill amber" style={{ fontSize: 8, padding: "1px 5px" }}>
-                                AGENT
+                            {isTargetAgent && (
+                              <span
+                                className={`pill ${group.isPeer ? "emerald" : "amber"}`}
+                                style={{ fontSize: 8, padding: "1px 5px" }}
+                                title={`Assigned coding model for ${group.id}`}
+                              >
+                                {group.id}
                               </span>
+                            )}
+                            {isDefaultAgent ? (
+                              <span
+                                className="pill amber"
+                                style={{ fontSize: 8, padding: "1px 5px" }}
+                                title="Default coding agent when no machine is specified"
+                              >
+                                DEF
+                              </span>
+                            ) : (
+                              group.id !== "SYCL0" && (
+                                <button
+                                  type="button"
+                                  className="btn ghost sm"
+                                  style={{ padding: "1px 5px", fontSize: 8.5 }}
+                                  onClick={() => onAssignAgent(m.id)}
+                                  title="Set as Default Coding Agent (used when no machine is specified)"
+                                >
+                                  DEF
+                                </button>
+                              )
                             )}
                           </>
                         )}
-                        {!isLoaded && (
+                        {isLoaded ? (
+                          <button
+                            type="button"
+                            className="btn ghost sm"
+                            onClick={() => void handleUnload(m.id)}
+                            disabled={Boolean(busyModels[m.id])}
+                            title="Unload model from VRAM"
+                            style={{ padding: "2px 6px", fontSize: 10 }}
+                          >
+                            {busyModels[m.id] ? <RefreshCw size={10} /> : "Unload"}
+                          </button>
+                        ) : (
                           <button
                             type="button"
                             className="btn ghost sm"
@@ -587,8 +756,8 @@ export function TelemetryRail({
                 })}
               </div>
             </div>
-          ) : null,
-        )}
+          );
+        })}
       </div>
 
       {/* LAI Stack Services */}
@@ -598,7 +767,7 @@ export function TelemetryRail({
           <span style={{ fontSize: 9, color: "var(--text-dim)" }}>Click to toggle</span>
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
-          {(telemetry?.services ?? []).map((svc) => {
+          {localServices.map((svc) => {
             const meta = SERVICE_META[svc.name] ?? { label: svc.name, port: "" };
             return (
               <button

@@ -74,6 +74,7 @@ export interface TodoItem {
 export interface JarvisSettings {
   default_model: string;
   default_coding_model: string;
+  agent_models_by_target?: Record<string, string>;
   default_image_model?: string;
   default_video_model?: string;
   projects_root: string;
@@ -96,6 +97,9 @@ export interface RegistryModel {
   engine: string;
   modality?: "text" | "image" | "video";
   device: string;
+  peer?: string | null;
+  peer_label?: string | null;
+  peer_url?: string | null;
   vram_gb: number;
   context: number;
   slot_context: number;
@@ -105,6 +109,15 @@ export interface RegistryModel {
   reasoning_field: string | null;
   ttl: number;
   notes: string;
+}
+
+export interface PeerTelemetry {
+  key: string;
+  id: string;
+  label: string;
+  url: string;
+  up: boolean;
+  loaded_models: string[];
 }
 
 export interface GpuTelemetry {
@@ -134,6 +147,7 @@ export interface TelemetrySnapshot {
   swap_up: boolean;
   loaded_models: string[];
   gpus: GpuTelemetry[];
+  peers?: PeerTelemetry[];
   host: {
     cpu_model: string | null;
     cpu_threads: number | null;

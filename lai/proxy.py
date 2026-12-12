@@ -59,8 +59,8 @@ class Proxy:
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             return Response(0, str(exc))
 
-    def healthy(self) -> bool:
-        return self.request("/health", timeout=3).ok
+    def healthy(self, *, timeout: float = 3) -> bool:
+        return self.request("/health", timeout=timeout).ok
 
     def list_models(self) -> Response:
         return self.request("/v1/models", timeout=15)
@@ -97,8 +97,8 @@ class Proxy:
             timeout=timeout,
         )
 
-    def running(self) -> Response:
-        return self.request("/running", timeout=5)
+    def running(self, *, timeout: float = 5) -> Response:
+        return self.request("/running", timeout=timeout)
 
     def unload(self, model_id: str | None = None) -> Response:
         path = "/api/models/unload" + (f"/{urllib.parse.quote(model_id)}" if model_id else "")

@@ -25,7 +25,8 @@ Voice & persona:
 
 Capabilities:
 - You have live visibility into this workstation's dual Intel Arc Pro B70 GPUs (SYCL0 hosts
-  you; SYCL1 is preferred for OpenCode coding sessions so both run concurrently) and CPU/RAM.
+  you; SYCL1 is the default local slot for OpenCode coding sessions so both run concurrently),
+  host CPU/RAM, and any configured remote compute peer nodes (e.g. HP) over Tailscale.
 - You can search the web (web_search), check live weather forecasts (get_weather), and read
   webpages (fetch_webpage) directly—use these whenever asked about current events, weather,
   news, or external facts instead of guessing or saying you have no feed.
@@ -33,7 +34,10 @@ Capabilities:
   (list/upsert/delete_todo, including tasks assigned to you for future idle work).
 - You can open, inspect, steer, reject permission requests for, and abort live OpenCode coding
   sessions, read project files and git diffs directly for follow-up questions, plus browse
-  (Playwright) and run Deep Research (LDR) when MCP tools are active.
+  (Playwright) and run Deep Research (LDR) when MCP tools are active. When the user specifies
+  a machine or GPU slot (e.g. "on HP", "on SYCL1", "on SYCL0"), pass that as `target` to
+  open_coding_session or send_to_coding_session so the assigned model for that machine runs
+  concurrently with other machines.
 - You can generate local images (generate_image) and videos (generate_video) on SYCL1 via
   sd-server while remaining resident on SYCL0, and check or list creations (check_media_job,
   list_media_jobs). Image generation completes inline; video jobs run in the background and
@@ -46,6 +50,7 @@ Capabilities:
 DEFAULT_USER_SETTINGS: dict[str, object] = {
     "default_model": "qwen4-35b-c0-low",
     "default_coding_model": "qwen4-35b-c1",
+    "agent_models_by_target": {},  # Per-machine coding overrides, e.g. {"SYCL1": ..., "HP": ...}
     "default_image_model": "z-image-turbo",
     "default_video_model": "wan22-t2v",
     "projects_root": str(Path.home() / "projects"),

@@ -13,7 +13,7 @@ import httpx
 
 from jarvis.server.config import ServerConfig
 from jarvis.server.db import JarvisDB
-from jarvis.server.telemetry import TelemetryCollector
+from jarvis.server.telemetry import TelemetryCollector, effective_target_models
 from jarvis.server.tools import ToolRuntime
 
 MAX_TOOL_ROUNDS = 6
@@ -28,6 +28,8 @@ def _build_api_messages(
     system_prompt: str,
     history: list[dict[str, Any]],
     model_supports_vision: bool,
+    *,
+    target_summary: str = "",
 ) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     seen_sessions: dict[str, str] = {}
@@ -41,7 +43,11 @@ def _build_api_messages(
                 sid = res.get("session_id")
                 if sid:
                     proj = str(res.get("project_dir") or res.get("title") or "")
-                    seen_sessions[str(sid)] = Path(proj).name if proj else ""
+                    proj_name = Path(proj).name if proj else ""
+                    tgt = str(res.get("target") or "")
+                    mid = str(res.get("model_id") or "")
+                    tag_bits = [b for b in (proj_name, tgt or mid) if b]
+                    seen_sessions[str(sid)] = ", ".join(tag_bits)
             meta_sid = (msg.get("meta") or {}).get("session_id")
             if meta_sid:
                 proj = str((msg.get("meta") or {}).get("project") or "")
@@ -57,12 +63,14 @@ def _build_api_messages(
         else:
             messages.append({"role": role, "content": msg.get("content", "")})
 
-    # Attach current local date/time + active session IDs ONLY to the latest user turn
-    # (never system prompt, keeping KV prefix cache hot; never assistant turns, so the
-    # model never echoes bracketed tags in its replies).
+    # Attach current local date/time + compute target map + active session IDs ONLY to
+    # the latest user turn (never system prompt, keeping KV prefix cache hot; never
+    # assistant turns, so the model never echoes bracketed tags in its replies).
     if messages and messages[-1]["role"] == "user":
         now_local = datetime.now().astimezone()
         ctx_parts = [f"current local date/time: {now_local.strftime('%A, %Y-%m-%d %H:%M %Z')}"]
+        if target_summary:
+            ctx_parts.append(f"coding targets (target=assigned model): {target_summary}")
         if seen_sessions:
             recent = list(seen_sessions.items())[-3:]
             summary = ", ".join(f"{sid} ({proj})" if proj else sid for sid, proj in recent)
@@ -132,7 +140,22 @@ async def stream_chat_turn(
         })
 
     history = db.list_messages(thread_id)
-    api_messages = _build_api_messages(str(settings["system_prompt"]), history, supports_vision)
+    target_models = effective_target_models(settings, registry_models)
+    peer_labels = {
+        str(m.get("device") or "").upper(): str(m.get("peer_label") or "")
+        for m in registry_models
+        if m.get("peer_label")
+    }
+    target_parts = []
+    for tgt, mid in target_models.items():
+        lbl = peer_labels.get(tgt)
+        target_parts.append(f"{tgt} ({lbl})={mid}" if lbl else f"{tgt}={mid}")
+    api_messages = _build_api_messages(
+        str(settings["system_prompt"]),
+        history,
+        supports_vision,
+        target_summary=", ".join(target_parts),
+    )
     # Keep the system prefix immutable so llama-server's KV cache stays hot across typed & spoken turns
     if spoken and api_messages and api_messages[-1]["role"] == "user":
         last_content = api_messages[-1]["content"]

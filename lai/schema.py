@@ -35,6 +35,25 @@ LOAD_MODES: tuple[str, ...] = ("none", "mmap", "mlock", "mmap+mlock", "dio")
 
 
 @dataclass(frozen=True)
+class Peer:
+    """A remote llama-swap compute node proxied by this machine's llama-swap.
+
+    The main box reads the peer's own registry (`registry`, relative to repo root)
+    so context limits, vision, reasoning fields, and output caps come from one
+    definition and cannot drift.
+    """
+
+    url: str
+    """Remote llama-swap base URL (e.g. 'https://mark-hp.<tailnet>.ts.net:9443')."""
+    registry: str
+    """Path to the peer's registry file, relative to repo root (e.g. 'hosts/mark-HP.py')."""
+    models: tuple[str, ...] = ()
+    """Optional allow-list of model ids on the peer; empty takes every enabled text model."""
+    label: str = ""
+    """Optional display label for clients (defaults to the registry filename stem, e.g. 'mark-HP')."""
+
+
+@dataclass(frozen=True)
 class Settings:
     """Machine-level configuration shared by every model."""
 
@@ -80,6 +99,10 @@ class Settings:
     """Deep-merged into the generated opencode.json: `mcp`, `permission`, ...
     Anything added by hand to the installed file is lost on the next `lai gen`,
     so it belongs here instead."""
+
+    # --- compute peers ----------------------------------------------------------
+    peers: dict[str, Peer] = field(default_factory=dict)
+    """Remote llama-swap compute nodes keyed by short peer id (e.g. 'hp')."""
 
     @property
     def base_url(self) -> str:

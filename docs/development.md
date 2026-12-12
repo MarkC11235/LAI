@@ -44,8 +44,8 @@ models.py        SETTINGS and MODELS (the fallback registry)
 hosts/*.py       per-machine registries, same shape; paths.registry_file() picks one
 
 lai/
-  schema.py      Settings, Model, allowed values. No I/O.
-  registry.py    load(models.py) -> Registry; active(), get(), pinned_to()
+  schema.py      Settings, Peer, Model, allowed values. No I/O.
+  registry.py    load(models.py) -> Registry (with resolved peers); active(), get(), resolve(), pinned_to()
   host.py        Host: find() weights, exists(), read_text(), llama_build()
   checks.py      Finding, Severity; rule functions; REGISTRY_RULES, COMMON_RULES, ENGINE_RULES
   render.py      artifacts(); llama-server args; llama-swap YAML and matrix router;

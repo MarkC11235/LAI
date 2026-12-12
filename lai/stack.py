@@ -15,9 +15,10 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from lai import LaiError
 from lai.proxy import Proxy, parse_running
@@ -51,6 +52,7 @@ def collect_status(
     opencode_port: int = 4096,
     mcpo_port: int = 8002,
     jarvis_port: int = 3100,
+    peers: Sequence[Any] = (),
     probe: Callable[[str], bool] = probe_http,
 ) -> list[ServiceStatus]:
     """Probe llama-swap and every companion loopback service."""
@@ -72,6 +74,16 @@ def collect_status(
     rows = [ServiceStatus("llama-swap", f"http://{host}:{listen_port}", swap_up, swap_detail)]
     for name, display_url, health_url in checks:
         rows.append(ServiceStatus(name, display_url, probe(health_url)))
+    for pm in peers:
+        peer_url = pm.peer.url.rstrip("/")
+        peer_proxy = Proxy(peer_url)
+        up = probe(f"{peer_url}/health")
+        if up:
+            peer_loaded = [item.get("model", "?") for item in parse_running(peer_proxy.running())]
+            detail = f"loaded: {', '.join(peer_loaded)}" if peer_loaded else "idle"
+        else:
+            detail = "unreachable"
+        rows.append(ServiceStatus(f"peer:{pm.key}", peer_url, up, detail))
     return rows
 
 

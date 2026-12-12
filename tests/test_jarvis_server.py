@@ -760,3 +760,265 @@ def test_media_jobs_endpoints_and_tools(tmp_path: Path, monkeypatch):
     assert not saved_path.exists()
     assert client.get(f"/api/media/{img_res['job_id']}", headers=headers).status_code == 404
 
+
+def test_per_machine_target_model_resolution_and_coding_dispatch(tmp_path: Path, monkeypatch):
+    import asyncio
+
+    from jarvis.server.chat import _build_api_messages
+    from jarvis.server.telemetry import (
+        effective_target_models,
+        resolve_coding_model,
+        resolve_target_key,
+        resolve_unload_target,
+    )
+    from jarvis.server.tools import coding
+
+    hp_url = "https://mark-hp.tail2503b4.ts.net:9443"
+    sample_models = [
+        {"id": "qwen4-35b-c0-low", "engine": "llama.cpp", "modality": "text", "device": "SYCL0"},
+        {"id": "qwen4-35b-c1", "engine": "llama.cpp", "modality": "text", "device": "SYCL1"},
+        {"id": "qwen4-35b-c1-low", "engine": "llama.cpp", "modality": "text", "device": "SYCL1"},
+        {"id": "z-image-turbo", "engine": "sd.cpp", "modality": "image", "device": "SYCL1"},
+        {
+            "id": "hp/lfm25-24b",
+            "engine": "llama.cpp",
+            "modality": "text",
+            "device": "HP",
+            "peer": "hp",
+            "peer_label": "mark-HP",
+            "peer_url": hp_url,
+        },
+        {
+            "id": "hp/qwen35-9b",
+            "engine": "llama.cpp",
+            "modality": "text",
+            "device": "HP",
+            "peer": "hp",
+            "peer_label": "mark-HP",
+            "peer_url": hp_url,
+        },
+    ]
+
+    settings = {
+        "default_coding_model": "qwen4-35b-c1",
+        "agent_models_by_target": {"HP": "hp/qwen35-9b"},
+    }
+    eff = effective_target_models(settings, sample_models)
+    assert eff == {
+        "SYCL0": "qwen4-35b-c0-low",
+        "SYCL1": "qwen4-35b-c1",
+        "HP": "hp/qwen35-9b",
+    }
+
+    assert resolve_target_key("hp", sample_models) == "HP"
+    assert resolve_target_key("mark-HP", sample_models) == "HP"
+    assert resolve_target_key("sycl1", sample_models) == "SYCL1"
+    assert resolve_target_key("c0", sample_models) == "SYCL0"
+
+    assert resolve_coding_model(settings, sample_models, target="HP") == ("hp/qwen35-9b", "HP")
+    assert resolve_coding_model(settings, sample_models, target="sycl1") == ("qwen4-35b-c1", "SYCL1")
+    bare_hp = resolve_coding_model(settings, sample_models, model="qwen35-9b", target="hp")
+    assert bare_hp == ("hp/qwen35-9b", "HP")
+    assert resolve_coding_model(settings, sample_models) == ("qwen4-35b-c1", "SYCL1")
+
+    with pytest.raises(ValueError, match="Available targets"):
+        resolve_coding_model(settings, sample_models, target="nonexistent-box")
+
+    # Peer unload resolves to peer URL + bare model ID; local stays on local proxy
+    assert resolve_unload_target("http://127.0.0.1:9090", sample_models, "hp/qwen35-9b") == (
+        "https://mark-hp.tail2503b4.ts.net:9443",
+        "qwen35-9b",
+    )
+    assert resolve_unload_target("http://127.0.0.1:9090", sample_models, "qwen4-35b-c1") == (
+        "http://127.0.0.1:9090",
+        "qwen4-35b-c1",
+    )
+
+    # Dynamic chat internal context carries target map without mutating system prompt
+    msgs = _build_api_messages(
+        "SYS",
+        [{"role": "user", "content": "Run tests on HP"}],
+        model_supports_vision=False,
+        target_summary="SYCL1=qwen4-35b-c1, HP (mark-HP)=hp/qwen35-9b",
+    )
+    assert msgs[0]["content"] == "SYS"
+    assert "HP (mark-HP)=hp/qwen35-9b" in msgs[1]["content"]
+
+    # open_coding_session + send_to_coding_session route by target
+    proj = tmp_path / "projects" / "LAI"
+    proj.mkdir(parents=True)
+    db = JarvisDB(tmp_path / "jarvis.db")
+    db.update_settings({
+        "projects_root": str(tmp_path / "projects"),
+        "default_coding_model": "qwen4-35b-c1",
+        "agent_models_by_target": {"HP": "hp/qwen35-9b", "SYCL1": "qwen4-35b-c1-low"},
+    })
+
+    class FakeOpenCode:
+        def __init__(self) -> None:
+            self.prompts: list[tuple[str, str | None]] = []
+
+        @staticmethod
+        def resolve_project_dir(project: str, root: str) -> str:
+            return str(Path(root) / project)
+
+        async def ensure_running(self) -> bool:
+            return True
+
+        async def create_session(self, directory: str, title: str | None = None) -> dict:
+            return {"id": f"ses_{len(self.prompts) + 1}", "title": title or "s"}
+
+        async def send_prompt(self, sid: str, prompt: str, *, directory=None, model_id=None, async_mode=True):
+            self.prompts.append((sid, model_id))
+            return {"accepted": True}
+
+        async def get_session_detail(self, sid: str, directory=None):
+            return {"messages": []}
+
+        @staticmethod
+        def external_session_url(sid: str, *, use_tailscale: bool = False) -> str:
+            return f"http://127.0.0.1:4096/session/{sid}"
+
+    oc = FakeOpenCode()
+    res_hp = asyncio.run(coding.open_coding_session(
+        db, oc, {"project": "LAI", "task": "run checks", "target": "HP"}, registry_models=sample_models,
+    ))
+    assert res_hp["model_id"] == "hp/qwen35-9b"
+    assert res_hp["target"] == "HP"
+
+    res_c1 = asyncio.run(coding.open_coding_session(
+        db, oc, {"project": "LAI", "task": "fix css", "target": "SYCL1"}, registry_models=sample_models,
+    ))
+    assert res_c1["model_id"] == "qwen4-35b-c1-low"
+    assert res_c1["target"] == "SYCL1"
+
+    res_send = asyncio.run(coding.send_to_coding_session(
+        db,
+        oc,
+        {"session_id": res_c1["session_id"], "prompt": "continue on HP", "target": "hp"},
+        registry_models=sample_models,
+    ))
+    assert res_send["model_id"] == "hp/qwen35-9b"
+    assert res_send["target"] == "HP"
+    assert oc.prompts == [
+        ("ses_1", "hp/qwen35-9b"),
+        ("ses_2", "qwen4-35b-c1-low"),
+        ("ses_2", "hp/qwen35-9b"),
+    ]
+
+
+def test_peer_model_load_and_unload_endpoints(tmp_path: Path, monkeypatch):
+    fastapi_tc = pytest.importorskip("fastapi.testclient")
+
+    from jarvis.server.app import create_app
+    from lai.proxy import Proxy, Response
+
+    cfg = ServerConfig(
+        host="127.0.0.1",
+        port=3100,
+        db_path=tmp_path / "jarvis.db",
+        secret_file=tmp_path / "jarvis.secret",
+        opencode_password_file=tmp_path / "opencode.password",
+        swap_base_url="http://127.0.0.1:9090",
+        speaches_url="http://127.0.0.1:8001",
+        jarvis_tts_url="http://127.0.0.1:8003",
+        chatterbox_url="http://127.0.0.1:8004",
+        mcpo_url="http://127.0.0.1:8002",
+        searxng_url="http://127.0.0.1:8888",
+        opencode_url="http://127.0.0.1:4096",
+        ldr_url="http://127.0.0.1:5000",
+        webui_url="http://127.0.0.1:3000",
+        web_dist_dir=tmp_path / "dist",
+    )
+    app = create_app(cfg)
+    sample_models = [
+        {
+            "id": "hp/qwen35-9b",
+            "name": "Qwen3.5-9B · mark-HP",
+            "engine": "llama.cpp",
+            "modality": "text",
+            "device": "HP",
+            "peer": "hp",
+            "peer_label": "mark-HP",
+            "peer_url": "https://mark-hp.tail2503b4.ts.net:9443",
+        },
+    ]
+    monkeypatch.setattr(app.state.telemetry, "load_registry_models", lambda: ({}, sample_models))
+    monkeypatch.setattr(
+        app.state.telemetry,
+        "snapshot",
+        lambda include_services=True: {
+            "ts": 0.0,
+            "swap_up": True,
+            "loaded_models": [],
+            "gpus": [],
+            "peers": [],
+            "host": {},
+            "services": [],
+            "tailscale_dns": None,
+        },
+    )
+
+    calls: list[tuple[str, str, str | None]] = []
+
+    def fake_chat(self, model_id, messages, **kwargs):
+        calls.append(("chat", self.base_url, model_id))
+        return Response(200, '{"choices":[]}')
+
+    def fake_unload(self, model_id=None, **kwargs):
+        calls.append(("unload", self.base_url, model_id))
+        return Response(200, "ok")
+
+    monkeypatch.setattr(Proxy, "chat", fake_chat)
+    monkeypatch.setattr(Proxy, "unload", fake_unload)
+
+    client = fastapi_tc.TestClient(app)
+    headers = {"Authorization": f"Bearer {app.state.access_token}"}
+
+    # Path parameter with slash (hp/qwen35-9b) matches and loads via local llama-swap
+    r_load = client.post("/api/models/hp/qwen35-9b/load", headers=headers)
+    assert r_load.status_code == 200
+    assert r_load.json()["model_id"] == "hp/qwen35-9b"
+
+    # Unload forwards directly to the remote peer's proxy with the bare model ID
+    r_unload = client.post("/api/models/unload?model_id=hp/qwen35-9b", headers=headers)
+    assert r_unload.status_code == 200
+    assert calls == [
+        ("chat", "http://127.0.0.1:9090", "hp/qwen35-9b"),
+        ("unload", "https://mark-hp.tail2503b4.ts.net:9443", "qwen35-9b"),
+    ]
+
+
+def test_telemetry_snapshot_probes_peers_via_proxy(monkeypatch):
+    from jarvis.server.telemetry import TelemetryCollector
+    from lai import stack
+    from lai.proxy import Proxy, Response
+
+    monkeypatch.setattr(stack, "collect_status", lambda *a, **kw: [])
+    monkeypatch.setattr(stack, "tailscale_dns_name", lambda: None)
+
+    def fake_request(self, path: str, *, method: str = "GET", body=None, timeout: float = 30):
+        if "mark-hp" in self.base_url:
+            if path == "/health":
+                return Response(200, "OK")
+            if path == "/running":
+                return Response(200, '{"running":[{"model":"qwen35-9b"}]}')
+        if path == "/health":
+            return Response(200, "OK")
+        if path == "/running":
+            return Response(200, '{"running":[{"model":"qwen4-35b-c0-low"}]}')
+        return Response(404, "")
+
+    monkeypatch.setattr(Proxy, "request", fake_request)
+
+    collector = TelemetryCollector("http://127.0.0.1:9090")
+    snap = collector.snapshot(include_services=True)
+    assert snap["swap_up"] is True
+    assert "qwen4-35b-c0-low" in snap["loaded_models"]
+    assert "hp/qwen35-9b" in snap["loaded_models"]
+    hp_peer = next(p for p in snap["peers"] if p["key"] == "hp")
+    assert hp_peer["up"] is True
+    assert hp_peer["loaded_models"] == ["hp/qwen35-9b"]
+
+
+

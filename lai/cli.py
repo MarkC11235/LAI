@@ -85,7 +85,11 @@ def cmd_ls(app: App, args: argparse.Namespace) -> int:
     """Every registered model: file present, card, state, per-request context."""
     reg = app.registry
     loaded = {item.get("model") for item in parse_running(app.proxy.running())}
-    width = max(len(m.id) for m in reg.models) + 2
+    width = max(
+        [len(m.id) for m in reg.models]
+        + [len(pm.qualified_id(m)) for pm in reg.peers for m in pm.models]
+        + [2]
+    ) + 2
 
     header = f"{'ID':<{width}}{'CTX':>8}{'VRAM':>7}  {'CARD':<7}{'FILE':<6}{'STATE':<8}NAME"
     print(f"{term.BOLD}{header}{term.RESET}")
@@ -111,6 +115,31 @@ def cmd_ls(app: App, args: argparse.Namespace) -> int:
         print(term.DIM + "co-resident: " + " + ".join(f"one of {card} [{', '.join(ids)}]"
                                                       for card, ids in populated) + term.RESET)
     print(f"{term.DIM}models on 'all' cards run alone{term.RESET}")
+
+    if reg.peers:
+        print(f"\n{term.BOLD}PEERS{term.RESET}")
+        for pm in reg.peers:
+            peer_url = pm.peer.url.rstrip("/")
+            peer_proxy = Proxy(peer_url)
+            up = peer_proxy.healthy()
+            peer_loaded = {
+                item.get("model") for item in parse_running(peer_proxy.running())
+            } if up else set()
+            badge = _cell("up", 6, term.GREEN) if up else _cell("down", 6, term.RED)
+            print(f"  {term.BOLD}{pm.key}{term.RESET} ({pm.label})  {badge} {term.DIM}{peer_url}{term.RESET}")
+            for model in pm.models:
+                qid = pm.qualified_id(model)
+                if not up:
+                    state, colour = "down", term.RED
+                elif model.id in peer_loaded:
+                    state, colour = "LOADED", term.GREEN
+                else:
+                    state, colour = "idle", term.DIM
+                print(
+                    f"  {qid:<{width}}{model.slot_context:>8}{model.vram_gb:>6.0f}G  "
+                    f"{pm.key:<7}{_cell('peer', 6, term.DIM)}{_cell(state, 8, colour)}"
+                    f"{model.name} · {pm.label}"
+                )
     return 0
 
 def _say_registry(app: App) -> None:
@@ -188,7 +217,17 @@ def cmd_status(app: App, args: argparse.Namespace) -> int:
         print(f"{term.RED}down{term.RESET} {app.proxy.base_url}")
         return 1
     print(f"{term.GREEN}up{term.RESET}   {app.proxy.base_url}  ({app.service.manager()})")
-    return cmd_ps(app, args)
+    rc = cmd_ps(app, args)
+    for pm in app.registry.peers:
+        peer_url = pm.peer.url.rstrip("/")
+        peer_proxy = Proxy(peer_url)
+        if peer_proxy.healthy():
+            loaded = [item.get("model", "?") for item in parse_running(peer_proxy.running())]
+            detail = f"loaded: {', '.join(loaded)}" if loaded else "idle"
+            print(f"{term.GREEN}peer{term.RESET} {pm.key:<8} {peer_url}  {term.DIM}({detail}){term.RESET}")
+        else:
+            print(f"{term.RED}peer{term.RESET} {pm.key:<8} {peer_url}  {term.DIM}(unreachable){term.RESET}")
+    return rc
 
 
 def cmd_ps(app: App, args: argparse.Namespace) -> int:
@@ -250,7 +289,7 @@ def cmd_logs(app: App, args: argparse.Namespace) -> int:
 
 def cmd_load(app: App, args: argparse.Namespace) -> int:
     app.require_proxy()
-    model = app.registry.get(args.model)
+    model, _peer = app.registry.resolve(args.model)
     term.info(f"loading {model.id} ({model.vram_gb:.0f} GB): a cold load takes a while")
     started = time.monotonic()
     if model.engine == "sd.cpp":
@@ -271,8 +310,14 @@ def cmd_load(app: App, args: argparse.Namespace) -> int:
 def cmd_unload(app: App, args: argparse.Namespace) -> int:
     app.require_proxy()
     if args.model:
-        app.registry.get(args.model)  # fail on a typo before asking the proxy
-    response = app.proxy.unload(args.model)
+        _model, peer = app.registry.resolve(args.model)
+        if peer is not None:
+            raw_id = args.model.split("/", 1)[1]
+            response = Proxy(peer.peer.url.rstrip("/")).unload(raw_id)
+        else:
+            response = app.proxy.unload(args.model)
+    else:
+        response = app.proxy.unload(None)
     if response.status in (200, 204):
         term.info(f"unloaded {args.model or 'all models'}")
         return 0
@@ -288,7 +333,11 @@ def cmd_run(app: App, args: argparse.Namespace) -> int:
     exited prematurely". This is the same command with nothing redirected, so
     the real error reaches the terminal.
     """
-    model = app.registry.get(args.model)
+    model, peer = app.registry.resolve(args.model)
+    if peer is not None:
+        raise LaiError(
+            f"{args.model} is a remote peer model on {peer.label}; run `lai run` on that node instead"
+        )
     if args.port == app.registry.settings.listen_port:
         raise LaiError(f"port {args.port} is llama-swap's own listen port")
     argv = foreground_argv(app, model, args.port)
@@ -357,11 +406,13 @@ def cmd_env(app: App, args: argparse.Namespace) -> int:
 
 def cmd_smoke(app: App, args: argparse.Namespace) -> int:
     app.require_proxy()
+    model, peer = app.registry.resolve(args.model)
     context = smoke.SmokeContext(
-        model=app.registry.get(args.model),
+        model=model,
         settings=app.registry.settings,
         proxy=app.proxy,
         prefill_timeout_s=args.timeout,
+        is_peer=peer is not None,
     )
     return 0 if smoke.run(context) else 1
 
@@ -766,6 +817,7 @@ def _print_stack_status(app: App) -> int:
         opencode_port=DEFAULT_OPENCODE_PORT,
         mcpo_port=DEFAULT_MCPO_PORT,
         jarvis_port=DEFAULT_JARVIS_PORT,
+        peers=app.registry.peers,
     )
     print(f"{term.BOLD}{'SERVICE':<14}{'STATE':<8}{'LOCAL URL':<26}DETAIL{term.RESET}")
     for row in rows:

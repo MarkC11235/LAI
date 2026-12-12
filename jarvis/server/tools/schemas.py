@@ -11,8 +11,9 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
             "name": "open_coding_session",
             "description": (
                 "Open a new OpenCode coding session for a project directory and dispatch an initial task. "
-                "Automatically starts OpenCode if down and defaults to the configured SYCL1 coding model "
-                "so JARVIS on SYCL0 stays resident concurrently."
+                "Automatically starts OpenCode if down. Pass `target` whenever the user specifies a "
+                "machine or GPU slot (e.g. 'HP', 'SYCL1', 'SYCL0', 'ALL') so it uses that machine's "
+                "assigned coding model concurrently. Otherwise uses settings.default_coding_model."
             ),
             "parameters": {
                 "type": "object",
@@ -28,10 +29,18 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
                         "type": "string",
                         "description": "Clear engineering task prompt for the OpenCode coding agent.",
                     },
+                    "target": {
+                        "type": "string",
+                        "description": (
+                            "Optional compute target / machine (e.g. 'HP', 'SYCL1', 'SYCL0', 'ALL'). "
+                            "Resolves to the coding model assigned to that machine/slot."
+                        ),
+                    },
                     "model": {
                         "type": "string",
                         "description": (
-                            "Optional LAI model routing key (defaults to settings.default_coding_model)."
+                            "Optional explicit LAI model routing key override (e.g. 'hp/qwen35-9b' or "
+                            "'qwen4-35b-c1'). Overrides `target` when provided."
                         ),
                     },
                     "title": {
@@ -94,6 +103,13 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
                     "prompt": {
                         "type": "string",
                         "description": "Follow-up instruction preserving user specifics.",
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": (
+                            "Optional compute target / machine (e.g. 'HP', 'SYCL1') to switch the "
+                            "follow-up to that machine's assigned model."
+                        ),
                     },
                     "model": {"type": "string", "description": "Optional LAI model routing key override."},
                 },

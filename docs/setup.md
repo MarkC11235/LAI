@@ -417,6 +417,33 @@ Run these in order — each script checks prerequisites created by the previous 
 
 ---
 
+## 12. Adding a remote compute node (optional)
+
+Any secondary Linux PC (e.g. `mark-HP` with NVIDIA CUDA, or `mark-Victus`) can
+join as a compute-only peer proxied behind the main box's `llama-swap` (`:9090`):
+
+1. Clone `~/projects/LAI`, build `llama-server` for that host's GPU, install
+   `llama-swap` (v249+ with `peers:` support), and download weights matching
+   `hosts/<hostname>.py`.
+2. Bring up the node's proxy and verify it locally:
+   ```bash
+   lai check && lai gen && lai service
+   sudo loginctl enable-linger "$USER"
+   lai smoke <model-id>
+   ```
+3. Publish loopback `:9090` over private Tailscale HTTPS (never `funnel`) and
+   mask sleep targets so the node stays awake:
+   ```bash
+   bash ~/projects/LAI/host-setup/03-install-tailscale.sh
+   sudo tailscale up && sudo tailscale set --operator="$USER"
+   tailscale serve --bg --https=9443 http://127.0.0.1:9090
+   sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target
+   ```
+4. Register the node in `Settings.peers` in `models.py` on the main box, then
+   run `lai check && lai gen && lai restart && lai smoke <peer>/<model-id>`.
+
+---
+
 ## What changes on different hardware
 
 **Another Intel GPU generation:** change `GGML_SYCL_DEVICE_ARCH`. Alchemist and

@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from lai.registry import Registry
-from lai.schema import Model, Settings
+from lai.registry import PeerModels, Registry
+from lai.schema import Model, Peer, Settings
 
 
 class FakeHost:
@@ -43,7 +43,7 @@ def make_model(**overrides) -> Model:
     return Model(**{**fields, **overrides})
 
 
-def make_registry(*models: Model, **settings_overrides) -> Registry:
+def make_registry(*models: Model, peers: tuple[PeerModels, ...] = (), **settings_overrides) -> Registry:
     models = models or (make_model(),)
     settings = {
         "model_dir": Path("/models"),
@@ -57,7 +57,26 @@ def make_registry(*models: Model, **settings_overrides) -> Registry:
         "opencode_config": Path("/config/opencode.json"),
         **settings_overrides,
     }
-    return Registry(settings=Settings(**settings), models=tuple(models))
+    if peers and "peers" not in settings_overrides:
+        settings["peers"] = {pm.key: pm.peer for pm in peers}
+    return Registry(settings=Settings(**settings), models=tuple(models), peers=peers)
+
+
+def make_peer(
+    key: str = "hp",
+    *models: Model,
+    url: str = "https://mark-hp.tail1234.ts.net:9443",
+    registry_path: str = "hosts/mark-HP.py",
+    label: str = "mark-HP",
+    allow: tuple[str, ...] = (),
+) -> PeerModels:
+    peer_models = models or (make_model(id="qwen35-9b", name="Qwen3.5-9B", context=32768, vram_gb=5.2),)
+    return PeerModels(
+        key=key,
+        peer=Peer(url=url, registry=registry_path, models=allow, label=label),
+        label=label,
+        models=tuple(peer_models),
+    )
 
 
 @pytest.fixture

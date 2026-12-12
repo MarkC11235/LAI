@@ -11,6 +11,7 @@ import httpx
 
 from jarvis.server.db import JarvisDB
 from jarvis.server.opencode import OpenCodeClient, OpenCodeError
+from jarvis.server.telemetry import resolve_coding_model, resolve_target_key
 
 
 def resolve_coding_session(
@@ -60,6 +61,7 @@ async def open_coding_session(
     *,
     thread_id: str | None = None,
     on_dispatched: Callable[..., Any] | None = None,
+    registry_models: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     settings = db.get_settings()
     project_dir = opencode.resolve_project_dir(
@@ -69,7 +71,15 @@ async def open_coding_session(
     task = str(args.get("task", "")).strip()
     if not task:
         raise ValueError("task cannot be empty")
-    model_id = str(args.get("model") or settings["default_coding_model"])
+    raw_target = str(args.get("target") or args.get("machine") or "").strip() or None
+    raw_model = str(args.get("model") or "").strip() or None
+    models_list = registry_models or []
+    model_id, resolved_target = resolve_coding_model(
+        settings,
+        models_list,
+        model=raw_model,
+        target=raw_target,
+    )
     title = str(args.get("title") or task[:64])
 
     await opencode.ensure_running()
@@ -101,6 +111,7 @@ async def open_coding_session(
         "title": record["title"],
         "project_dir": project_dir,
         "model_id": model_id,
+        "target": resolved_target,
         "local_url": opencode.external_session_url(sid, use_tailscale=False),
         "tailscale_url": opencode.external_session_url(sid, use_tailscale=True),
         "_ui_event": {
@@ -247,12 +258,30 @@ async def send_to_coding_session(
     *,
     thread_id: str | None = None,
     on_dispatched: Callable[..., Any] | None = None,
+    registry_models: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     sid, directory, tracked = resolve_coding_session(db, args, thread_id=thread_id)
     prompt = str(args["prompt"]).strip()
     if not prompt:
         raise ValueError("prompt cannot be empty")
-    model_id = args.get("model") or (tracked["model_id"] if tracked else None)
+    raw_target = str(args.get("target") or args.get("machine") or "").strip() or None
+    raw_model = str(args.get("model") or "").strip() or None
+    resolved_target: str | None = None
+    if raw_model or raw_target:
+        model_id, resolved_target = resolve_coding_model(
+            db.get_settings(),
+            registry_models or [],
+            model=raw_model,
+            target=raw_target,
+        )
+    else:
+        model_id = tracked["model_id"] if tracked else None
+        if model_id and registry_models:
+            matched = next((m for m in registry_models if m["id"] == model_id), None)
+            if matched:
+                resolved_target = str(matched.get("device") or "ALL").upper()
+            elif "/" in model_id:
+                resolved_target = resolve_target_key(model_id.split("/", 1)[0], registry_models)
     await opencode.ensure_running()
     baseline = 0
     try:
@@ -263,6 +292,14 @@ async def send_to_coding_session(
     res = await opencode.send_prompt(
         sid, prompt, directory=directory, model_id=model_id, async_mode=True,
     )
+    if tracked and model_id and model_id != tracked.get("model_id"):
+        db.upsert_coding_session(
+            opencode_session_id=sid,
+            title=tracked["title"],
+            project_dir=tracked["project_dir"],
+            model_id=model_id,
+            thread_id=tracked.get("thread_id"),
+        )
     if on_dispatched:
         on_dispatched(
             session_id=sid,
@@ -272,7 +309,14 @@ async def send_to_coding_session(
             model_id=str(model_id or ""),
             baseline_msg_count=baseline,
         )
-    return {"ok": True, "session_id": sid, "project_dir": directory, "response": res}
+    return {
+        "ok": True,
+        "session_id": sid,
+        "project_dir": directory,
+        "model_id": model_id,
+        "target": resolved_target,
+        "response": res,
+    }
 
 
 async def abort_coding_session(

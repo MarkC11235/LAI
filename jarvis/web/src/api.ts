@@ -66,7 +66,10 @@ export const api = {
 
   getModels: () =>
     req<{ cards: Record<string, number>; models: RegistryModel[]; loaded: string[] }>("/api/models"),
-  loadModel: (id: string) => req<{ ok: boolean }>(`/api/models/${encodeURIComponent(id)}/load`, { method: "POST" }),
+  loadModel: (id: string) =>
+    req<{ ok: boolean }>(`/api/models/${id.split("/").map(encodeURIComponent).join("/")}/load`, {
+      method: "POST",
+    }),
   unloadModels: (id?: string) =>
     req<{ ok: boolean }>(
       id ? `/api/models/unload?model_id=${encodeURIComponent(id)}` : "/api/models/unload",
@@ -124,6 +127,7 @@ export const api = {
     project: string;
     task: string;
     model_id?: string;
+    target?: string;
     title?: string;
     thread_id?: string;
   }) =>
@@ -133,10 +137,10 @@ export const api = {
     }),
   codingSessionDetail: (id: string) =>
     req<CodingSessionDetail>(`/api/coding/sessions/${encodeURIComponent(id)}`),
-  sendCodingMessage: (id: string, prompt: string, model_id?: string) =>
+  sendCodingMessage: (id: string, prompt: string, model_id?: string, target?: string) =>
     req<{ ok: boolean }>(`/api/coding/sessions/${encodeURIComponent(id)}/message`, {
       method: "POST",
-      body: JSON.stringify({ prompt, model_id }),
+      body: JSON.stringify({ prompt, model_id, target }),
     }),
   abortCodingSession: (id: string) =>
     req<{ aborted: boolean }>(`/api/coding/sessions/${encodeURIComponent(id)}/abort`, {

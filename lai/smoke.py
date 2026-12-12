@@ -44,6 +44,7 @@ class SmokeContext:
     settings: Settings
     proxy: Proxy
     prefill_timeout_s: int
+    is_peer: bool = False
 
 
 @dataclass(frozen=True)
@@ -220,7 +221,7 @@ def long_prefill(ctx: SmokeContext) -> str:
         raise RungFailed(
             f"no response after {ctx.prefill_timeout_s}s: every other rung can pass while "
             "this one hangs, which is the failure this ladder exists to catch",
-            hint=hang_evidence(ctx.model),
+            hint=hang_evidence(ctx.model, is_peer=ctx.is_peer),
         )
     if not response.ok:
         raise RungFailed(f"HTTP {response.status}: {response.text[:400]}")
@@ -229,7 +230,13 @@ def long_prefill(ctx: SmokeContext) -> str:
     return f"{elapsed:.0f}s, prompt_tokens={prompt_tokens}, ~{prompt_tokens / elapsed:.0f} tok/s prefill"
 
 
-def hang_evidence(model: Model) -> str:
+def hang_evidence(model: Model, *, is_peer: bool = False) -> str:
+    if is_peer:
+        return "\n".join([
+            "Remote peer timed out. Check the peer node directly:",
+            "  lai status && lai logs | tail -100   # on the peer node",
+            "  tailscale ping <peer-host>",
+        ])
     lines = [
         "Collect evidence NOW, before killing anything:",
         "  sudo xpu-smi dump -d 0,1 -m 0,5 -n 5     # GPU utilisation and memory",

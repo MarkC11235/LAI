@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { X } from "lucide-react";
+import { groupModelsByTarget, resolveEffectiveTargetModels } from "../utils/targets";
 import type { AgentNotifyMode, JarvisSettings, RegistryModel, VoiceMode } from "../types";
 
 interface SettingsModalProps {
@@ -16,6 +17,8 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
   const textModels = models.filter((m) => m.engine !== "sd.cpp" && m.modality !== "image" && m.modality !== "video");
   const imageModels = models.filter((m) => m.engine === "sd.cpp" && m.modality === "image");
   const videoModels = models.filter((m) => m.engine === "sd.cpp" && m.modality === "video");
+  const targetGroups = useMemo(() => groupModelsByTarget(models), [models]);
+  const effectiveTargets = useMemo(() => resolveEffectiveTargetModels(form, models), [form, models]);
 
   const handleSubmit = async () => {
     setSaving(true);
@@ -59,7 +62,7 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
 
           <div>
             <label className="hud-label" style={{ marginBottom: 4 }}>
-              Default Coding Agent Model (recommended: SYCL1)
+              Default Coding Agent Model (used when no machine is specified)
             </label>
             <select
               className="select"
@@ -73,6 +76,42 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
               ))}
             </select>
           </div>
+
+          {targetGroups.length > 0 && (
+            <div>
+              <label className="hud-label" style={{ marginBottom: 4 }}>
+                Coding Agent Model by Machine / Target (e.g. &ldquo;do task on HP&rdquo; or &ldquo;on SYCL1&rdquo;)
+              </label>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                {targetGroups.map((g) => (
+                  <div key={g.id}>
+                    <div style={{ fontSize: 10, color: "var(--text-muted)", marginBottom: 3, fontFamily: "var(--font-mono)" }}>
+                      {g.label}
+                    </div>
+                    <select
+                      className="select"
+                      value={effectiveTargets[g.id] ?? g.models[0]?.id ?? ""}
+                      onChange={(e) =>
+                        setForm({
+                          ...form,
+                          agent_models_by_target: {
+                            ...(form.agent_models_by_target ?? {}),
+                            [g.id]: e.target.value,
+                          },
+                        })
+                      }
+                    >
+                      {g.models.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.id}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {(imageModels.length > 0 || videoModels.length > 0) && (
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>

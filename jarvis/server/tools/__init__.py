@@ -13,7 +13,7 @@ from jarvis.server.config import ServerConfig
 from jarvis.server.db import JarvisDB
 from jarvis.server.media import MediaManager
 from jarvis.server.opencode import OpenCodeClient, OpenCodeError
-from jarvis.server.telemetry import TelemetryCollector
+from jarvis.server.telemetry import TelemetryCollector, resolve_unload_target
 from jarvis.server.tools import coding, mcpo, planner, project, web
 from jarvis.server.tools import media as media_tools
 from jarvis.server.tools.mcpo import McpoEndpoint, deref_schema, extract_request_schema
@@ -99,12 +99,14 @@ class ToolRuntime:
         """Execute a tool call and return JSON-serializable result (+ optional _ui_event)."""
         try:
             if name == "open_coding_session":
+                _, reg_models = self.telemetry.load_registry_models()
                 return await coding.open_coding_session(
                     self.db,
                     self.opencode,
                     arguments,
                     thread_id=thread_id,
                     on_dispatched=self.on_session_dispatched,
+                    registry_models=reg_models,
                 )
             if name == "list_coding_sessions":
                 return await coding.list_coding_sessions(self.db, self.opencode)
@@ -113,12 +115,14 @@ class ToolRuntime:
                     self.db, self.opencode, arguments, thread_id=thread_id,
                 )
             if name == "send_to_coding_session":
+                _, reg_models = self.telemetry.load_registry_models()
                 return await coding.send_to_coding_session(
                     self.db,
                     self.opencode,
                     arguments,
                     thread_id=thread_id,
                     on_dispatched=self.on_session_dispatched,
+                    registry_models=reg_models,
                 )
             if name == "abort_coding_session":
                 return await coding.abort_coding_session(
@@ -196,8 +200,10 @@ class ToolRuntime:
 
     async def _tool_unload_model(self, args: dict[str, Any]) -> dict[str, Any]:
         model_id = args.get("model_id")
-        proxy = Proxy(self.config.swap_base_url)
-        resp = await asyncio.to_thread(proxy.unload, model_id)
+        _, reg_models = self.telemetry.load_registry_models()
+        proxy_url, proxy_mid = resolve_unload_target(self.config.swap_base_url, reg_models, model_id)
+        proxy = Proxy(proxy_url)
+        resp = await asyncio.to_thread(proxy.unload, proxy_mid)
         if resp.status not in (200, 204):
             return {"error": f"Unload failed: HTTP {resp.status} {resp.text[:200]}"}
         return {"ok": True, "unloaded": model_id or "all"}

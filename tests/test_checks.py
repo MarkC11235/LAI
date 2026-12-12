@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from conftest import make_model, make_registry
+from conftest import make_model, make_peer, make_registry
 
 from lai import checks
 from lai.checks import Severity
@@ -305,6 +305,31 @@ def test_default_model_cannot_be_media_model(host_for):
 def test_llama_cpp_rules_skip_sd_cpp(host_for):
     registry = make_registry(make_model(id="chat"), sd_model(split_mode="tensor", kv_type="q4_0"))
     assert findings(registry, host_for(registry)) == []
+
+
+# --- compute peer rules ---------------------------------------------------------------
+
+
+def test_clean_peer_has_no_findings(host_for):
+    reg = make_registry(make_model(id="local"), peers=(make_peer("hp"),))
+    assert findings(reg, host_for(reg)) == []
+
+
+def test_peer_warnings_fire_on_bad_key_url_collision_and_default(host_for):
+    bad_peer = make_peer(
+        "bad/key",
+        make_model(id="local"),
+        url="http://192.168.1.50:9090",
+        allow=("local", "missing-id"),
+    )
+    reg = make_registry(make_model(id="local"), peers=(bad_peer,), small_model="bad/key/local")
+    found = findings(reg, host_for(reg))
+    assert messages(found, Severity.ERROR) == []
+    assert_warn(found, "should be alphanumeric")
+    assert_warn(found, "is not https:// on *.ts.net")
+    assert_warn(found, "collides with local model 'local'")
+    assert_warn(found, "allow-list includes 'missing-id'")
+    assert_warn(found, "small_model='bad/key/local' is a remote peer model")
 
 
 def test_every_rule_is_registered():

@@ -204,6 +204,17 @@ def llama_swap_config(registry: Registry, host: Host, gen_dir: Path) -> str:
         "models": {m.id: swap_model_entry(m, settings, host, gen_dir) for m in registry.active()},
         "routing": {"router": coresidency_router(registry)},
     }
+    if registry.peers:
+        document["peers"] = {
+            pm.key: {
+                "proxy": pm.peer.url.rstrip("/"),
+                "models": [m.id for m in pm.models],
+            }
+            for pm in registry.peers
+            if pm.models
+        }
+        if not document["peers"]:
+            del document["peers"]
     header = "\n".join([
         BANNER,
         f"yaml-language-server: $schema={SWAP_SCHEMA}",
@@ -437,6 +448,16 @@ def jarvis_systemd_unit(
 
 def opencode_config(registry: Registry) -> dict:
     settings = registry.settings
+    models_map = {
+        m.id: opencode_model_entry(m)
+        for m in registry.active()
+        if m.modality == "text" and m.engine != "sd.cpp"
+    }
+    for pm in registry.peers:
+        for m in pm.models:
+            entry = opencode_model_entry(m)
+            entry["name"] = f"{m.name} · {pm.label}"
+            models_map[pm.qualified_id(m)] = entry
     config = {
         "$schema": "https://opencode.ai/config.json",
         "model": f"{OPENCODE_PROVIDER}/{settings.default_model}",
@@ -449,11 +470,7 @@ def opencode_config(registry: Registry) -> dict:
                 # baseURL must be inside `options`: at the provider root it is ignored
                 # and requests go to undefined/chat/completions.
                 "options": {"baseURL": f"{settings.base_url}/v1", "apiKey": "dummy"},
-                "models": {
-                    m.id: opencode_model_entry(m)
-                    for m in registry.active()
-                    if m.modality == "text" and m.engine != "sd.cpp"
-                },
+                "models": models_map,
             }
         },
     }

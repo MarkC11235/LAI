@@ -25,7 +25,7 @@ from jarvis.server.db import JarvisDB
 from jarvis.server.media import MediaError, MediaManager
 from jarvis.server.metrics import collect_swap_activity
 from jarvis.server.opencode import OpenCodeClient, OpenCodeError
-from jarvis.server.telemetry import TelemetryCollector
+from jarvis.server.telemetry import TelemetryCollector, resolve_coding_model, resolve_unload_target
 from jarvis.server.tools import ToolRuntime
 from jarvis.server.voice import synthesize_speech, transcribe_audio
 from jarvis.server.watcher import CodingSessionWatcher
@@ -131,6 +131,7 @@ class CreateCodingSessionRequest(BaseModel):
     project: str
     task: str
     model_id: str | None = None
+    target: str | None = None
     title: str | None = None
     thread_id: str | None = None
 
@@ -138,6 +139,7 @@ class CreateCodingSessionRequest(BaseModel):
 class CodingMessageRequest(BaseModel):
     prompt: str
     model_id: str | None = None
+    target: str | None = None
 
 
 class PermissionReplyRequest(BaseModel):
@@ -353,7 +355,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             "loaded": snap["loaded_models"],
         }
 
-    @app.post("/api/models/{model_id}/load")
+    @app.post("/api/models/{model_id:path}/load")
     async def load_model(model_id: str) -> dict[str, Any]:
         proxy = Proxy(cfg.swap_base_url)
         _, reg_models = telemetry.load_registry_models()
@@ -372,8 +374,10 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
 
     @app.post("/api/models/unload")
     async def unload_models(model_id: str | None = None) -> dict[str, Any]:
-        proxy = Proxy(cfg.swap_base_url)
-        resp = await asyncio.to_thread(proxy.unload, model_id)
+        _, reg_models = telemetry.load_registry_models()
+        proxy_url, proxy_mid = resolve_unload_target(cfg.swap_base_url, reg_models, model_id)
+        proxy = Proxy(proxy_url)
+        resp = await asyncio.to_thread(proxy.unload, proxy_mid)
         if resp.status not in (200, 204):
             raise HTTPException(status_code=502, detail=f"HTTP {resp.status}: {resp.text[:300]}")
         snap = await asyncio.to_thread(telemetry.snapshot, include_services=True)
@@ -754,6 +758,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                 "project": body.project,
                 "task": body.task,
                 "model": body.model_id,
+                "target": body.target,
                 "title": body.title,
             },
             thread_id=body.thread_id,
@@ -784,7 +789,16 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     async def coding_send_message(session_id: str, body: CodingMessageRequest) -> dict[str, Any]:
         tracked = db.get_coding_session(session_id)
         directory = tracked["project_dir"] if tracked else None
-        model_id = body.model_id or (tracked["model_id"] if tracked else None)
+        if body.model_id or body.target:
+            _, reg_models = telemetry.load_registry_models()
+            try:
+                model_id, _ = resolve_coding_model(
+                    db.get_settings(), reg_models, model=body.model_id, target=body.target,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        else:
+            model_id = tracked["model_id"] if tracked else None
         try:
             await opencode.ensure_running()
             baseline = 0

@@ -104,6 +104,48 @@ def test_missing_registry_is_a_clear_error(tmp_path):
     with pytest.raises(LaiError, match="does not exist"):
         registry.load(tmp_path / "nope.py")
 
+
+def test_peer_registry_loads_and_resolves(tmp_path):
+    peer_file = tmp_path / "hp.py"
+    peer_file.write_text(
+        "from lai.schema import Model, Settings\n"
+        "SETTINGS = Settings(cards={'CUDA0': 7.5}, default_model='q9', small_model='q9')\n"
+        "MODELS = [\n"
+        "    Model(id='q9', name='Q9', weights='q9.gguf', context=32768, vram_gb=5.2),\n"
+        "    Model(id='off', name='Off', weights='o.gguf', context=32768, vram_gb=5.0, enabled=False),\n"
+        "    Model(id='img', name='Img', weights='i.gguf', context=0, vram_gb=10.0, "
+        "engine='sd.cpp', modality='image', tools=False),\n"
+        "]\n"
+    )
+    main_file = tmp_path / "models.py"
+    main_file.write_text(
+        "from lai.schema import Model, Peer, Settings\n"
+        "SETTINGS = Settings(\n"
+        "    cards={'SYCL0': 31.0}, default_model='local', small_model='local',\n"
+        "    peers={'hp': Peer(url='https://mark-hp.tail1234.ts.net:9443', registry='hp.py')},\n"
+        ")\n"
+        "MODELS = [Model(id='local', name='Local', weights='l.gguf', context=65536, vram_gb=20.0)]\n"
+    )
+    reg = registry.load(main_file)
+    assert len(reg.peers) == 1
+    assert [m.id for m in reg.peers[0].models] == ["q9"]
+    model, peer = reg.resolve("hp/q9")
+    assert model.id == "hp/q9" and peer is not None and peer.key == "hp"
+
+
+def test_missing_peer_registry_raises_lai_error(tmp_path):
+    main_file = tmp_path / "models.py"
+    main_file.write_text(
+        "from lai.schema import Model, Peer, Settings\n"
+        "SETTINGS = Settings(\n"
+        "    cards={'SYCL0': 31.0}, default_model='local', small_model='local',\n"
+        "    peers={'hp': Peer(url='https://mark-hp.tail1234.ts.net:9443', registry='missing.py')},\n"
+        ")\n"
+        "MODELS = [Model(id='local', name='Local', weights='l.gguf', context=65536, vram_gb=20.0)]\n"
+    )
+    with pytest.raises(LaiError, match="peer 'hp' registry"):
+        registry.load(main_file)
+
 # ---------------------------------------------------------------------------
 # Every per-machine registry in hosts/ is held to the same bar as models.py
 # ---------------------------------------------------------------------------

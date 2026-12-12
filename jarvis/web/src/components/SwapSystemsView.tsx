@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Cpu, Pause, Play, RefreshCw, Terminal, Trash2 } from "lucide-react";
+import { Activity, Cpu, Pause, Play, RefreshCw, Server, Terminal, Trash2 } from "lucide-react";
 import { api, openEventStream } from "../api";
+import { isTextModel, modelTargetId, resolveEffectiveTargetModels } from "../utils/targets";
 import type {
   JarvisSettings,
   RegistryModel,
@@ -14,6 +15,7 @@ interface SwapSystemsViewProps {
   settings: JarvisSettings;
   onAssignJarvis: (modelId: string) => void;
   onAssignAgent: (modelId: string) => void;
+  onAssignTargetAgent: (targetId: string, modelId: string) => void;
   onNotify: (text: string, kind?: "info" | "ok" | "error") => void;
 }
 
@@ -35,6 +37,7 @@ export function SwapSystemsView({
   settings,
   onAssignJarvis,
   onAssignAgent,
+  onAssignTargetAgent,
   onNotify,
 }: SwapSystemsViewProps) {
   const [activity, setActivity] = useState<SwapActivityResponse | null>(null);
@@ -105,7 +108,9 @@ export function SwapSystemsView({
   }, [logLines, logFilter]);
 
   const loaded = new Set(telemetry?.loaded_models ?? []);
+  const peers = telemetry?.peers ?? [];
   const modelById = useMemo(() => new Map(models.map((m) => [m.id, m])), [models]);
+  const effectiveTargets = useMemo(() => resolveEffectiveTargetModels(settings, models), [settings, models]);
 
   const setModelBusy = (key: string, val: boolean) => {
     setBusyModels((prev) => {
@@ -257,6 +262,50 @@ export function SwapSystemsView({
               </div>
             );
           })}
+          {peers.map((peer) => {
+            const resident = peer.loaded_models[0] ?? null;
+            const assigned = effectiveTargets[peer.id] ?? null;
+            return (
+              <div className="gpu-box" key={peer.id} style={{ flex: 1 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <span
+                    style={{
+                      fontFamily: "var(--font-mono)",
+                      fontWeight: 700,
+                      color: peer.up ? "var(--emerald)" : "var(--text-muted)",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 5,
+                    }}
+                  >
+                    <Server size={12} /> {peer.id} · {peer.label}
+                  </span>
+                  <span className={`pill ${peer.up ? "emerald" : "muted"}`} style={{ fontSize: 10 }}>
+                    {peer.up ? "REMOTE ONLINE" : "OFFLINE"}
+                  </span>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginTop: 6 }}>
+                  <span style={{ fontSize: 12, fontWeight: 600 }}>
+                    {resident || (peer.up ? "Idle (VRAM Free)" : "Unreachable")}
+                  </span>
+                  {resident && (
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      onClick={() => void handleUnload(resident)}
+                      disabled={Boolean(busyModels[resident])}
+                    >
+                      {busyModels[resident] ? "..." : "Unload"}
+                    </button>
+                  )}
+                </div>
+                <div className="gpu-stats">
+                  <span>Assigned: {assigned ?? "--"}</span>
+                  <span>{peer.url}</span>
+                </div>
+              </div>
+            );
+          })}
         </div>
       </div>
 
@@ -290,8 +339,20 @@ export function SwapSystemsView({
               {models.map((m) => {
                 const stat = activity?.by_model.find((b) => b.model_id === m.id);
                 const isLoaded = loaded.has(m.id);
+                const isText = isTextModel(m);
+                const targetId = modelTargetId(m);
+                const isPeer = Boolean(m.peer);
                 const isJarvis = settings.default_model === m.id;
-                const isAgent = settings.default_coding_model === m.id;
+                const isDefaultAgent = settings.default_coding_model === m.id;
+                const isTargetAgent = isText && effectiveTargets[targetId] === m.id;
+                const badgeClass =
+                  targetId === "SYCL0"
+                    ? ""
+                    : targetId === "SYCL1"
+                      ? "amber"
+                      : isPeer
+                        ? "emerald"
+                        : "crimson";
                 return (
                   <tr key={m.id}>
                     <td>
@@ -302,14 +363,17 @@ export function SwapSystemsView({
                             {m.id}
                           </div>
                           <div style={{ fontSize: 10, color: "var(--text-dim)" }}>
-                            {m.vram_gb}G · {(m.slot_context / 1024).toFixed(0)}k ctx
+                            {m.vram_gb}G
+                            {isText
+                              ? ` · ${(m.slot_context / 1024).toFixed(0)}k ctx`
+                              : ` · ${m.modality || "media"}`}
                           </div>
                         </div>
                       </div>
                     </td>
                     <td>
-                      <span className={`pill ${m.device === "SYCL0" ? "" : m.device === "SYCL1" ? "amber" : "crimson"}`}>
-                        {m.device}
+                      <span className={`pill ${badgeClass}`} title={m.peer_label || m.device}>
+                        {targetId}
                       </span>
                     </td>
                     <td className="mono">{stat ? stat.runs : 0}</td>
@@ -324,20 +388,37 @@ export function SwapSystemsView({
                     </td>
                     <td>
                       <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
-                        <button
-                          type="button"
-                          className={`btn sm ${isJarvis ? "primary" : "ghost"}`}
-                          onClick={() => onAssignJarvis(m.id)}
-                        >
-                          JARVIS
-                        </button>
-                        <button
-                          type="button"
-                          className={`btn sm ${isAgent ? "amber" : "ghost"}`}
-                          onClick={() => onAssignAgent(m.id)}
-                        >
-                          AGENT
-                        </button>
+                        {isText ? (
+                          <>
+                            <button
+                              type="button"
+                              className={`btn sm ${isJarvis ? "primary" : "ghost"}`}
+                              onClick={() => onAssignJarvis(m.id)}
+                            >
+                              JARVIS
+                            </button>
+                            <button
+                              type="button"
+                              className={`btn sm ${isTargetAgent ? (isPeer ? "primary" : "amber") : "ghost"}`}
+                              onClick={() => onAssignTargetAgent(targetId, m.id)}
+                              title={`Assign as ${targetId} coding agent model`}
+                            >
+                              {targetId} AGENT
+                            </button>
+                            <button
+                              type="button"
+                              className={`btn sm ${isDefaultAgent ? "amber" : "ghost"}`}
+                              onClick={() => onAssignAgent(m.id)}
+                              title="Set as default coding agent when no machine is specified"
+                            >
+                              DEFAULT
+                            </button>
+                          </>
+                        ) : (
+                          <span className="pill muted" style={{ fontSize: 10 }}>
+                            STUDIO ({m.modality || "media"})
+                          </span>
+                        )}
                         {isLoaded ? (
                           <button
                             type="button"

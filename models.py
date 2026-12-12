@@ -13,7 +13,7 @@ refer to them. Rename one only on purpose.
 
 from pathlib import Path
 
-from lai.schema import Model, Settings
+from lai.schema import Model, Peer, Settings
 
 HOME = Path.home()
 REPO_ROOT = Path(__file__).resolve().parent
@@ -49,6 +49,13 @@ SETTINGS = Settings(
     cards={"SYCL0": 31.0, "SYCL1": 32.0},
     default_model="qwen4-35b-c1",
     small_model="qwen4-35b-c0-low",  # session titles on SYCL0 so SYCL1 stays unblocked
+    peers={
+        # Remote CUDA compute node over private Tailscale Serve HTTPS (docs/compute-nodes-plan.md).
+        "hp": Peer(
+            url="https://mark-hp.tail2503b4.ts.net:9443",
+            registry="hosts/mark-HP.py",
+        ),
+    },
     opencode_extra={
         # Web search through the SearXNG container on :8888 (docs/deep-research.md).
         # Direct node invocation with absolute paths: opencode spawns this as a

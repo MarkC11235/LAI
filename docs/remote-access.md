@@ -22,6 +22,7 @@ strictly on `127.0.0.1`.
 | **OpenCode** (Coding agent) | `127.0.0.1:4096` | `lai opencode` / hotkey | `https://<host>.<tailnet>.ts.net:8443/` | Basic Auth (`~/.config/lai/opencode.password`) |
 | **Local Deep Research** (optional UI) | `127.0.0.1:5000` | `lai ldr` | `https://<host>.<tailnet>.ts.net:5443/` | Encrypted-DB login |
 | **`llama-swap` UI** (ops) | `127.0.0.1:9090` | `systemd --user` (`lai up`) | `https://<host>.<tailnet>.ts.net:9443/ui` | Tailnet-only (see [Deferred hardening](#deferred-hardening)) |
+| **Compute peer `llama-swap`** (e.g. `mark-HP`) | `127.0.0.1:9090` *(on peer)* | `systemd --user` (`lai up`) | `https://<peer>.<tailnet>.ts.net:9443/` | Tailnet-only; proxied by main box's `peers:` block |
 | **Speaches** (Whisper STT + Kokoro TTS) | `127.0.0.1:8001` | Docker Compose (`lai stack`) | *(loopback only)* | — |
 | **`jarvis-tts`** (Piper J.A.R.V.I.S. TTS) | `127.0.0.1:8003` | Docker Compose (`lai stack`) | *(loopback only)* | — |
 | **`mcpo`** (shared MCP bridge) | `127.0.0.1:8002` | `lai mcpo` / hotkey | *(loopback only)* | — |

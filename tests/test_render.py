@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 import yaml
-from conftest import make_model, make_registry
+from conftest import make_model, make_peer, make_registry
 
 from lai import paths, render
 
@@ -375,6 +375,38 @@ def test_sd_cpp_rendering_env_and_opencode_exclusion(host_for):
     # Non-text models must never pollute opencode.json
     oc = json.loads(files["opencode.json"].content)
     assert list(oc["provider"][render.OPENCODE_PROVIDER]["models"]) == ["chat"]
+
+
+# --- compute peers ---------------------------------------------------------------
+
+
+def test_peers_render_in_swap_yaml_and_opencode_json(host_for):
+    peer = make_peer(
+        "hp",
+        make_model(
+            id="qwen35-9b",
+            name="Qwen3.5-9B",
+            context=32768,
+            max_output=8192,
+            vision=True,
+            mmproj="p.gguf",
+            reasoning_field="reasoning_content",
+        ),
+    )
+    reg = make_registry(make_model(id="local", device="SYCL0"), peers=(peer,))
+    swap = yaml.safe_load(render.llama_swap_config(reg, host_for(reg), GEN))
+    assert swap["peers"] == {
+        "hp": {
+            "proxy": "https://mark-hp.tail1234.ts.net:9443",
+            "models": ["qwen35-9b"],
+        }
+    }
+    oc = render.opencode_config(reg)
+    peer_entry = oc["provider"][render.OPENCODE_PROVIDER]["models"]["hp/qwen35-9b"]
+    assert peer_entry["name"] == "Qwen3.5-9B · mark-HP"
+    assert peer_entry["limit"] == {"context": 32768, "output": 8192}
+    assert peer_entry["modalities"] == {"input": ["text", "image"], "output": ["text"]}
+    assert peer_entry["interleaved"] == {"field": "reasoning_content"}
 
 
 

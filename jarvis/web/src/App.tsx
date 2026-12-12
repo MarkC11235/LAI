@@ -44,6 +44,7 @@ import { VoiceEngine } from "./voice/voiceEngine";
 const DEFAULT_SETTINGS: JarvisSettings = {
   default_model: "qwen4-35b-c0-low",
   default_coding_model: "qwen4-35b-c1",
+  agent_models_by_target: {},
   default_image_model: "z-image-turbo",
   default_video_model: "wan22-t2v",
   projects_root: "~/projects",
@@ -221,6 +222,7 @@ export function App() {
               ? incoming.services
               : (prev?.services ?? []),
           gpus: incoming.gpus && incoming.gpus.length > 0 ? incoming.gpus : (prev?.gpus ?? []),
+          peers: incoming.peers !== undefined ? incoming.peers : (prev?.peers ?? []),
         }));
         return;
       }
@@ -564,13 +566,45 @@ export function App() {
   const handleAssignAgentModel = useCallback(
     async (id: string) => {
       try {
-        await handleSaveSettings({ default_coding_model: id });
-        notify(`Coding Agent assigned -> ${id}`, "ok");
+        const model = models.find((m) => m.id === id);
+        const targetKey = (model?.device || (id.includes("/") ? id.split("/", 1)[0] : "")).toUpperCase();
+        const nextMap = { ...(settingsRef.current.agent_models_by_target ?? {}) };
+        if (targetKey) {
+          nextMap[targetKey] = id;
+        }
+        await handleSaveSettings({
+          default_coding_model: id,
+          agent_models_by_target: nextMap,
+        });
+        notify(`Default Coding Agent -> ${id}`, "ok");
       } catch (err) {
         notify(`Assign Agent failed: ${err instanceof Error ? err.message : String(err)}`, "error");
       }
     },
-    [handleSaveSettings, notify],
+    [handleSaveSettings, models, notify],
+  );
+
+  const handleAssignTargetAgentModel = useCallback(
+    async (targetId: string, id: string) => {
+      try {
+        const key = targetId.toUpperCase();
+        const prevMap = { ...(settingsRef.current.agent_models_by_target ?? {}) };
+        const nextMap = { ...prevMap, [key]: id };
+        const patch: Partial<JarvisSettings> = { agent_models_by_target: nextMap };
+        // Keep default_coding_model in sync if the default already lives on this same machine/slot
+        const curDefault = settingsRef.current.default_coding_model;
+        const curDefaultModel = models.find((m) => m.id === curDefault);
+        const curDefaultTarget = (curDefaultModel?.device || "").toUpperCase();
+        if (!curDefault || curDefaultTarget === key) {
+          patch.default_coding_model = id;
+        }
+        await handleSaveSettings(patch);
+        notify(`${key} Agent assigned -> ${id}`, "ok");
+      } catch (err) {
+        notify(`Assign ${targetId} Agent failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      }
+    },
+    [handleSaveSettings, models, notify],
   );
 
   const handleToggleAgentNotifyMode = useCallback(async () => {
@@ -626,15 +660,31 @@ export function App() {
         run: () => void handleAssignJarvisModel(m.id),
       });
       list.push({
+        id: `target-agent-model-${m.id}`,
+        label: `Assign ${m.device} Agent → ${m.id}`,
+        category: `Model (${m.device})`,
+        hint: `${m.vram_gb}G`,
+        run: () => void handleAssignTargetAgentModel(m.device, m.id),
+      });
+      list.push({
         id: `agent-model-${m.id}`,
-        label: `Assign Coding Agent → ${m.id}`,
+        label: `Set Default Coding Agent → ${m.id}`,
         category: `Model (${m.device})`,
         hint: `${m.vram_gb}G`,
         run: () => void handleAssignAgentModel(m.id),
       });
     }
     return list;
-  }, [models, switchTab, toggleVoiceHud, handleSaveSettings, handleAssignJarvisModel, handleAssignAgentModel, notify]);
+  }, [
+    models,
+    switchTab,
+    toggleVoiceHud,
+    handleSaveSettings,
+    handleAssignJarvisModel,
+    handleAssignAgentModel,
+    handleAssignTargetAgentModel,
+    notify,
+  ]);
 
   // --- Auth Gate (Phone / Standalone Browser) -------------------------------
   if (!authReady) {
@@ -936,6 +986,7 @@ export function App() {
               settings={settings}
               onAssignJarvis={(id) => void handleAssignJarvisModel(id)}
               onAssignAgent={(id) => void handleAssignAgentModel(id)}
+              onAssignTargetAgent={(target, id) => void handleAssignTargetAgentModel(target, id)}
               onNotify={notify}
             />
           )}
@@ -949,6 +1000,7 @@ export function App() {
             statusLine={statusLine}
             telemetry={telemetry}
             models={models}
+            settings={settings}
             jarvisModelId={activeModelId}
             agentModelId={settings.default_coding_model}
             voiceMode={settings.voice_mode}
@@ -960,6 +1012,7 @@ export function App() {
             onToggleMic={() => void voiceRef.current?.toggleListening()}
             onAssignJarvis={(id) => void handleAssignJarvisModel(id)}
             onAssignAgent={(id) => void handleAssignAgentModel(id)}
+            onAssignTargetAgent={(target, id) => void handleAssignTargetAgentModel(target, id)}
             onNotify={notify}
           />
         )}
