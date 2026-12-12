@@ -129,6 +129,49 @@ class PermissionReplyRequest(BaseModel):
     decision: str
 
 
+class CreateCalendarEventRequest(BaseModel):
+    title: str
+    start_time: str
+    end_time: str = ""
+    all_day: bool = False
+    location: str = ""
+    notes: str = ""
+    category: str = "general"
+
+
+class UpdateCalendarEventRequest(BaseModel):
+    title: str | None = None
+    start_time: str | None = None
+    end_time: str | None = None
+    all_day: bool | None = None
+    location: str | None = None
+    notes: str | None = None
+    category: str | None = None
+
+
+class CreateTodoRequest(BaseModel):
+    title: str
+    notes: str = ""
+    status: str = "open"
+    priority: str = "normal"
+    due_date: str = ""
+    project: str = ""
+    assignee: str = "user"
+    auto_eligible: bool = False
+
+
+class UpdateTodoRequest(BaseModel):
+    title: str | None = None
+    notes: str | None = None
+    status: str | None = None
+    priority: str | None = None
+    due_date: str | None = None
+    project: str | None = None
+    assignee: str | None = None
+    auto_eligible: bool | None = None
+    coding_session_id: str | None = None
+
+
 def create_app(config: ServerConfig | None = None) -> FastAPI:
     cfg = config or load_config()
     db = JarvisDB(cfg.db_path)
@@ -148,6 +191,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         opencode,
         telemetry,
         on_session_dispatched=watcher.mark_dispatched,
+        publish=hub.publish,
     )
     access_token = _load_or_create_secret(cfg.secret_file)
 
@@ -507,6 +551,93 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    # --- Local Calendar & TODOs (Shared Human + J.A.R.V.I.S.) -----------------
+
+    @app.get("/api/calendar")
+    async def api_list_calendar(
+        start: str | None = None,
+        end: str | None = None,
+        q: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return db.list_calendar_events(start=start, end=end, query=q)
+
+    @app.post("/api/calendar")
+    async def api_create_calendar(body: CreateCalendarEventRequest) -> dict[str, Any]:
+        if not body.title.strip() or not body.start_time.strip():
+            raise HTTPException(status_code=400, detail="title and start_time are required")
+        created = db.create_calendar_event(
+            title=body.title,
+            start_time=body.start_time,
+            end_time=body.end_time,
+            all_day=body.all_day,
+            location=body.location,
+            notes=body.notes,
+            category=body.category,
+        )
+        hub.publish("calendar_updated", {"action": "created", "event": created})
+        return created
+
+    @app.patch("/api/calendar/{event_id}")
+    async def api_update_calendar(event_id: str, body: UpdateCalendarEventRequest) -> dict[str, Any]:
+        updated = db.update_calendar_event(event_id, body.model_dump(exclude_none=True))
+        if not updated:
+            raise HTTPException(status_code=404, detail="Calendar event not found")
+        hub.publish("calendar_updated", {"action": "updated", "event": updated})
+        return updated
+
+    @app.delete("/api/calendar/{event_id}")
+    async def api_delete_calendar(event_id: str) -> dict[str, Any]:
+        if not db.delete_calendar_event(event_id):
+            raise HTTPException(status_code=404, detail="Calendar event not found")
+        hub.publish("calendar_updated", {"action": "deleted", "id": event_id})
+        return {"ok": True}
+
+    @app.get("/api/todos")
+    async def api_list_todos(
+        status: str | None = None,
+        assignee: str | None = None,
+        project: str | None = None,
+        include_done: bool = True,
+    ) -> list[dict[str, Any]]:
+        return db.list_todos(
+            status=status,
+            assignee=assignee,
+            project=project,
+            include_done=include_done,
+        )
+
+    @app.post("/api/todos")
+    async def api_create_todo(body: CreateTodoRequest) -> dict[str, Any]:
+        if not body.title.strip():
+            raise HTTPException(status_code=400, detail="title is required")
+        created = db.create_todo(
+            title=body.title,
+            notes=body.notes,
+            status=body.status,
+            priority=body.priority,
+            due_date=body.due_date,
+            project=body.project,
+            assignee=body.assignee,
+            auto_eligible=body.auto_eligible,
+        )
+        hub.publish("todos_updated", {"action": "created", "todo": created})
+        return created
+
+    @app.patch("/api/todos/{todo_id}")
+    async def api_update_todo(todo_id: str, body: UpdateTodoRequest) -> dict[str, Any]:
+        updated = db.update_todo(todo_id, body.model_dump(exclude_none=True))
+        if not updated:
+            raise HTTPException(status_code=404, detail="TODO not found")
+        hub.publish("todos_updated", {"action": "updated", "todo": updated})
+        return updated
+
+    @app.delete("/api/todos/{todo_id}")
+    async def api_delete_todo(todo_id: str) -> dict[str, Any]:
+        if not db.delete_todo(todo_id):
+            raise HTTPException(status_code=404, detail="TODO not found")
+        hub.publish("todos_updated", {"action": "deleted", "id": todo_id})
+        return {"ok": True}
 
     # --- Shared Human + JARVIS OpenCode Coding Sessions -----------------------
 

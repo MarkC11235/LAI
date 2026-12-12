@@ -10,7 +10,42 @@ export type VoiceMode = "ptt" | "toggle";
 
 export type AgentNotifyMode = "vocal" | "quiet";
 
-export type WorkspaceTab = "jarvis" | "coding" | "systems";
+export type WorkspaceTab = "jarvis" | "coding" | "calendar" | "todos" | "systems";
+
+export type CalendarCategory = "general" | "work" | "personal" | "deadline" | "reminder";
+
+export interface CalendarEvent {
+  id: string;
+  title: string;
+  start_time: string;
+  end_time: string;
+  all_day: boolean;
+  location: string;
+  notes: string;
+  category: CalendarCategory;
+  created_at: number;
+  updated_at: number;
+}
+
+export type TodoStatus = "open" | "in_progress" | "done" | "blocked";
+export type TodoPriority = "low" | "normal" | "high" | "urgent";
+export type TodoAssignee = "user" | "jarvis";
+
+export interface TodoItem {
+  id: string;
+  title: string;
+  notes: string;
+  status: TodoStatus;
+  priority: TodoPriority;
+  due_date: string;
+  project: string;
+  assignee: TodoAssignee;
+  auto_eligible: boolean;
+  coding_session_id: string;
+  created_at: number;
+  updated_at: number;
+  completed_at: number | null;
+}
 
 export interface JarvisSettings {
   default_model: string;

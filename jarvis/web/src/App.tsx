@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Bot,
+  Calendar,
+  CheckSquare,
   Code2,
   Command,
   Cpu,
@@ -14,12 +16,14 @@ import {
   X,
 } from "lucide-react";
 import { api, openEventStream, setAuthToken, streamChat } from "./api";
+import { CalendarView } from "./components/CalendarView";
 import { ChatView } from "./components/ChatView";
 import { CodingSessionPanel } from "./components/CodingSessionPanel";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
 import { SettingsModal } from "./components/SettingsModal";
 import { SwapSystemsView } from "./components/SwapSystemsView";
 import { TelemetryRail } from "./components/TelemetryRail";
+import { TodoView } from "./components/TodoView";
 import { useToast } from "./hooks/useToast";
 import type {
   ChatMessage,
@@ -71,6 +75,7 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [voiceFocus, setVoiceFocus] = useState(false);
   const [focusedCodingSessionId, setFocusedCodingSessionId] = useState<string | null>(null);
+  const [plannerSyncVersion, setPlannerSyncVersion] = useState(0);
 
   // Data
   const [settings, setSettings] = useState<JarvisSettings>(DEFAULT_SETTINGS);
@@ -213,6 +218,8 @@ export function App() {
       const payload = data as Record<string, unknown>;
       if (ev === "settings_updated" && payload.settings) {
         setSettings(payload.settings as JarvisSettings);
+      } else if (ev === "calendar_updated" || ev === "todos_updated") {
+        setPlannerSyncVersion((v) => v + 1);
       } else if (ev === "thread_created" && payload.thread) {
         const th = payload.thread as Thread;
         setThreads((prev) => (prev.some((x) => x.id === th.id) ? prev : [th, ...prev]));
@@ -363,9 +370,9 @@ export function App() {
       } else if (e.key === "Escape" && voiceFocus && !paletteOpen && !settingsOpen) {
         e.preventDefault();
         setVoiceFocus(false);
-      } else if (e.ctrlKey && ["1", "2", "3"].includes(e.key)) {
+      } else if (e.ctrlKey && ["1", "2", "3", "4", "5"].includes(e.key)) {
         e.preventDefault();
-        const order: WorkspaceTab[] = ["jarvis", "coding", "systems"];
+        const order: WorkspaceTab[] = ["jarvis", "coding", "calendar", "todos", "systems"];
         const target = order[Number(e.key) - 1];
         if (target) switchTab(target);
       }
@@ -561,7 +568,9 @@ export function App() {
     const list: PaletteAction[] = [
       { id: "tab-jarvis", label: "Workspace: J.A.R.V.I.S. Comms", category: "Workspace", hint: "Ctrl+1", run: () => switchTab("jarvis") },
       { id: "tab-coding", label: "Workspace: Coding Agents Control", category: "Workspace", hint: "Ctrl+2", run: () => switchTab("coding") },
-      { id: "tab-systems", label: "Workspace: Systems & Token Stats (llama-swap)", category: "Workspace", hint: "Ctrl+3", run: () => switchTab("systems") },
+      { id: "tab-calendar", label: "Workspace: Calendar & Schedule", category: "Workspace", hint: "Ctrl+3", run: () => switchTab("calendar") },
+      { id: "tab-todos", label: "Workspace: Tasks & J.A.R.V.I.S. TODO Queue", category: "Workspace", hint: "Ctrl+4", run: () => switchTab("todos") },
+      { id: "tab-systems", label: "Workspace: Systems & Token Stats (llama-swap)", category: "Workspace", hint: "Ctrl+5", run: () => switchTab("systems") },
       { id: "toggle-voice-hud", label: "Toggle Full-Screen Voice HUD", category: "Voice", hint: "Alt+V", run: () => toggleVoiceHud() },
       { id: "voice-ptt", label: "Voice Mode: Push-to-Talk (Hold)", category: "Voice", run: () => void handleSaveSettings({ voice_mode: "ptt" }) },
       { id: "voice-toggle", label: "Voice Mode: Toggle (Tap On/Off)", category: "Voice", run: () => void handleSaveSettings({ voice_mode: "toggle" }) },
@@ -740,7 +749,7 @@ export function App() {
 
       {/* Main 3-Zone HUD Body */}
       <div className="hud-body">
-        {/* Left Slim Workspace Rail — 3 Native J.A.R.V.I.S. Workspaces */}
+        {/* Left Slim Workspace Rail — 5 Native J.A.R.V.I.S. Workspaces */}
         <nav className="hud-nav">
           <button type="button" className={`nav-btn ${activeTab === "jarvis" ? "active" : ""}`} onClick={() => switchTab("jarvis")} title="J.A.R.V.I.S. Comms (Ctrl+1)">
             <Bot size={18} />
@@ -751,7 +760,15 @@ export function App() {
             <span>Agents</span>
             {focusedCodingSessionId && <span className="nav-badge" />}
           </button>
-          <button type="button" className={`nav-btn ${activeTab === "systems" ? "active" : ""}`} onClick={() => switchTab("systems")} title="Systems · llama-swap Run History & Token Stats (Ctrl+3)">
+          <button type="button" className={`nav-btn ${activeTab === "calendar" ? "active" : ""}`} onClick={() => switchTab("calendar")} title="Calendar & Schedule (Ctrl+3)">
+            <Calendar size={18} />
+            <span>Cal</span>
+          </button>
+          <button type="button" className={`nav-btn ${activeTab === "todos" ? "active" : ""}`} onClick={() => switchTab("todos")} title="Tasks & J.A.R.V.I.S. TODO Queue (Ctrl+4)">
+            <CheckSquare size={18} />
+            <span>Tasks</span>
+          </button>
+          <button type="button" className={`nav-btn ${activeTab === "systems" ? "active" : ""}`} onClick={() => switchTab("systems")} title="Systems · llama-swap Run History & Token Stats (Ctrl+5)">
             <Activity size={18} />
             <span>Systems</span>
           </button>
@@ -855,6 +872,22 @@ export function App() {
             />
           )}
 
+          {activeTab === "calendar" && (
+            <CalendarView syncVersion={plannerSyncVersion} onNotify={notify} />
+          )}
+
+          {activeTab === "todos" && (
+            <TodoView
+              syncVersion={plannerSyncVersion}
+              settings={settings}
+              onNotify={notify}
+              onDispatchCodingSession={(sid) => {
+                setFocusedCodingSessionId(sid);
+                switchTab("coding");
+              }}
+            />
+          )}
+
           {activeTab === "systems" && (
             <SwapSystemsView
               telemetry={telemetry}
@@ -912,22 +945,17 @@ export function App() {
           <Code2 size={18} />
           <span>Agents</span>
         </button>
+        <button type="button" className={`nav-btn ${activeTab === "calendar" ? "active" : ""}`} onClick={() => switchTab("calendar")}>
+          <Calendar size={18} />
+          <span>Cal</span>
+        </button>
+        <button type="button" className={`nav-btn ${activeTab === "todos" ? "active" : ""}`} onClick={() => switchTab("todos")}>
+          <CheckSquare size={18} />
+          <span>Tasks</span>
+        </button>
         <button type="button" className={`nav-btn ${activeTab === "systems" ? "active" : ""}`} onClick={() => switchTab("systems")}>
           <Activity size={18} />
-          <span>Systems</span>
-        </button>
-        <button
-          type="button"
-          className="nav-btn"
-          onClick={() => {
-            setMobileRailOpen(false);
-            setMobileThreadsOpen(false);
-            setActiveTab("jarvis");
-            setVoiceFocus(true);
-          }}
-        >
-          <Bot size={18} />
-          <span>Voice</span>
+          <span>Sys</span>
         </button>
         <button type="button" className={`nav-btn ${mobileRailOpen ? "active" : ""}`} onClick={() => setMobileRailOpen((v) => !v)}>
           <Cpu size={18} />

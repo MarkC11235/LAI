@@ -258,6 +258,149 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "list_calendar_events",
+            "description": (
+                "List or search events on the user's local calendar. Defaults to today through the next "
+                "14 days when start_date/end_date/query are omitted."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "start_date": {
+                        "type": "string",
+                        "description": "Optional start date/time filter (YYYY-MM-DD or YYYY-MM-DDTHH:MM).",
+                    },
+                    "end_date": {
+                        "type": "string",
+                        "description": "Optional end date/time filter (YYYY-MM-DD or YYYY-MM-DDTHH:MM).",
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Optional keyword to match in title, notes, or location.",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "upsert_calendar_event",
+            "description": (
+                "Create a new calendar event, or update an existing one when event_id is provided."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "event_id": {
+                        "type": "string",
+                        "description": "Existing event ID to update (omit to create).",
+                    },
+                    "title": {"type": "string", "description": "Event title."},
+                    "start_time": {
+                        "type": "string",
+                        "description": (
+                            "Start time in local ISO format: YYYY-MM-DDTHH:MM "
+                            "(or YYYY-MM-DD for all-day)."
+                        ),
+                    },
+                    "end_time": {
+                        "type": "string",
+                        "description": "Optional end time in local ISO format (YYYY-MM-DDTHH:MM).",
+                    },
+                    "all_day": {"type": "boolean", "description": "True for an all-day event."},
+                    "location": {"type": "string", "description": "Optional location or meeting link."},
+                    "notes": {"type": "string", "description": "Optional details/notes."},
+                    "category": {
+                        "type": "string",
+                        "enum": ["general", "work", "personal", "deadline", "reminder"],
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_calendar_event",
+            "description": "Delete a calendar event by event_id or title.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "event_id": {"type": "string"},
+                    "title": {"type": "string", "description": "Title match if event_id is unknown."},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_todos",
+            "description": (
+                "List tasks from the local TODO queue (both user tasks and tasks assigned to J.A.R.V.I.S.)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "status": {"type": "string", "enum": ["open", "in_progress", "done", "blocked"]},
+                    "assignee": {"type": "string", "enum": ["user", "jarvis"]},
+                    "project": {"type": "string", "description": "Optional project folder name filter."},
+                    "include_done": {
+                        "type": "boolean",
+                        "description": "Include completed tasks (default false).",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "upsert_todo",
+            "description": (
+                "Create a new TODO item or update an existing one (mark done, change priority, "
+                "assign to 'user' or 'jarvis', attach a project repo, or set auto_eligible for idle work)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "todo_id": {
+                        "type": "string",
+                        "description": "Existing TODO ID to edit (omit to create).",
+                    },
+                    "title": {"type": "string", "description": "Short actionable task title."},
+                    "notes": {"type": "string", "description": "Optional context or acceptance notes."},
+                    "status": {"type": "string", "enum": ["open", "in_progress", "done", "blocked"]},
+                    "priority": {"type": "string", "enum": ["low", "normal", "high", "urgent"]},
+                    "due_date": {"type": "string", "description": "Optional YYYY-MM-DD due date."},
+                    "project": {"type": "string", "description": "Optional repo name (e.g. 'LAI')."},
+                    "assignee": {"type": "string", "enum": ["user", "jarvis"]},
+                    "auto_eligible": {
+                        "type": "boolean",
+                        "description": "Whether J.A.R.V.I.S. may work on this autonomously when idle.",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_todo",
+            "description": "Delete a TODO item by todo_id or title.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "todo_id": {"type": "string"},
+                    "title": {"type": "string", "description": "Title match if todo_id is unknown."},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "get_system_status",
             "description": (
                 "Read live dual Intel Arc B70 GPU telemetry, loaded models, host RAM/CPU, and LAI services."

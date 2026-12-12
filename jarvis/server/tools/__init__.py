@@ -13,7 +13,7 @@ from jarvis.server.config import ServerConfig
 from jarvis.server.db import JarvisDB
 from jarvis.server.opencode import OpenCodeClient, OpenCodeError
 from jarvis.server.telemetry import TelemetryCollector
-from jarvis.server.tools import coding, mcpo, project, web
+from jarvis.server.tools import coding, mcpo, planner, project, web
 from jarvis.server.tools.mcpo import McpoEndpoint, deref_schema, extract_request_schema
 from jarvis.server.tools.schemas import BUILTIN_SCHEMAS
 from jarvis.server.tools.web import assert_public_url
@@ -37,12 +37,14 @@ class ToolRuntime:
         opencode: OpenCodeClient,
         telemetry: TelemetryCollector,
         on_session_dispatched: Callable[..., Any] | None = None,
+        publish: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
         self.config = config
         self.db = db
         self.opencode = opencode
         self.telemetry = telemetry
         self.on_session_dispatched = on_session_dispatched
+        self.publish = publish
         self._mcpo_map: dict[str, McpoEndpoint] = {}
         self._mcpo_cache_schemas: list[dict[str, Any]] = []
         self._mcpo_cache_until: float = 0.0
@@ -138,6 +140,18 @@ class ToolRuntime:
                 return await web.get_weather(self.db, arguments)
             if name == "fetch_webpage":
                 return await web.fetch_webpage(arguments)
+            if name == "list_calendar_events":
+                return planner.list_calendar_events(self.db, arguments)
+            if name == "upsert_calendar_event":
+                return planner.upsert_calendar_event(self.db, arguments, publish=self.publish)
+            if name == "delete_calendar_event":
+                return planner.delete_calendar_event(self.db, arguments, publish=self.publish)
+            if name == "list_todos":
+                return planner.list_todos(self.db, arguments)
+            if name == "upsert_todo":
+                return planner.upsert_todo(self.db, arguments, publish=self.publish)
+            if name == "delete_todo":
+                return planner.delete_todo(self.db, arguments, publish=self.publish)
             if name == "get_system_status":
                 return await asyncio.to_thread(self.telemetry.snapshot, include_services=True)
             if name == "load_model":

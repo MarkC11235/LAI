@@ -1,4 +1,5 @@
 import type {
+  CalendarEvent,
   ChatMessage,
   CodingPermission,
   CodingSessionDetail,
@@ -9,6 +10,7 @@ import type {
   SwapActivityResponse,
   TelemetrySnapshot,
   Thread,
+  TodoItem,
 } from "./types";
 
 let bearerToken: string | null = null;
@@ -143,6 +145,59 @@ export const api = {
       `/api/coding/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(permissionId)}`,
       { method: "POST", body: JSON.stringify({ decision }) },
     ),
+
+  // Calendar & TODOs
+  listCalendar: (params?: { start?: string; end?: string; q?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.start) qs.set("start", params.start);
+    if (params?.end) qs.set("end", params.end);
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return req<CalendarEvent[]>(`/api/calendar${suffix}`);
+  },
+  createCalendarEvent: (body: {
+    title: string;
+    start_time: string;
+    end_time?: string;
+    all_day?: boolean;
+    location?: string;
+    notes?: string;
+    category?: string;
+  }) => req<CalendarEvent>("/api/calendar", { method: "POST", body: JSON.stringify(body) }),
+  updateCalendarEvent: (id: string, patch: Partial<CalendarEvent>) =>
+    req<CalendarEvent>(`/api/calendar/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  deleteCalendarEvent: (id: string) =>
+    req<{ ok: boolean }>(`/api/calendar/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+  listTodos: (params?: { status?: string; assignee?: string; project?: string; include_done?: boolean }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set("status", params.status);
+    if (params?.assignee) qs.set("assignee", params.assignee);
+    if (params?.project) qs.set("project", params.project);
+    if (params?.include_done !== undefined) qs.set("include_done", String(params.include_done));
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return req<TodoItem[]>(`/api/todos${suffix}`);
+  },
+  createTodo: (body: {
+    title: string;
+    notes?: string;
+    status?: string;
+    priority?: string;
+    due_date?: string;
+    project?: string;
+    assignee?: string;
+    auto_eligible?: boolean;
+  }) => req<TodoItem>("/api/todos", { method: "POST", body: JSON.stringify(body) }),
+  updateTodo: (id: string, patch: Partial<TodoItem>) =>
+    req<TodoItem>(`/api/todos/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+  deleteTodo: (id: string) =>
+    req<{ ok: boolean }>(`/api/todos/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
 export function openEventStream(path: string, onEvent: (event: string, data: unknown) => void): () => void {
@@ -165,6 +220,8 @@ export function openEventStream(path: string, onEvent: (event: string, data: unk
     "coding_session_opened",
     "coding_session_completed",
     "coding_permission_needed",
+    "calendar_updated",
+    "todos_updated",
     "settings_updated",
     "thread_created",
     "thread_updated",

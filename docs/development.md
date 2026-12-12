@@ -192,3 +192,17 @@ Two integration paths fit the existing architecture:
      `"local"`) in `jarvis/server/tools/coding.py` and `jarvis/server/watcher.py`,
      add a `node` column to `coding_sessions` in `jarvis.db`, and expose a node
      selector in the HUD **Agents** tab and telemetry cards in **Systems**.
+
+### Autonomous Idle TODO Worker Mode
+
+Goal: let J.A.R.V.I.S. work through queued tasks (`todos` with
+`assignee='jarvis'` and `auto_eligible=1`) automatically when the user isn't
+actively using the workstation / GPUs.
+
+- The `todos` table in `jarvis.db` already stores `priority`, `project`,
+  `assignee`, `auto_eligible`, and `coding_session_id` to support this without
+  schema migrations.
+- A future background scheduler (alongside `CodingSessionWatcher`) can pick the
+  highest-priority `open` + `auto_eligible` task when `SYCL1` is idle, dispatch
+  an OpenCode session (or research task), link `coding_session_id`, and report
+  completion in Comms when done.

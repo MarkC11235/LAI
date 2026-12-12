@@ -51,6 +51,41 @@ CREATE TABLE IF NOT EXISTS coding_sessions (
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS calendar_events (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    start_time TEXT NOT NULL,
+    end_time TEXT NOT NULL DEFAULT '',
+    all_day INTEGER NOT NULL DEFAULT 0,
+    location TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT 'general',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_calendar_start
+    ON calendar_events(start_time);
+
+CREATE TABLE IF NOT EXISTS todos (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',
+    priority TEXT NOT NULL DEFAULT 'normal',
+    due_date TEXT NOT NULL DEFAULT '',
+    project TEXT NOT NULL DEFAULT '',
+    assignee TEXT NOT NULL DEFAULT 'user',
+    auto_eligible INTEGER NOT NULL DEFAULT 0,
+    coding_session_id TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    completed_at REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_todos_status_due
+    ON todos(status, due_date);
 """
 
 
@@ -293,3 +328,237 @@ class JarvisDB:
                 (opencode_session_id,),
             ).fetchone()
             return dict(row) if row else None
+
+    # --- calendar events ------------------------------------------------------
+
+    @staticmethod
+    def _decode_event(row: dict[str, Any]) -> dict[str, Any]:
+        return {**row, "all_day": bool(row.get("all_day"))}
+
+    def list_calendar_events(
+        self,
+        *,
+        start: str | None = None,
+        end: str | None = None,
+        query: str | None = None,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if start:
+            clauses.append("start_time >= ?")
+            params.append(start)
+        if end:
+            # Include all timestamps on the end date when YYYY-MM-DD is provided
+            bound = f"{end}T23:59:59" if len(end) == 10 else end
+            clauses.append("start_time <= ?")
+            params.append(bound)
+        if query:
+            like = f"%{query.strip()}%"
+            clauses.append("(title LIKE ? OR notes LIKE ? OR location LIKE ? OR category LIKE ?)")
+            params.extend([like, like, like, like])
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM calendar_events {where} ORDER BY start_time ASC LIMIT ?"
+        params.append(limit)
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [self._decode_event(dict(r)) for r in rows]
+
+    def get_calendar_event(self, event_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM calendar_events WHERE id = ?", (event_id,)).fetchone()
+            return self._decode_event(dict(row)) if row else None
+
+    def create_calendar_event(
+        self,
+        *,
+        title: str,
+        start_time: str,
+        end_time: str = "",
+        all_day: bool = False,
+        location: str = "",
+        notes: str = "",
+        category: str = "general",
+    ) -> dict[str, Any]:
+        ev_id = uuid.uuid4().hex[:12]
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO calendar_events "
+                "(id, title, start_time, end_time, all_day, location, notes, category, "
+                "created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    ev_id,
+                    title.strip(),
+                    start_time.strip(),
+                    end_time.strip(),
+                    1 if all_day else 0,
+                    location.strip(),
+                    notes.strip(),
+                    category.strip() or "general",
+                    now,
+                    now,
+                ),
+            )
+        return self.get_calendar_event(ev_id)  # type: ignore[return-value]
+
+    def update_calendar_event(self, event_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+        existing = self.get_calendar_event(event_id)
+        if not existing:
+            return None
+        allowed = {"title", "start_time", "end_time", "all_day", "location", "notes", "category"}
+        updates: list[str] = []
+        params: list[Any] = []
+        for k, v in patch.items():
+            if k not in allowed or v is None:
+                continue
+            if k == "all_day":
+                updates.append("all_day = ?")
+                params.append(1 if v else 0)
+            else:
+                updates.append(f"{k} = ?")
+                params.append(str(v).strip())
+        if updates:
+            updates.append("updated_at = ?")
+            params.append(time.time())
+            params.append(event_id)
+            with self._connect() as conn:
+                conn.execute(f"UPDATE calendar_events SET {', '.join(updates)} WHERE id = ?", params)
+        return self.get_calendar_event(event_id)
+
+    def delete_calendar_event(self, event_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM calendar_events WHERE id = ?", (event_id,))
+            return cur.rowcount > 0
+
+    # --- todos (human + future J.A.R.V.I.S. autonomous idle queue) ------------
+
+    @staticmethod
+    def _decode_todo(row: dict[str, Any]) -> dict[str, Any]:
+        return {**row, "auto_eligible": bool(row.get("auto_eligible"))}
+
+    def list_todos(
+        self,
+        *,
+        status: str | None = None,
+        assignee: str | None = None,
+        project: str | None = None,
+        include_done: bool = True,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        elif not include_done:
+            clauses.append("status != 'done'")
+        if assignee:
+            clauses.append("assignee = ?")
+            params.append(assignee)
+        if project:
+            clauses.append("LOWER(project) = LOWER(?)")
+            params.append(project.strip())
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        order = (
+            "CASE status WHEN 'in_progress' THEN 0 WHEN 'open' THEN 1 "
+            "WHEN 'blocked' THEN 2 ELSE 3 END, "
+            "CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 "
+            "WHEN 'normal' THEN 2 ELSE 3 END, "
+            "CASE WHEN due_date = '' THEN '9999-99-99' ELSE due_date END ASC, "
+            "updated_at DESC"
+        )
+        sql = f"SELECT * FROM todos {where} ORDER BY {order} LIMIT ?"
+        params.append(limit)
+        with self._connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [self._decode_todo(dict(r)) for r in rows]
+
+    def get_todo(self, todo_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM todos WHERE id = ?", (todo_id,)).fetchone()
+            return self._decode_todo(dict(row)) if row else None
+
+    def create_todo(
+        self,
+        *,
+        title: str,
+        notes: str = "",
+        status: str = "open",
+        priority: str = "normal",
+        due_date: str = "",
+        project: str = "",
+        assignee: str = "user",
+        auto_eligible: bool = False,
+        coding_session_id: str = "",
+    ) -> dict[str, Any]:
+        todo_id = uuid.uuid4().hex[:12]
+        now = time.time()
+        completed_at = now if status == "done" else None
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO todos "
+                "(id, title, notes, status, priority, due_date, project, assignee, "
+                "auto_eligible, coding_session_id, created_at, updated_at, completed_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    todo_id,
+                    title.strip(),
+                    notes.strip(),
+                    status,
+                    priority,
+                    due_date.strip(),
+                    project.strip(),
+                    assignee,
+                    1 if auto_eligible else 0,
+                    coding_session_id.strip(),
+                    now,
+                    now,
+                    completed_at,
+                ),
+            )
+        return self.get_todo(todo_id)  # type: ignore[return-value]
+
+    def update_todo(self, todo_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+        existing = self.get_todo(todo_id)
+        if not existing:
+            return None
+        allowed = {
+            "title",
+            "notes",
+            "status",
+            "priority",
+            "due_date",
+            "project",
+            "assignee",
+            "auto_eligible",
+            "coding_session_id",
+        }
+        updates: list[str] = []
+        params: list[Any] = []
+        now = time.time()
+        for k, v in patch.items():
+            if k not in allowed or v is None:
+                continue
+            if k == "auto_eligible":
+                updates.append("auto_eligible = ?")
+                params.append(1 if v else 0)
+            else:
+                updates.append(f"{k} = ?")
+                params.append(str(v).strip())
+            if k == "status":
+                updates.append("completed_at = ?")
+                params.append(now if str(v) == "done" else None)
+        if updates:
+            updates.append("updated_at = ?")
+            params.append(now)
+            params.append(todo_id)
+            with self._connect() as conn:
+                conn.execute(f"UPDATE todos SET {', '.join(updates)} WHERE id = ?", params)
+        return self.get_todo(todo_id)
+
+    def delete_todo(self, todo_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM todos WHERE id = ?", (todo_id,))
+            return cur.rowcount > 0

@@ -492,3 +492,97 @@ def test_chatterbox_token_loop_detector():
     # 5 repeats of a single stuck token
     stuck = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21] + [777] * 5
     assert detect(stuck) == 13
+
+
+def test_calendar_and_todo_tools_and_rest_api(tmp_path: Path):
+    import asyncio
+
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from jarvis.server.app import create_app
+
+    cfg = ServerConfig(
+        host="127.0.0.1",
+        port=3100,
+        db_path=tmp_path / "jarvis.db",
+        secret_file=tmp_path / "jarvis.secret",
+        opencode_password_file=tmp_path / "opencode.password",
+        swap_base_url="http://127.0.0.1:1",
+        speaches_url="http://127.0.0.1:1",
+        jarvis_tts_url="http://127.0.0.1:1",
+        chatterbox_url="http://127.0.0.1:1",
+        mcpo_url="http://127.0.0.1:1",
+        searxng_url="http://127.0.0.1:1",
+        opencode_url="http://127.0.0.1:1",
+        ldr_url="http://127.0.0.1:1",
+        webui_url="http://127.0.0.1:1",
+        web_dist_dir=tmp_path / "dist",
+    )
+    app = create_app(cfg)
+    token = cfg.secret_file.read_text().strip()
+    headers = {"Authorization": f"Bearer {token}"}
+    client = TestClient(app)
+
+    # 1. Calendar via tool runtime + REST read/update/delete
+    ev_res = asyncio.run(
+        app.state.tools.execute(
+            "upsert_calendar_event",
+            {
+                "title": "Dentist appointment",
+                "start_time": "2026-12-18T14:00",
+                "end_time": "2026-12-18T15:00",
+                "category": "personal",
+                "location": "Downtown Dental",
+            },
+        ),
+    )
+    assert ev_res["ok"] is True
+    ev_id = ev_res["event"]["id"]
+
+    listed = client.get("/api/calendar", headers=headers, params={"start": "2026-12-18", "end": "2026-12-18"})
+    assert listed.status_code == 200
+    assert len(listed.json()) == 1
+    assert listed.json()[0]["title"] == "Dentist appointment"
+
+    patched = client.patch(f"/api/calendar/{ev_id}", headers=headers, json={"location": "Uptown Clinic"})
+    assert patched.status_code == 200
+    assert patched.json()["location"] == "Uptown Clinic"
+
+    del_res = asyncio.run(app.state.tools.execute("delete_calendar_event", {"title": "Dentist"}))
+    assert del_res["ok"] is True
+    assert client.get("/api/calendar", headers=headers).json() == []
+
+    # 2. TODOs via tool runtime + REST (including future idle-queue fields)
+    t_res = asyncio.run(
+        app.state.tools.execute(
+            "upsert_todo",
+            {
+                "title": "Refactor unit tests",
+                "priority": "high",
+                "project": "LAI",
+                "assignee": "jarvis",
+                "due_date": "2026-12-20",
+            },
+        ),
+    )
+    assert t_res["ok"] is True
+    todo = t_res["todo"]
+    assert todo["assignee"] == "jarvis"
+    assert todo["auto_eligible"] is True
+
+    all_todos = client.get("/api/todos", headers=headers).json()
+    assert len(all_todos) == 1
+    assert all_todos[0]["project"] == "LAI"
+
+    done_resp = client.patch(f"/api/todos/{todo['id']}", headers=headers, json={"status": "done"})
+    assert done_resp.status_code == 200
+    assert done_resp.json()["completed_at"] is not None
+
+    # Default list_todos tool omits completed tasks unless include_done=True
+    open_only = asyncio.run(app.state.tools.execute("list_todos", {}))
+    assert open_only["count"] == 0
+    with_done = asyncio.run(app.state.tools.execute("list_todos", {"include_done": True}))
+    assert with_done["count"] == 1
+
+    assert client.delete(f"/api/todos/{todo['id']}", headers=headers).status_code == 200
