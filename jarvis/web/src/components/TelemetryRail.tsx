@@ -18,6 +18,24 @@ interface TelemetryRailProps {
   className?: string;
 }
 
+const SERVICE_META: Record<string, { label: string; port: string }> = {
+  "llama-swap": { label: "Inference Proxy", port: ":9090" },
+  jarvis: { label: "J.A.R.V.I.S. Core", port: ":3100" },
+  opencode: { label: "OpenCode Agent", port: ":4096" },
+  speaches: { label: "Whisper STT / Kokoro", port: ":8001" },
+  "jarvis-tts": { label: "J.A.R.V.I.S. Piper TTS", port: ":8003" },
+  chatterbox: { label: "Chatterbox Turbo TTS", port: ":8004" },
+  mcpo: { label: "MCP Tool Bridge", port: ":8002" },
+  searxng: { label: "SearXNG Search", port: ":8888" },
+  ldr: { label: "Deep Research", port: ":5000" },
+  "open-webui": { label: "Open WebUI (Backup)", port: ":3000" },
+};
+
+const CARD_ROLES: Record<string, string> = {
+  SYCL0: "Display · J.A.R.V.I.S.",
+  SYCL1: "Compute · Coding Agents",
+};
+
 export function TelemetryRail({
   coreState,
   statusLine,
@@ -107,7 +125,7 @@ export function TelemetryRail({
           getAudioLevel={getAudioLevel}
           getSpectrum={getSpectrum}
           gpus={gpus}
-          size={176}
+          size={168}
           onClick={onCoreClick}
         />
         <div
@@ -119,7 +137,7 @@ export function TelemetryRail({
             minHeight: 14,
           }}
         >
-          {statusLine || (telemetry?.swap_up ? "DUAL B70 MATRIX NOMINAL" : "LLAMA-SWAP OFFLINE")}
+          {statusLine || (telemetry?.swap_up ? "DUAL ARC B70 MATRIX NOMINAL" : "WAITING FOR TELEMETRY...")}
         </div>
       </div>
 
@@ -127,7 +145,7 @@ export function TelemetryRail({
       <div className="hud-card">
         <div className="hud-label">
           <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            <Cpu size={12} /> ARC PRO B70 ARRAY
+            <Cpu size={12} /> DUAL ARC PRO B70 GPUs
           </span>
           {loaded.size > 0 && (
             <button
@@ -141,52 +159,96 @@ export function TelemetryRail({
           )}
         </div>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+          {gpus.length === 0 && (
+            <div style={{ fontSize: 11, color: "var(--text-dim)", fontFamily: "var(--font-mono)" }}>
+              Connecting to GPU sensors...
+            </div>
+          )}
           {gpus.map((gpu) => {
             const pct = Math.min(100, Math.round((gpu.vram_used_est_gb / Math.max(1, gpu.capacity_gb)) * 100));
+            const role = CARD_ROLES[gpu.id] ?? gpu.drm ?? "GPU Slot";
             return (
               <div className="gpu-box" key={gpu.id}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                  <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, fontWeight: 700, color: gpu.id === "SYCL0" ? "var(--cyan)" : "var(--amber)" }}>
-                    {gpu.id}
-                  </span>
-                  <span style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--text-muted)" }}>
-                    {gpu.vram_used_est_gb.toFixed(0)}/{gpu.capacity_gb.toFixed(0)} GB
-                  </span>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 6 }}>
+                  <div style={{ display: "flex", flexDirection: "column" }}>
+                    <span
+                      style={{
+                        fontFamily: "var(--font-mono)",
+                        fontSize: 11,
+                        fontWeight: 700,
+                        color: gpu.id === "SYCL0" ? "var(--cyan)" : "var(--amber)",
+                      }}
+                    >
+                      {gpu.id}
+                    </span>
+                    <span style={{ fontSize: 10, color: "var(--text-dim)" }}>{role}</span>
+                  </div>
+                  <div style={{ textAlign: "right", fontFamily: "var(--font-mono)", fontSize: 10 }}>
+                    <div style={{ color: "var(--text-main)" }}>
+                      {gpu.vram_used_est_gb.toFixed(0)} / {gpu.capacity_gb.toFixed(0)} GB
+                    </div>
+                    <div style={{ color: "var(--text-dim)" }}>{pct}% VRAM</div>
+                  </div>
                 </div>
+
                 <div className="gpu-bar">
                   <div className="gpu-bar-fill" style={{ width: `${pct}%` }} />
                 </div>
+
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
-                  <span
-                    style={{
-                      fontFamily: "var(--font-mono)",
-                      fontSize: 10,
-                      color: gpu.model_id ? "var(--text-main)" : "var(--text-dim)",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {gpu.model_id ?? "idle"}
-                  </span>
+                  <div style={{ minWidth: 0 }}>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 600,
+                        color: gpu.model_id ? "var(--text-main)" : "var(--text-dim)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                      title={gpu.model_name ?? "No model loaded"}
+                    >
+                      {gpu.model_id ? gpu.model_name || gpu.model_id : "Standby (VRAM Free)"}
+                    </div>
+                    {gpu.model_id && (
+                      <div style={{ fontFamily: "var(--font-mono)", fontSize: 9, color: "var(--cyan)" }}>
+                        {gpu.model_id}
+                      </div>
+                    )}
+                  </div>
                   {gpu.model_id && (
                     <button
                       className="btn ghost sm"
                       onClick={() => void handleUnload(gpu.model_id!)}
                       disabled={busyModel !== null}
-                      style={{ padding: "1px 5px", fontSize: 10 }}
+                      style={{ padding: "2px 6px", fontSize: 10, flexShrink: 0 }}
                     >
-                      unload
+                      Unload
                     </button>
                   )}
                 </div>
-                <div className="gpu-stats">
-                  {gpu.pkg_temp_c !== null && <span>PKG {gpu.pkg_temp_c}°C</span>}
-                  {gpu.vram_temp_c !== null && <span>MEM {gpu.vram_temp_c}°C</span>}
-                  {gpu.power_w !== null && <span>{gpu.power_w}W</span>}
-                  {gpu.fan_rpm !== null && <span>{gpu.fan_rpm} RPM</span>}
-                  {gpu.freq_mhz !== null && <span>{gpu.freq_mhz} MHz</span>}
+
+                <div className="telemetry-grid">
+                  <div className="telemetry-cell">
+                    <span>Core Temp</span>
+                    <strong>{gpu.pkg_temp_c !== null ? `${gpu.pkg_temp_c}°C` : "--"}</strong>
+                  </div>
+                  <div className="telemetry-cell">
+                    <span>VRAM Temp</span>
+                    <strong>{gpu.vram_temp_c !== null ? `${gpu.vram_temp_c}°C` : "--"}</strong>
+                  </div>
+                  <div className="telemetry-cell">
+                    <span>Board Power</span>
+                    <strong>{gpu.power_w !== null ? `${gpu.power_w} W` : "--"}</strong>
+                  </div>
+                  <div className="telemetry-cell">
+                    <span>Fan / Clock</span>
+                    <strong>
+                      {gpu.fan_rpm !== null ? `${gpu.fan_rpm} RPM` : "--"}
+                      {gpu.freq_mhz !== null ? ` · ${gpu.freq_mhz}MHz` : ""}
+                    </strong>
+                  </div>
                 </div>
               </div>
             );
@@ -194,11 +256,20 @@ export function TelemetryRail({
         </div>
 
         {telemetry?.host && (
-          <div className="gpu-stats" style={{ marginTop: 8, justifyContent: "space-between" }}>
-            <span>CPU {telemetry.host.cpu_pct ?? "--"}%</span>
-            <span>
-              RAM {telemetry.host.ram_used_gb ?? "--"}/{telemetry.host.ram_total_gb ?? "--"} GB
-            </span>
+          <div className="telemetry-grid" style={{ marginTop: 9 }}>
+            <div className="telemetry-cell">
+              <span>Host CPU</span>
+              <strong>
+                {telemetry.host.cpu_pct !== null ? `${telemetry.host.cpu_pct}%` : "--"}
+                {telemetry.host.load_1m !== null ? ` (load ${telemetry.host.load_1m})` : ""}
+              </strong>
+            </div>
+            <div className="telemetry-cell">
+              <span>Host DDR5 RAM</span>
+              <strong>
+                {telemetry.host.ram_used_gb ?? "--"} / {telemetry.host.ram_total_gb ?? "--"} GB
+              </strong>
+            </div>
           </div>
         )}
       </div>
@@ -207,7 +278,7 @@ export function TelemetryRail({
       {lastMetrics && (lastMetrics.prompt_tokens || lastMetrics.tokens_per_sec) && (
         <div className="hud-card">
           <div className="hud-label">
-            <span>CONTEXT & THROUGHPUT</span>
+            <span>ACTIVE CONTEXT &amp; SPEED</span>
             {lastMetrics.tokens_per_sec && <span className="pill emerald">{lastMetrics.tokens_per_sec} t/s</span>}
           </div>
           <div className="gpu-bar" style={{ marginBottom: 6 }}>
@@ -220,7 +291,7 @@ export function TelemetryRail({
             <span>
               {(lastMetrics.prompt_tokens ?? 0).toLocaleString()} / {(lastMetrics.slot_context ?? 0).toLocaleString()} tok
             </span>
-            <span>{lastMetrics.context_pct ?? 0}%</span>
+            <span>{lastMetrics.context_pct ?? 0}% used</span>
           </div>
         </div>
       )}
@@ -228,12 +299,12 @@ export function TelemetryRail({
       {/* Co-Residency Model Matrix */}
       <div className="hud-card">
         <div className="hud-label">
-          <span>CO-RESIDENCY MATRIX</span>
-          <span style={{ fontSize: 9, color: "var(--text-dim)" }}>SYCL0 + SYCL1</span>
+          <span>MODEL CO-RESIDENCY MATRIX</span>
+          <span style={{ fontSize: 9, color: "var(--text-dim)" }}>{models.length} active</span>
         </div>
         {(["SYCL0", "SYCL1", "ALL"] as const).map((group) =>
           grouped[group].length > 0 ? (
-            <div key={group} style={{ marginBottom: 8 }}>
+            <div key={group} style={{ marginBottom: 9 }}>
               <div
                 style={{
                   fontFamily: "var(--font-mono)",
@@ -243,7 +314,9 @@ export function TelemetryRail({
                   marginBottom: 4,
                 }}
               >
-                {group === "ALL" ? "DUAL-CARD (EVICTS BOTH CARDS)" : `${group} SLOT`}
+                {group === "ALL"
+                  ? "BOTH CARDS (EVICTS SYCL0 + SYCL1)"
+                  : `${group} · ${CARD_ROLES[group] ?? "PINNED"}`}
               </div>
               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                 {grouped[group].map((m) => {
@@ -255,11 +328,11 @@ export function TelemetryRail({
                       style={{
                         display: "flex",
                         alignItems: "center",
-                        gap: 6,
-                        padding: "5px 7px",
-                        borderRadius: 6,
+                        gap: 7,
+                        padding: "6px 8px",
+                        borderRadius: 7,
                         border: `1px solid ${isActive ? "var(--border-bright)" : "rgba(56,232,255,0.1)"}`,
-                        background: isActive ? "rgba(56,232,255,0.11)" : "rgba(4,10,16,0.5)",
+                        background: isActive ? "rgba(56,232,255,0.11)" : "rgba(4,10,16,0.55)",
                       }}
                     >
                       <span className={`hud-dot ${isLoaded ? "emerald" : "off"}`} />
@@ -274,33 +347,38 @@ export function TelemetryRail({
                           minWidth: 0,
                           padding: 0,
                         }}
-                        title={m.name}
+                        title={m.notes || m.name}
                       >
                         <div
                           style={{
-                            fontFamily: "var(--font-mono)",
                             fontSize: 11,
+                            fontWeight: 600,
                             color: isActive ? "var(--cyan)" : "var(--text-main)",
                             overflow: "hidden",
                             textOverflow: "ellipsis",
                             whiteSpace: "nowrap",
                           }}
                         >
-                          {m.id}
+                          {m.name}
                         </div>
-                        <div style={{ fontSize: 9, color: "var(--text-dim)" }}>
-                          {m.vram_gb}G · {(m.slot_context / 1024).toFixed(0)}k{m.vision ? " · VIS" : ""}
+                        <div style={{ fontFamily: "var(--font-mono)", fontSize: 9, color: "var(--text-muted)" }}>
+                          {m.id} · {m.vram_gb}GB · {(m.slot_context / 1024).toFixed(0)}k ctx
+                          {m.vision ? " · Vision" : ""}
                         </div>
                       </button>
-                      {!isLoaded && (
+                      {isLoaded ? (
+                        <span className="pill emerald" style={{ fontSize: 8, padding: "1px 5px" }}>
+                          HOT
+                        </span>
+                      ) : (
                         <button
                           className="btn ghost sm"
                           onClick={() => void handleLoad(m.id)}
                           disabled={busyModel !== null}
                           title="Pre-load model into VRAM"
-                          style={{ padding: "2px 5px", fontSize: 10 }}
+                          style={{ padding: "2px 6px", fontSize: 10 }}
                         >
-                          {busyModel === m.id ? <RefreshCw size={10} /> : "load"}
+                          {busyModel === m.id ? <RefreshCw size={10} /> : "Load"}
                         </button>
                       )}
                     </div>
@@ -315,36 +393,71 @@ export function TelemetryRail({
       {/* LAI Stack Services */}
       <div className="hud-card">
         <div className="hud-label">
-          <span>LAI SUBSYSTEMS</span>
+          <span>LOCAL STACK SERVICES</span>
+          <span style={{ fontSize: 9, color: "var(--text-dim)" }}>Click to toggle</span>
         </div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
-          {(telemetry?.services ?? []).map((svc) => (
-            <button
-              key={svc.name}
-              onClick={() => svc.name !== "jarvis" && void handleServiceToggle(svc.name, svc.up)}
-              disabled={busyService === svc.name || svc.name === "jarvis"}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 6,
-                padding: "5px 7px",
-                borderRadius: 6,
-                border: "1px solid rgba(56,232,255,0.12)",
-                background: "rgba(4,10,16,0.55)",
-                cursor: svc.name === "jarvis" ? "default" : "pointer",
-                fontFamily: "var(--font-mono)",
-                fontSize: 10,
-              }}
-              title={`${svc.url}${svc.detail ? ` — ${svc.detail}` : ""}`}
-            >
-              <span style={{ display: "flex", alignItems: "center", gap: 5, overflow: "hidden" }}>
-                <span className={`hud-dot ${svc.up ? "emerald" : "off"}`} />
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{svc.name}</span>
-              </span>
-              {svc.name !== "jarvis" && <Power size={10} style={{ opacity: 0.55, flexShrink: 0 }} />}
-            </button>
-          ))}
+        <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+          {(telemetry?.services ?? []).map((svc) => {
+            const meta = SERVICE_META[svc.name] ?? { label: svc.name, port: "" };
+            return (
+              <button
+                key={svc.name}
+                onClick={() => svc.name !== "jarvis" && void handleServiceToggle(svc.name, svc.up)}
+                disabled={busyService === svc.name || svc.name === "jarvis"}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 8,
+                  padding: "6px 8px",
+                  borderRadius: 7,
+                  border: `1px solid ${svc.up ? "rgba(46,229,157,0.22)" : "rgba(56,232,255,0.1)"}`,
+                  background: "rgba(4,10,16,0.6)",
+                  cursor: svc.name === "jarvis" ? "default" : "pointer",
+                  textAlign: "left",
+                }}
+                title={`${svc.url}${svc.detail ? ` — ${svc.detail}` : ""}`}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+                  <span className={`hud-dot ${svc.up ? "emerald" : "off"}`} />
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 11, fontWeight: 600, color: svc.up ? "var(--text-main)" : "var(--text-muted)" }}>
+                      {meta.label}{" "}
+                      <span style={{ fontFamily: "var(--font-mono)", fontSize: 9, color: "var(--text-dim)" }}>
+                        {meta.port}
+                      </span>
+                    </div>
+                    {svc.detail && (
+                      <div
+                        style={{
+                          fontFamily: "var(--font-mono)",
+                          fontSize: 9,
+                          color: "var(--cyan-dim)",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {svc.detail}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <span style={{ display: "flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
+                  <span
+                    style={{
+                      fontFamily: "var(--font-mono)",
+                      fontSize: 9,
+                      color: svc.up ? "var(--emerald)" : "var(--text-dim)",
+                    }}
+                  >
+                    {svc.up ? "UP" : "OFF"}
+                  </span>
+                  {svc.name !== "jarvis" && <Power size={11} style={{ opacity: 0.6 }} />}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -352,7 +465,7 @@ export function TelemetryRail({
       <div className="hud-card">
         <div className="hud-label" style={{ marginBottom: logsOpen ? 8 : 0 }}>
           <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            <Terminal size={12} /> SWAP TELEMETRY LOG
+            <Terminal size={12} /> LLAMA-SWAP LIVE LOGS
           </span>
           <button className="btn ghost sm" onClick={() => setLogsOpen((v) => !v)}>
             {logsOpen ? "Hide" : "Stream"}

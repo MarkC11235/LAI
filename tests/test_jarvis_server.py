@@ -95,6 +95,7 @@ def test_fastapi_auth_and_settings_endpoints(tmp_path: Path):
         swap_base_url="http://127.0.0.1:9090",
         speaches_url="http://127.0.0.1:8001",
         jarvis_tts_url="http://127.0.0.1:8003",
+        chatterbox_url="http://127.0.0.1:8004",
         mcpo_url="http://127.0.0.1:8002",
         opencode_url="http://127.0.0.1:4096",
         ldr_url="http://127.0.0.1:5000",

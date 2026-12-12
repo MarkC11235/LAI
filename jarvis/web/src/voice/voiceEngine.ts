@@ -21,6 +21,7 @@ export class VoiceEngine {
   private callbacks: VoiceCallbacks;
   private audioCtx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
+  private dspEntry: AudioNode | null = null;
   private spectrumBuf: Uint8Array<ArrayBuffer> | null = null;
 
   // Mic / recorder state
@@ -34,8 +35,9 @@ export class VoiceEngine {
 
   // Streaming TTS queue
   private ttsEnabled = true;
-  private ttsEngine: "jarvis" | "kokoro" = "jarvis";
+  private ttsEngine: "jarvis" | "kokoro" | "chatterbox" = "jarvis";
   private ttsVoice = "jarvis";
+  private voiceDsp = true;
   private sfxEnabled = true;
   private textBuffer = "";
   private ttsQueue: Array<Promise<ArrayBuffer | null>> = [];
@@ -50,14 +52,16 @@ export class VoiceEngine {
   configure(opts: {
     mode: VoiceMode;
     ttsEnabled: boolean;
-    ttsEngine: "jarvis" | "kokoro";
+    ttsEngine: "jarvis" | "kokoro" | "chatterbox";
     ttsVoice: string;
+    voiceDsp: boolean;
     sfxEnabled: boolean;
   }): void {
     this.mode = opts.mode;
     this.ttsEnabled = opts.ttsEnabled;
     this.ttsEngine = opts.ttsEngine;
     this.ttsVoice = opts.ttsVoice;
+    this.voiceDsp = opts.voiceDsp;
     this.sfxEnabled = opts.sfxEnabled;
   }
 
@@ -71,6 +75,33 @@ export class VoiceEngine {
       this.analyser.fftSize = 256;
       this.analyser.connect(this.audioCtx.destination);
       this.spectrumBuf = new Uint8Array(this.analyser.frequencyBinCount);
+
+      // Subtle Stark HUD comms DSP chain: clean low-end cut, crisp vocal presence, soft compression
+      const highpass = this.audioCtx.createBiquadFilter();
+      highpass.type = "highpass";
+      highpass.frequency.value = 110;
+
+      const presence = this.audioCtx.createBiquadFilter();
+      presence.type = "peaking";
+      presence.frequency.value = 2800;
+      presence.Q.value = 1.1;
+      presence.gain.value = 2.6;
+
+      const airRoll = this.audioCtx.createBiquadFilter();
+      airRoll.type = "lowpass";
+      airRoll.frequency.value = 8800;
+
+      const comp = this.audioCtx.createDynamicsCompressor();
+      comp.threshold.value = -18;
+      comp.ratio.value = 3.2;
+      comp.attack.value = 0.005;
+      comp.release.value = 0.14;
+
+      highpass.connect(presence);
+      presence.connect(airRoll);
+      airRoll.connect(comp);
+      comp.connect(this.analyser);
+      this.dspEntry = highpass;
     }
     if (this.audioCtx.state === "suspended") {
       void this.audioCtx.resume();
@@ -264,7 +295,7 @@ export class VoiceEngine {
     await new Promise<void>((resolve) => {
       const src = ctx.createBufferSource();
       src.buffer = decoded;
-      src.connect(this.analyser!);
+      src.connect(this.voiceDsp && this.dspEntry ? this.dspEntry : this.analyser!);
       this.currentSource = src;
       src.onended = () => {
         if (this.currentSource === src) this.currentSource = null;

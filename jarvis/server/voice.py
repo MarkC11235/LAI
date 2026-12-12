@@ -55,12 +55,23 @@ async def synthesize_speech(
     voice: str,
     jarvis_tts_url: str,
     speaches_url: str,
+    chatterbox_url: str = "http://127.0.0.1:8004",
 ) -> tuple[bytes, str]:
     spoken = sanitize_for_speech(text)
     if not spoken:
         return b"", "audio/mpeg"
 
-    if engine == "kokoro":
+    timeout = 45.0
+    if engine == "chatterbox":
+        url = f"{chatterbox_url}/v1/audio/speech"
+        body = {
+            "model": "chatterbox-turbo",
+            "voice": voice or "jarvis",
+            "input": spoken,
+            "response_format": "wav",
+        }
+        timeout = 90.0
+    elif engine == "kokoro":
         url = f"{speaches_url}/v1/audio/speech"
         body = {
             "model": "speaches-ai/Kokoro-82M-v1.0-ONNX",
@@ -77,7 +88,7 @@ async def synthesize_speech(
             "response_format": "mp3",
         }
 
-    async with httpx.AsyncClient(timeout=45.0) as client:
+    async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(url, json=body)
         resp.raise_for_status()
         content_type = resp.headers.get("content-type", "audio/mpeg")

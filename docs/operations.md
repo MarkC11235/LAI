@@ -29,6 +29,7 @@ scratch is in [setup.md](setup.md); the evidence behind the rules here is in
 | **3000** | Open WebUI (Docker Compose) | Backup chat + vision + voice PWA; loopback-only |
 | **8001** | Speaches (Docker Compose) | CPU AVX-512 Whisper STT + Kokoro TTS (0 GB GPU VRAM) |
 | **8003** | `jarvis-tts` (Docker Compose) | Piper CPU J.A.R.V.I.S. TTS (`tts/config/voice_to_speaker.yaml`) |
+| **8004** | `jarvis-chatterbox` (Compose profile `chatterbox`) | Chatterbox Turbo CPU zero-shot J.A.R.V.I.S. clone (`tts/voices/jarvis_ref.wav`, 0 GB VRAM) |
 | **8002** | `mcpo` (host venv) | Bridges local MCP tools (`gen/mcpo.json`) to Open WebUI |
 | **4096** | OpenCode server | Remote coding agent (`lai opencode` / hotkey toggle) |
 | 8080 | *kept free* | Default port for `lai run` |

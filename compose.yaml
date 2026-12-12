@@ -1,8 +1,9 @@
 # Unified loopback-only companion containers for LAI:
-#   - searxng    (127.0.0.1:8888)  meta-search backend
-#   - speaches   (127.0.0.1:8001)  CPU AVX-512 Whisper STT + Kokoro TTS (0 GB GPU VRAM)
-#   - jarvis-tts (127.0.0.1:8003)  Piper CPU J.A.R.V.I.S. TTS (0 GB GPU VRAM)
-#   - open-webui (127.0.0.1:3000)  chat + vision + voice PWA
+#   - searxng           (127.0.0.1:8888)  meta-search backend
+#   - speaches          (127.0.0.1:8001)  CPU AVX-512 Whisper STT + Kokoro TTS (0 GB GPU VRAM)
+#   - jarvis-tts        (127.0.0.1:8003)  Piper CPU J.A.R.V.I.S. TTS (0 GB GPU VRAM)
+#   - jarvis-chatterbox (127.0.0.1:8004)  Chatterbox Turbo CPU zero-shot J.A.R.V.I.S. clone (profile: chatterbox)
+#   - open-webui        (127.0.0.1:3000)  backup chat + vision + voice PWA
 #
 # Managed via `lai stack up|down|restart|status` (which loads WEBUI_SECRET_KEY
 # from ~/.config/lai/open-webui.secret) or `host-setup/06-migrate-to-compose.sh`.
@@ -49,6 +50,25 @@ services:
       PORT: "8000"
       VOICE_TO_SPEAKER_PATH: config/voice_to_speaker.yaml
 
+  jarvis-chatterbox:
+    build:
+      context: ./tts/chatterbox
+    image: lai-jarvis-chatterbox:cpu
+    container_name: jarvis-chatterbox
+    profiles: ["chatterbox"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8004:8000"
+    volumes:
+      - ./tts/voices:/app/voices:ro
+      - chatterbox-cache:/root/.cache/huggingface
+    environment:
+      CHATTERBOX_DEVICE: "cpu"
+      CHATTERBOX_REF_WAV: "/app/voices/jarvis_ref.wav"
+      OMP_NUM_THREADS: "8"
+      MKL_NUM_THREADS: "8"
+      HF_TOKEN: "${HF_TOKEN:-}"
+
   open-webui:
     image: ghcr.io/open-webui/open-webui:main
     container_name: open-webui
@@ -93,3 +113,5 @@ volumes:
     name: open-webui
   speaches-cache:
     name: speaches-cache
+  chatterbox-cache:
+    name: chatterbox-cache

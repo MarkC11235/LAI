@@ -296,6 +296,15 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             await asyncio.to_thread(stack.compose_run, paths.COMPOSE_FILE, paths.OPEN_WEBUI_SECRET_FILE, cmd)
             return {"ok": True, "service": name, "action": action}
 
+        if name == "chatterbox":
+            cmd = (
+                ["--profile", "chatterbox", "up", "-d", "jarvis-chatterbox"]
+                if action == "start"
+                else ["--profile", "chatterbox", action, "jarvis-chatterbox"]
+            )
+            await asyncio.to_thread(stack.compose_run, paths.COMPOSE_FILE, paths.OPEN_WEBUI_SECRET_FILE, cmd)
+            return {"ok": True, "service": name, "action": action}
+
         if name == "ldr" and action == "start":
             if not os.access(paths.LDR_SCRIPT, os.X_OK):
                 raise HTTPException(status_code=404, detail="bin/ldr not found")
@@ -317,19 +326,23 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
 
     @app.post("/api/threads")
     async def create_thread(body: CreateThreadRequest) -> dict[str, Any]:
-        return db.create_thread(title=body.title, model_id=body.model_id)
+        created = db.create_thread(title=body.title, model_id=body.model_id)
+        hub.publish("thread_created", {"thread": created})
+        return created
 
     @app.patch("/api/threads/{thread_id}")
     async def update_thread(thread_id: str, body: UpdateThreadRequest) -> dict[str, Any]:
         updated = db.update_thread(thread_id, title=body.title, model_id=body.model_id)
         if not updated:
             raise HTTPException(status_code=404, detail="Thread not found")
+        hub.publish("thread_updated", updated)
         return updated
 
     @app.delete("/api/threads/{thread_id}")
     async def delete_thread(thread_id: str) -> dict[str, Any]:
         if not db.delete_thread(thread_id):
             raise HTTPException(status_code=404, detail="Thread not found")
+        hub.publish("thread_deleted", {"id": thread_id})
         return {"ok": True}
 
     @app.get("/api/threads/{thread_id}/messages")
@@ -350,6 +363,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             model_id=body.model_id,
             images=body.images,
             enable_tools=body.enable_tools,
+            publish=hub.publish,
         )
         return StreamingResponse(gen, media_type="text/event-stream")
 
@@ -387,6 +401,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                 voice=voice,
                 jarvis_tts_url=cfg.jarvis_tts_url,
                 speaches_url=cfg.speaches_url,
+                chatterbox_url=cfg.chatterbox_url,
             )
             return Response(content=audio, media_type=content_type)
         except httpx.HTTPError as exc:

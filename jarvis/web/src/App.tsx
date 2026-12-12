@@ -44,6 +44,7 @@ const DEFAULT_SETTINGS: JarvisSettings = {
   tts_enabled: true,
   tts_engine: "jarvis",
   tts_voice: "jarvis",
+  voice_dsp: true,
   voice_mode: "ptt",
   sfx_enabled: true,
   auto_open_coding_tab: true,
@@ -68,6 +69,7 @@ export function App() {
   const [mobileThreadsOpen, setMobileThreadsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [voiceFocus, setVoiceFocus] = useState(false);
   const [focusedCodingSessionId, setFocusedCodingSessionId] = useState<string | null>(null);
 
   // Data
@@ -92,7 +94,12 @@ export function App() {
 
   const abortRef = useRef<AbortController | null>(null);
   const voiceRef = useRef<VoiceEngine | null>(null);
+  const activeThreadIdRef = useRef<string | null>(null);
+  const rightRailOpenRef = useRef<boolean>(true);
   const sendRef = useRef<(text: string, images?: string[]) => Promise<void>>(async () => {});
+
+  activeThreadIdRef.current = activeThreadId;
+  rightRailOpenRef.current = rightRailOpen;
 
   // Bootstrap auth (auto-inject token inside Electron; cookie check on web/phone)
   useEffect(() => {
@@ -132,17 +139,41 @@ export function App() {
       ttsEnabled: settings.tts_enabled,
       ttsEngine: settings.tts_engine,
       ttsVoice: settings.tts_voice,
+      voiceDsp: settings.voice_dsp ?? true,
       sfxEnabled: settings.sfx_enabled,
     });
   }, [settings]);
 
-  // Load initial state once authenticated
+  // Sync threads + active thread messages (used on initial load, window focus, and mobile wake)
+  const syncFromServer = useCallback(async () => {
+    try {
+      const t = await api.listThreads();
+      setThreads(t);
+      const currentId = activeThreadIdRef.current;
+      if (currentId && t.some((x) => x.id === currentId)) {
+        const msgs = await api.listMessages(currentId);
+        setMessages(msgs);
+      } else if (t.length > 0 && !currentId) {
+        setActiveThreadId(t[0].id);
+      }
+    } catch {
+      /* transient network blip */
+    }
+  }, []);
+
+  // Load initial state once authenticated + subscribe to live telemetry & cross-device sync
   useEffect(() => {
     if (!authenticated) return;
     void (async () => {
-      const [s, m, t] = await Promise.all([api.getSettings(), api.getModels(), api.listThreads()]);
+      const [s, m, t, snap] = await Promise.all([
+        api.getSettings(),
+        api.getModels(),
+        api.listThreads(),
+        api.getTelemetry().catch(() => null),
+      ]);
       setSettings(s);
       setModels(m.models);
+      if (snap) setTelemetry(snap);
       setActiveModelId(s.default_model || m.models[0]?.id || "qwen4-35b-c0");
       if (t.length > 0) {
         setThreads(t);
@@ -161,15 +192,64 @@ export function App() {
       }
     });
     const closeEvents = openEventStream("/api/events/stream", (ev, data) => {
-      if (ev === "settings_updated" && data && typeof data === "object" && "settings" in data) {
-        setSettings((data as { settings: JarvisSettings }).settings);
+      if (!data || typeof data !== "object") return;
+      const payload = data as Record<string, unknown>;
+      if (ev === "settings_updated" && payload.settings) {
+        setSettings(payload.settings as JarvisSettings);
+      } else if (ev === "thread_created" && payload.thread) {
+        const th = payload.thread as Thread;
+        setThreads((prev) => (prev.some((x) => x.id === th.id) ? prev : [th, ...prev]));
+      } else if (ev === "thread_updated" && payload.id) {
+        const id = String(payload.id);
+        setThreads((prev) =>
+          prev.map((x) =>
+            x.id === id
+              ? {
+                  ...x,
+                  title: payload.title ? String(payload.title) : x.title,
+                  model_id: payload.model_id ? String(payload.model_id) : x.model_id,
+                }
+              : x,
+          ),
+        );
+      } else if (ev === "thread_deleted" && payload.id) {
+        const id = String(payload.id);
+        setThreads((prev) => prev.filter((x) => x.id !== id));
+      } else if (ev === "message_added" && payload.message && payload.thread_id) {
+        const tid = String(payload.thread_id);
+        const msg = payload.message as ChatMessage;
+        // Move active thread to top of list
+        setThreads((prev) => {
+          const found = prev.find((x) => x.id === tid);
+          if (!found) {
+            void api.listThreads().then(setThreads).catch(() => {});
+            return prev;
+          }
+          return [{ ...found, updated_at: Date.now() / 1000 }, ...prev.filter((x) => x.id !== tid)];
+        });
+        if (activeThreadIdRef.current === tid) {
+          setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+          if (msg.role === "assistant" && msg.meta?.prompt_tokens) {
+            setLastMetrics(msg.meta);
+          }
+        }
       }
     });
+
+    const onWake = () => {
+      if (document.visibilityState === "visible") void syncFromServer();
+    };
+    const onFocus = () => void syncFromServer();
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onWake);
+
     return () => {
       closeTelemetry();
       closeEvents();
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onWake);
     };
-  }, [authenticated, rightRailOpen]);
+  }, [authenticated, syncFromServer]);
 
   // Load thread messages whenever thread changes
   useEffect(() => {
@@ -182,21 +262,19 @@ export function App() {
   }, [authenticated, activeThreadId]);
 
   // Desktop Electron IPC sync (global PTT hotkey + tab changes)
-  const switchTab = useCallback(
-    (tab: WorkspaceTab, url?: string) => {
-      setActiveTab(tab);
-      if (window.jarvisDesktop) {
-        void window.jarvisDesktop.setTab(tab, { url, rightRailOpen });
-      }
-    },
-    [rightRailOpen],
-  );
+  const switchTab = useCallback((tab: WorkspaceTab, url?: string) => {
+    setVoiceFocus(false);
+    setActiveTab(tab);
+    if (window.jarvisDesktop) {
+      void window.jarvisDesktop.setTab(tab, { url, rightRailOpen: rightRailOpenRef.current });
+    }
+  }, []);
 
   useEffect(() => {
     if (!window.jarvisDesktop) return;
     const unsubPtt = window.jarvisDesktop.onGlobalPtt(() => {
       setActiveTab("jarvis");
-      void window.jarvisDesktop?.setTab("jarvis", { rightRailOpen });
+      void window.jarvisDesktop?.setTab("jarvis", { rightRailOpen: rightRailOpenRef.current });
       void voiceRef.current?.toggleListening();
     });
     const unsubTab = window.jarvisDesktop.onTabChange((tab) => setActiveTab(tab));
@@ -204,7 +282,7 @@ export function App() {
       unsubPtt();
       unsubTab();
     };
-  }, [rightRailOpen]);
+  }, []);
 
   // Global keyboard shortcuts (Ctrl+K, Ctrl+B, Ctrl+1..6)
   useEffect(() => {
@@ -264,7 +342,8 @@ export function App() {
           },
           (event, data) => {
             if (event === "user_message") {
-              setMessages((prev) => [...prev, data as unknown as ChatMessage]);
+              const um = data as unknown as ChatMessage;
+              setMessages((prev) => (prev.some((m) => m.id === um.id) ? prev : [...prev, um]));
             } else if (event === "thread_updated") {
               setThreads((prev) =>
                 prev.map((t) =>
@@ -314,7 +393,9 @@ export function App() {
             } else if (event === "done") {
               voiceRef.current?.flushStream();
               const msg = data.message as unknown as ChatMessage;
-              if (msg) setMessages((prev) => [...prev, msg]);
+              if (msg) {
+                setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+              }
               setStreamingContent("");
               setStreamingReasoning("");
               setStreamingTools([]);
@@ -357,7 +438,9 @@ export function App() {
       if (isDesktop) {
         switchTab("opencode", localUrl);
       } else {
-        window.open(tailscaleUrl || localUrl, "_blank", "noopener,noreferrer");
+        // Stay inside the J.A.R.V.I.S. Agents tab on phone unless user explicitly opens raw URL
+        setActiveTab("coding");
+        void tailscaleUrl;
       }
     },
     [isDesktop, switchTab],
@@ -500,7 +583,7 @@ export function App() {
           </span>
         </div>
 
-        <div className="hud-titlebar-center">
+        <div className="hud-titlebar-center desktop-only">
           {(telemetry?.gpus ?? []).map((g) => (
             <span key={g.id} className={`pill ${g.model_id ? (g.id === "SYCL0" ? "" : "amber") : "muted"}`}>
               {g.id}: {g.model_id ? g.model_id.replace("-mtp", "") : "idle"}
@@ -510,7 +593,7 @@ export function App() {
         </div>
 
         <div className="hud-titlebar-right">
-          <button className="btn ghost sm" onClick={() => setPaletteOpen(true)} title="Command Palette (Ctrl+K)">
+          <button className="btn ghost sm desktop-only" onClick={() => setPaletteOpen(true)} title="Command Palette (Ctrl+K)">
             <Command size={13} /> <span style={{ fontFamily: "var(--font-mono)", fontSize: 10 }}>Ctrl+K</span>
           </button>
           <button className="btn ghost sm" onClick={() => setSettingsOpen(true)} title="Settings">
@@ -603,8 +686,18 @@ export function App() {
               activeModelId={activeModelId}
               gpus={telemetry?.gpus ?? []}
               mobileThreadsOpen={mobileThreadsOpen}
+              voiceFocus={voiceFocus}
               getAudioLevel={() => voiceRef.current?.getAudioLevel() ?? 0}
               getSpectrum={() => voiceRef.current?.getSpectrum() ?? null}
+              onOpenVoiceFocus={() => {
+                setMobileRailOpen(false);
+                setMobileThreadsOpen(false);
+                if (window.jarvisDesktop) {
+                  void window.jarvisDesktop.setTab("jarvis", { rightRailOpen: rightRailOpenRef.current });
+                }
+                setVoiceFocus(true);
+              }}
+              onCloseVoiceFocus={() => setVoiceFocus(false)}
               onSelectThread={(id) => {
                 setActiveThreadId(id);
                 const found = threads.find((t) => t.id === id);
@@ -712,6 +805,17 @@ export function App() {
         )}
       </div>
 
+      {/* Mobile Drawer Backdrop */}
+      {(mobileRailOpen || mobileThreadsOpen) && (
+        <div
+          className="mobile-backdrop"
+          onClick={() => {
+            setMobileRailOpen(false);
+            setMobileThreadsOpen(false);
+          }}
+        />
+      )}
+
       {/* Mobile Bottom Dock (Phone PWA) */}
       <nav className="mobile-dock">
         <button className={`nav-btn ${activeTab === "jarvis" ? "active" : ""}`} onClick={() => switchTab("jarvis")}>
@@ -722,9 +826,17 @@ export function App() {
           <Code2 size={18} />
           <span>Agents</span>
         </button>
-        <button className={`nav-btn ${activeTab === "opencode" ? "active" : ""}`} onClick={() => switchTab("opencode")}>
-          <Terminal size={18} />
-          <span>Code</span>
+        <button
+          className="nav-btn"
+          onClick={() => {
+            setMobileRailOpen(false);
+            setMobileThreadsOpen(false);
+            setActiveTab("jarvis");
+            setVoiceFocus(true);
+          }}
+        >
+          <Bot size={18} />
+          <span>Voice</span>
         </button>
         <button className={`nav-btn ${mobileRailOpen ? "active" : ""}`} onClick={() => setMobileRailOpen((v) => !v)}>
           <Cpu size={18} />

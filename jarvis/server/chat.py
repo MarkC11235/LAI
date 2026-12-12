@@ -55,6 +55,7 @@ async def stream_chat_turn(
     model_id: str | None = None,
     images: list[str] | None = None,
     enable_tools: bool = True,
+    publish: Any | None = None,
 ) -> AsyncIterator[str]:
     """Persist user message, stream llama-swap + tool execution as SSE, persist assistant reply."""
     thread = db.get_thread(thread_id)
@@ -72,10 +73,15 @@ async def stream_chat_turn(
     if not existing_msgs and thread["title"] in ("New Session", ""):
         short_title = user_text.strip().splitlines()[0][:52] or "New Session"
         db.update_thread(thread_id, title=short_title)
-        yield _sse("thread_updated", {"id": thread_id, "title": short_title, "model_id": chosen_model})
+        title_evt = {"id": thread_id, "title": short_title, "model_id": chosen_model}
+        yield _sse("thread_updated", title_evt)
+        if publish:
+            publish("thread_updated", title_evt)
 
     user_msg = db.add_message(thread_id, "user", user_text, images=images or [])
     yield _sse("user_message", user_msg)
+    if publish:
+        publish("message_added", {"thread_id": thread_id, "message": user_msg})
 
     _, registry_models = telemetry.load_registry_models()
     model_meta = next((m for m in registry_models if m["id"] == chosen_model), None)
@@ -268,5 +274,7 @@ async def stream_chat_turn(
         )
         yield _sse("metrics", metrics)
         yield _sse("done", {"message": assistant_msg, "metrics": metrics})
+        if publish:
+            publish("message_added", {"thread_id": thread_id, "message": assistant_msg})
     except httpx.HTTPError as exc:
         yield _sse("error", {"message": f"Backend connection error: {exc}"})

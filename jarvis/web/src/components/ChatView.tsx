@@ -43,8 +43,11 @@ interface ChatViewProps {
   activeModelId: string;
   gpus: GpuTelemetry[];
   mobileThreadsOpen: boolean;
+  voiceFocus: boolean;
   getAudioLevel: () => number;
   getSpectrum: () => Uint8Array | null;
+  onOpenVoiceFocus: () => void;
+  onCloseVoiceFocus: () => void;
   onSelectThread: (id: string) => void;
   onNewThread: () => void;
   onDeleteThread: (id: string) => void;
@@ -107,9 +110,9 @@ function ToolHoloCard({
             <button className="btn sm amber" onClick={() => onInspectCodingSession(sessionId)}>
               Monitor / Control
             </button>
-            {localUrl && (
+            {localUrl && window.jarvisDesktop && (
               <button className="btn sm primary" onClick={() => onOpenInOpenCode(localUrl, tailscaleUrl)}>
-                <ExternalLink size={11} /> OpenCode
+                <ExternalLink size={11} /> OpenCode IDE
               </button>
             )}
           </div>
@@ -145,8 +148,11 @@ export function ChatView({
   activeModelId,
   gpus,
   mobileThreadsOpen,
+  voiceFocus,
   getAudioLevel,
   getSpectrum,
+  onOpenVoiceFocus,
+  onCloseVoiceFocus,
   onSelectThread,
   onNewThread,
   onDeleteThread,
@@ -165,7 +171,6 @@ export function ChatView({
 }: ChatViewProps) {
   const [input, setInput] = useState("");
   const [images, setImages] = useState<string[]>([]);
-  const [voiceFocus, setVoiceFocus] = useState(false);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -288,10 +293,9 @@ export function ChatView({
       {/* Main Conversation Stream */}
       <div className="chat-main">
         <div className="chat-header">
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <div className="chat-header-model">
             <select
-              className="select"
-              style={{ width: "auto", padding: "4px 8px", fontFamily: "var(--font-mono)", fontSize: 11 }}
+              className="select chat-model-select"
               value={activeModelId}
               onChange={(e) => onSelectModel(e.target.value)}
             >
@@ -302,16 +306,16 @@ export function ChatView({
               ))}
             </select>
             {activeModel?.device === "ALL" && (
-              <span className="pill crimson">DUAL-CARD · EVICTS SYCL0+1</span>
+              <span className="pill crimson desktop-only">DUAL-CARD · EVICTS SYCL0+1</span>
             )}
             {activeModel && activeModel.device !== "ALL" && (
-              <span className="pill muted">
+              <span className="pill muted desktop-only">
                 {activeModel.device} · {(activeModel.slot_context / 1024).toFixed(0)}k CTX
               </span>
             )}
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div className="chat-header-controls">
             <div className="voice-mode-group" title="Voice Input Mode">
               {(["ptt", "toggle"] as VoiceMode[]).map((m) => (
                 <button
@@ -328,14 +332,15 @@ export function ChatView({
               onClick={onToggleTts}
               title={settings.tts_enabled ? "Mute J.A.R.V.I.S. voice" : "Unmute J.A.R.V.I.S. voice"}
             >
-              {settings.tts_enabled ? <Volume2 size={13} /> : <VolumeX size={13} />}
+              {settings.tts_enabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
             </button>
             <button
-              className="btn sm"
-              onClick={() => setVoiceFocus(true)}
+              type="button"
+              className="btn sm primary"
+              onClick={onOpenVoiceFocus}
               title="Open full-screen J.A.R.V.I.S. Voice Focus Mode"
             >
-              <Maximize2 size={12} /> Voice HUD
+              <Maximize2 size={13} /> <span className="voice-hud-label">Voice HUD</span>
             </button>
           </div>
         </div>
@@ -546,24 +551,24 @@ export function ChatView({
         </div>
       </div>
 
-      {/* Full-Screen Voice Focus HUD (Awesome for Phone + Hands-Free Desktop) */}
+      {/* Full-Screen Voice Focus HUD (Fixed viewport overlay — desktop + phone) */}
       {voiceFocus && (
         <div className="voice-focus-overlay">
           <div style={{ width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <span className="pill">{coreState.toUpperCase()} · {settings.voice_mode.toUpperCase()}</span>
-            <button className="btn sm" onClick={() => setVoiceFocus(false)}>
+            <button type="button" className="btn sm" onClick={onCloseVoiceFocus}>
               <X size={14} /> Exit Voice HUD
             </button>
           </div>
 
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 18, maxWidth: 680 }}>
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 14, maxWidth: 680, width: "100%" }}>
             <JarvisCore
               state={coreState}
               getAudioLevel={getAudioLevel}
               getSpectrum={getSpectrum}
               gpus={gpus}
-              size={280}
-              onClick={onToggleMic}
+              size={Math.min(250, Math.round(window.innerWidth * 0.58))}
+              onClick={isPtt ? undefined : onToggleMic}
             />
             <div style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--cyan)", letterSpacing: "0.14em" }}>
               {statusLine ||

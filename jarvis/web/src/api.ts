@@ -155,7 +155,17 @@ export function openEventStream(path: string, onEvent: (event: string, data: unk
       }
     });
   };
-  for (const name of ["telemetry", "log", "coding_session_opened", "settings_updated", "error"]) {
+  for (const name of [
+    "telemetry",
+    "log",
+    "coding_session_opened",
+    "settings_updated",
+    "thread_created",
+    "thread_updated",
+    "thread_deleted",
+    "message_added",
+    "error",
+  ]) {
     bind(name);
   }
   return () => es.close();

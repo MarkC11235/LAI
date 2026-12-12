@@ -21,8 +21,9 @@ export interface JarvisSettings {
   default_coding_model: string;
   projects_root: string;
   tts_enabled: boolean;
-  tts_engine: "jarvis" | "kokoro";
+  tts_engine: "jarvis" | "kokoro" | "chatterbox";
   tts_voice: string;
+  voice_dsp: boolean;
   voice_mode: VoiceMode;
   sfx_enabled: boolean;
   auto_open_coding_tab: boolean;

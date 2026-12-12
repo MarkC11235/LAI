@@ -40,6 +40,8 @@ class TelemetryCollector:
         self.drm_root = drm_root or Path("/sys/class/drm")
         self._energy_prev: dict[str, tuple[float, int]] = {}
         self._cpu_prev: tuple[int, int] | None = None
+        self._cached_services: list[dict[str, Any]] = []
+        self._cached_tailscale_dns: str | None = None
 
     def load_registry_models(self) -> tuple[dict[str, float], list[dict[str, Any]]]:
         reg = registry.load(paths.registry_file())
@@ -214,10 +216,9 @@ class TelemetryCollector:
                 **hw,
             })
 
-        services: list[dict[str, Any]] = []
-        if include_services:
+        if include_services or not self._cached_services:
             rows = stack.collect_status(proxy, jarvis_port=self.jarvis_port)
-            services = [
+            self._cached_services = [
                 {
                     "name": r.name,
                     "url": r.url,
@@ -226,6 +227,7 @@ class TelemetryCollector:
                 }
                 for r in rows
             ]
+            self._cached_tailscale_dns = stack.tailscale_dns_name()
 
         return {
             "ts": time.time(),
@@ -233,6 +235,6 @@ class TelemetryCollector:
             "loaded_models": loaded_ids,
             "gpus": gpu_cards,
             "host": self._sample_host(),
-            "services": services,
-            "tailscale_dns": stack.tailscale_dns_name(),
+            "services": list(self._cached_services),
+            "tailscale_dns": self._cached_tailscale_dns,
         }

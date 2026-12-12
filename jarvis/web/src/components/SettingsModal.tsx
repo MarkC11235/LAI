@@ -98,18 +98,26 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
             </div>
             <div>
               <label className="hud-label" style={{ marginBottom: 4 }}>
-                TTS Engine (CPU, 0 GB VRAM)
+                TTS Voice (CPU, 0 GB VRAM)
               </label>
               <select
                 className="select"
-                value={form.tts_engine}
+                value={`${form.tts_engine}:${form.tts_voice}`}
                 onChange={(e) => {
-                  const eng = e.target.value as "jarvis" | "kokoro";
-                  setForm({ ...form, tts_engine: eng, tts_voice: eng === "jarvis" ? "jarvis" : "bm_george" });
+                  const [eng, voice] = e.target.value.split(":");
+                  setForm({
+                    ...form,
+                    tts_engine: eng as "jarvis" | "kokoro" | "chatterbox",
+                    tts_voice: voice,
+                  });
                 }}
               >
-                <option value="jarvis">jarvis-tts (:8003 Piper J.A.R.V.I.S.)</option>
-                <option value="kokoro">Speaches (:8001 Kokoro British)</option>
+                <option value="chatterbox:jarvis">J.A.R.V.I.S. Chatterbox Turbo (CPU Clone · :8004)</option>
+                <option value="jarvis:jarvis">J.A.R.V.I.S. Piper (Laso244 F5-distilled · :8003)</option>
+                <option value="jarvis:jarvis-v1">J.A.R.V.I.S. Piper v1 (jgkawell high · :8003)</option>
+                <option value="kokoro:bm_george">Kokoro · George (British Male · :8001)</option>
+                <option value="kokoro:bm_daniel">Kokoro · Daniel (British Male · :8001)</option>
+                <option value="kokoro:bm_lewis">Kokoro · Lewis (British Male · :8001)</option>
               </select>
             </div>
           </div>
@@ -122,6 +130,14 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
                 onChange={(e) => setForm({ ...form, tts_enabled: e.target.checked })}
               />
               Voice Replies (TTS)
+            </label>
+            <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={form.voice_dsp}
+                onChange={(e) => setForm({ ...form, voice_dsp: e.target.checked })}
+              />
+              Stark Comms Voice EQ
             </label>
             <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
               <input

@@ -34,6 +34,7 @@ DEFAULT_USER_SETTINGS: dict[str, object] = {
     "tts_enabled": True,
     "tts_engine": "jarvis",  # "jarvis" (:8003 Piper) | "kokoro" (:8001 Speaches)
     "tts_voice": "jarvis",
+    "voice_dsp": True,  # Subtle Stark comms EQ/presence filter in Web Audio
     "voice_mode": "ptt",  # "ptt" (hold) | "toggle" (tap on/off)
     "sfx_enabled": True,
     "auto_open_coding_tab": True,
@@ -51,6 +52,7 @@ class ServerConfig:
     swap_base_url: str
     speaches_url: str
     jarvis_tts_url: str
+    chatterbox_url: str
     mcpo_url: str
     opencode_url: str
     ldr_url: str
@@ -72,6 +74,7 @@ def load_config() -> ServerConfig:
         swap_base_url=os.environ.get("LAI_SWAP_URL", f"http://{host}:9090"),
         speaches_url=os.environ.get("LAI_SPEACHES_URL", f"http://{host}:8001"),
         jarvis_tts_url=os.environ.get("LAI_JARVIS_TTS_URL", f"http://{host}:8003"),
+        chatterbox_url=os.environ.get("LAI_CHATTERBOX_URL", f"http://{host}:8004"),
         mcpo_url=os.environ.get("LAI_MCPO_URL", f"http://{host}:8002"),
         opencode_url=os.environ.get("LAI_OPENCODE_URL", f"http://{host}:4096"),
         ldr_url=os.environ.get("LAI_LDR_URL", f"http://{host}:5000"),

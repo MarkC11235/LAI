@@ -134,11 +134,44 @@ async function ensureEmbeddedView(tab, targetUrl) {
         partition: `persist:lai-${tab}`,
       },
     });
+    // Keep loopback navigation inside the JARVIS HUD rather than popping out to an external browser
+    view.webContents.setWindowOpenHandler(({ url: nextUrl }) => {
+      if (nextUrl.startsWith("http://127.0.0.1:") || nextUrl.startsWith("http://localhost:")) {
+        void view.webContents.loadURL(nextUrl);
+      }
+      return { action: "deny" };
+    });
+    // Retry once if the service is still finishing startup when clicked
+    view.webContents.on("did-fail-load", (_ev, code, _desc, failedUrl) => {
+      if (code === -102 && failedUrl.startsWith("http://127.0.0.1:")) {
+        setTimeout(() => {
+          if (activeTab === tab && !view.webContents.isDestroyed()) {
+            void view.webContents.loadURL(failedUrl);
+          }
+        }, 1200);
+      }
+    });
+    // Subtle dark HUD scrollbar styling so embedded apps feel cohesive inside JARVIS
+    view.webContents.on("dom-ready", () => {
+      void view.webContents.insertCSS(`
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #04080d; }
+        ::-webkit-scrollbar-thumb { background: rgba(56, 232, 255, 0.25); border-radius: 3px; }
+      `);
+    });
     mainWindow.contentView.addChildView(view);
     embeddedViews.set(tab, view);
-    await view.webContents.loadURL(url);
+    try {
+      await view.webContents.loadURL(url);
+    } catch {
+      /* did-fail-load handler retries if service is still starting */
+    }
   } else if (targetUrl && view.webContents.getURL() !== targetUrl) {
-    await view.webContents.loadURL(targetUrl);
+    try {
+      await view.webContents.loadURL(targetUrl);
+    } catch {
+      /* ignore navigation race */
+    }
   }
   layoutEmbeddedViews();
 }

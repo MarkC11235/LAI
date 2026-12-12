@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { marked } from "marked";
 import {
   Check,
   ExternalLink,
@@ -358,12 +359,14 @@ export function CodingSessionPanel({
                 <span className={`pill ${detail.status?.type !== "idle" ? "amber" : "emerald"}`}>
                   {detail.status?.type || "idle"}
                 </span>
-                <button
-                  className="btn primary sm"
-                  onClick={() => onOpenInOpenCode(detail.local_url, detail.tailscale_url)}
-                >
-                  <ExternalLink size={12} /> Open in OpenCode
-                </button>
+                {window.jarvisDesktop && (
+                  <button
+                    className="btn primary sm"
+                    onClick={() => onOpenInOpenCode(detail.local_url, detail.tailscale_url)}
+                  >
+                    <ExternalLink size={12} /> Full OpenCode View
+                  </button>
+                )}
                 <button className="btn danger sm" onClick={() => void handleAbort(selectedId)}>
                   <Square size={11} /> Abort
                 </button>
@@ -429,38 +432,41 @@ export function CodingSessionPanel({
                     {parts.map((part, pIdx) => {
                       if (part.type === "text" && part.text) {
                         return (
-                          <pre
+                          <div
                             key={pIdx}
-                            style={{
-                              margin: "0 0 6px 0",
-                              whiteSpace: "pre-wrap",
-                              fontFamily: "var(--font-sans)",
-                              fontSize: 13,
-                              lineHeight: 1.5,
+                            className="msg-prose"
+                            style={{ marginBottom: 6, fontSize: 13 }}
+                            dangerouslySetInnerHTML={{
+                              __html: marked.parse(part.text, { async: false }) as string,
                             }}
-                          >
-                            {part.text}
-                          </pre>
+                          />
                         );
                       }
                       if (part.type === "tool") {
                         return (
-                          <div
+                          <details
                             key={pIdx}
                             style={{
                               fontFamily: "var(--font-mono)",
                               fontSize: 11,
-                              padding: "5px 8px",
+                              padding: "6px 8px",
                               borderRadius: 6,
                               background: "rgba(56,232,255,0.06)",
                               border: "1px solid rgba(56,232,255,0.16)",
                               marginBottom: 5,
                             }}
                           >
-                            <span style={{ color: "var(--cyan)" }}>TOOL: {part.tool}</span>{" "}
-                            <span style={{ color: "var(--amber)" }}>[{part.state?.status || "running"}]</span>
-                            {part.state?.title && <div style={{ color: "var(--text-muted)" }}>{part.state.title}</div>}
-                          </div>
+                            <summary style={{ cursor: "pointer" }}>
+                              <span style={{ color: "var(--cyan)" }}>TOOL: {part.tool}</span>{" "}
+                              <span style={{ color: "var(--amber)" }}>[{part.state?.status || "running"}]</span>
+                              {part.state?.title ? ` — ${part.state.title}` : ""}
+                            </summary>
+                            {part.state?.output && (
+                              <pre style={{ margin: "6px 0 0", maxHeight: 180, overflow: "auto", whiteSpace: "pre-wrap", color: "var(--text-muted)" }}>
+                                {String(part.state.output).slice(0, 3000)}
+                              </pre>
+                            )}
+                          </details>
                         );
                       }
                       return null;
