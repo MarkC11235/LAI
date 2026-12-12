@@ -342,7 +342,20 @@ export function App() {
     });
   }, []);
 
-  // Global keyboard shortcuts (Ctrl+K, Ctrl+B, Ctrl+1..3)
+  const toggleVoiceHud = useCallback(() => {
+    setMobileRailOpen(false);
+    setMobileThreadsOpen(false);
+    setActiveTab((tab) => {
+      if (tab !== "jarvis") {
+        setVoiceFocus(true);
+        return "jarvis";
+      }
+      setVoiceFocus((v) => !v);
+      return tab;
+    });
+  }, []);
+
+  // Global keyboard shortcuts (Ctrl+K, Ctrl+B, Alt+V, Esc, Ctrl+1..3)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
@@ -351,6 +364,12 @@ export function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
         e.preventDefault();
         setRightRailOpen((prev) => !prev);
+      } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "v") {
+        e.preventDefault();
+        toggleVoiceHud();
+      } else if (e.key === "Escape" && voiceFocus && !paletteOpen && !settingsOpen) {
+        e.preventDefault();
+        setVoiceFocus(false);
       } else if (e.ctrlKey && ["1", "2", "3"].includes(e.key)) {
         e.preventDefault();
         const order: WorkspaceTab[] = ["jarvis", "coding", "systems"];
@@ -360,7 +379,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [switchTab]);
+  }, [switchTab, toggleVoiceHud, voiceFocus, paletteOpen, settingsOpen]);
 
   // Core send handler
   const handleSend = useCallback(
@@ -550,6 +569,7 @@ export function App() {
       { id: "tab-jarvis", label: "Workspace: J.A.R.V.I.S. Comms", category: "Workspace", hint: "Ctrl+1", run: () => switchTab("jarvis") },
       { id: "tab-coding", label: "Workspace: Coding Agents Control", category: "Workspace", hint: "Ctrl+2", run: () => switchTab("coding") },
       { id: "tab-systems", label: "Workspace: Systems & Token Stats (llama-swap)", category: "Workspace", hint: "Ctrl+3", run: () => switchTab("systems") },
+      { id: "toggle-voice-hud", label: "Toggle Full-Screen Voice HUD", category: "Voice", hint: "Alt+V", run: () => toggleVoiceHud() },
       { id: "voice-ptt", label: "Voice Mode: Push-to-Talk (Hold)", category: "Voice", run: () => void handleSaveSettings({ voice_mode: "ptt" }) },
       { id: "voice-toggle", label: "Voice Mode: Toggle (Tap On/Off)", category: "Voice", run: () => void handleSaveSettings({ voice_mode: "toggle" }) },
       { id: "alerts-vocal", label: "Agent Alerts: Vocal (Speak Debrief + Chime)", category: "Agents", run: () => void handleSaveSettings({ agent_notify_mode: "vocal" }) },
@@ -585,7 +605,7 @@ export function App() {
       });
     }
     return list;
-  }, [models, switchTab, handleSaveSettings, handleAssignJarvisModel, handleAssignAgentModel, notify]);
+  }, [models, switchTab, toggleVoiceHud, handleSaveSettings, handleAssignJarvisModel, handleAssignAgentModel, notify]);
 
   // --- Auth Gate (Phone / Standalone Browser) -------------------------------
   if (!authReady) {

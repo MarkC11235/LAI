@@ -370,7 +370,7 @@ export function ChatView({
               type="button"
               className="btn sm primary"
               onClick={onOpenVoiceFocus}
-              title="Open full-screen J.A.R.V.I.S. Voice Focus Mode"
+              title="Toggle full-screen J.A.R.V.I.S. Voice HUD (Alt+V)"
             >
               <Maximize2 size={13} /> <span className="voice-hud-label">Voice HUD</span>
             </button>
@@ -616,7 +616,12 @@ export function ChatView({
                 {settings.agent_notify_mode === "quiet" ? <BellOff size={13} /> : <Bell size={13} />}
                 {settings.agent_notify_mode === "quiet" ? "Alerts: Quiet" : "Alerts: Vocal"}
               </button>
-              <button type="button" className="btn sm" onClick={onCloseVoiceFocus}>
+              <button
+                type="button"
+                className="btn sm"
+                onClick={onCloseVoiceFocus}
+                title="Exit Voice HUD (Alt+V or Esc)"
+              >
                 <X size={14} /> Exit Voice HUD
               </button>
             </div>
