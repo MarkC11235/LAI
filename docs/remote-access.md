@@ -146,6 +146,16 @@ systemctl --user enable --now lai-mcpo
   shows remote images as links instead of loading them. The model can reject an
   OpenCode permission prompt but never approve one: approval is the **Approve**
   button in the HUD's coding panel.
+- **J.A.R.V.I.S. token handling:** the access token is accepted only as the
+  `jarvis_token` cookie or an `Authorization: Bearer` header, never as `?token=`
+  in a URL. The cookie is `HttpOnly`, and `Secure` when the browser came in over
+  HTTPS (Tailscale serve); the desktop shell on `http://127.0.0.1:3100` logs in at
+  startup to get a non-Secure one.
+- **Playwright MCP origin blocklist:** the agent's headless browser runs on this
+  host, so `models.py` passes `--blocked-origins` for LAI's own service ports on
+  loopback and for Tailscale's `100.100.100.100`. Other localhost ports stay open
+  for dev servers the agent builds. Playwright documents origin lists as *not* a
+  security boundary (redirects bypass them), so the services' own auth still matters.
 
 ## Deferred hardening & follow-ups (TODO)
 

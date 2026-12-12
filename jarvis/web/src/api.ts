@@ -200,11 +200,14 @@ export const api = {
     req<{ ok: boolean }>(`/api/todos/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
+/**
+ * EventSource cannot send an Authorization header, so streams authenticate with the
+ * httpOnly session cookie only (the server no longer accepts ?token= in URLs, which
+ * would leak the secret into history and logs). The desktop shell gets that cookie by
+ * logging in with its injected token at startup.
+ */
 export function openEventStream(path: string, onEvent: (event: string, data: unknown) => void): () => void {
-  const url = bearerToken
-    ? `${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(bearerToken)}`
-    : path;
-  const es = new EventSource(url, { withCredentials: true });
+  const es = new EventSource(path, { withCredentials: true });
   const bind = (name: string) => {
     es.addEventListener(name, (ev) => {
       try {

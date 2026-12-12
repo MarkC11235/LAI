@@ -66,6 +66,20 @@ class EventHub:
         return len(self._subscribers)
 
 
+def _served_over_https(request: Request) -> bool:
+    """Whether the browser reached us over HTTPS, so the auth cookie can be Secure.
+
+    Tailscale serve terminates TLS and proxies plain HTTP to 127.0.0.1, so the
+    scheme uvicorn sees is always http. The browser's own Origin (sent on the
+    login POST) or X-Forwarded-Proto says what the user is actually on. The
+    desktop shell loads http://127.0.0.1:3100, where a Secure cookie could not
+    be stored, so it stays non-Secure there.
+    """
+    origin = request.headers.get("origin", "").lower()
+    forwarded = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+    return origin.startswith("https://") or forwarded == "https" or request.url.scheme == "https"
+
+
 def _load_or_create_secret(secret_file: Path) -> str:
     if secret_file.exists():
         existing = secret_file.read_text().strip()
@@ -234,6 +248,8 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.state.access_token = access_token
 
     def _is_authenticated(request: Request) -> bool:
+        # Cookie or Authorization header only. A ?token= query parameter would
+        # leave the secret in browser history, proxy logs and Referer headers.
         cookie_tok = request.cookies.get(AUTH_COOKIE)
         if cookie_tok and secrets.compare_digest(cookie_tok, access_token):
             return True
@@ -242,8 +258,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             cand = auth_header[7:].strip()
             if cand and secrets.compare_digest(cand, access_token):
                 return True
-        query_tok = request.query_params.get("token")
-        return bool(query_tok and secrets.compare_digest(query_tok, access_token))
+        return False
 
     @app.middleware("http")
     async def auth_middleware(request: Request, call_next):
@@ -268,7 +283,9 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         return {"authenticated": _is_authenticated(request)}
 
     @app.post("/api/auth/login")
-    async def auth_login(body: LoginRequest, response: Response) -> dict[str, Any]:
+    async def auth_login(
+        body: LoginRequest, request: Request, response: Response,
+    ) -> dict[str, Any]:
         if not secrets.compare_digest(body.token.strip(), access_token):
             raise HTTPException(status_code=401, detail="Invalid access token")
         response.set_cookie(
@@ -276,6 +293,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             value=access_token,
             httponly=True,
             samesite="lax",
+            secure=_served_over_https(request),
             max_age=60 * 60 * 24 * 30,
         )
         return {"ok": True}

@@ -4,6 +4,24 @@ from lai.schema import Model, Settings
 
 HOME = Path.home()
 
+
+# LAI's own loopback services, which have no auth (llama-swap logs, mcpo tools,
+# TTS/STT, SearXNG) or are the user's chat apps. The Playwright MCP browser runs
+# on this host, so without this a prompt-injected page could have the agent
+# browse them. Only these ports are listed: the agent still loads dev servers it
+# builds on other localhost ports. Playwright says origin lists are not a
+# security boundary (redirects bypass them); this is defense in depth.
+LAI_SERVICE_PORTS = (3000, 3100, 4096, 5000, 8001, 8002, 8003, 8004, 8888, 9090)
+PLAYWRIGHT_BLOCKED_ORIGINS = ";".join(
+    [
+        f"{scheme}://{host}:{port}"
+        for scheme in ("http", "https")
+        for host in ("127.0.0.1", "localhost", "[::1]")
+        for port in LAI_SERVICE_PORTS
+    ]
+    + ["http://100.100.100.100:*", "https://100.100.100.100:*"]  # Tailscale local API
+)
+
 SETTINGS = Settings(
     llama_server=HOME / "llama.cpp/build-cuda/bin/llama-server",
     oneapi_setvars=None,
@@ -75,6 +93,7 @@ SETTINGS = Settings(
                     "--browser", "chromium",
                     "--headless",
                     "--isolated",
+                    "--blocked-origins", PLAYWRIGHT_BLOCKED_ORIGINS,
                     ],
                 "enabled": True,
                 },

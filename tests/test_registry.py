@@ -113,3 +113,17 @@ def test_host_registry_passes_every_check(path):
     reg = registry.load(path)
     found = checks.run(reg, FakeHost(reg.settings, build=10729))
     assert [str(f) for f in found if f.severity is checks.Severity.ERROR] == []
+
+
+@pytest.mark.parametrize("registry_file", [paths.REGISTRY_FILE, *sorted(paths.HOSTS_DIR.glob("*.py"))])
+def test_playwright_browser_cannot_reach_lai_services(registry_file):
+    """The agent's browser runs on this host: keep it off the unauthenticated
+    local services (llama-swap logs, mcpo) and the chat apps."""
+    mcp = (registry.load(registry_file).settings.opencode_extra or {}).get("mcp", {})
+    if "playwright" not in mcp:
+        pytest.skip(f"{registry_file.name} defines no playwright server")
+    command = mcp["playwright"]["command"]
+    blocked = set(command[command.index("--blocked-origins") + 1].split(";"))
+    for origin in ("http://127.0.0.1:9090", "http://localhost:8002", "http://[::1]:3100",
+                   "http://127.0.0.1:3000", "http://100.100.100.100:*"):
+        assert origin in blocked

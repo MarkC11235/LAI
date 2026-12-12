@@ -120,7 +120,11 @@ export function App() {
       try {
         if (window.jarvisDesktop) {
           const tok = await window.jarvisDesktop.getToken();
-          if (tok) setAuthToken(tok);
+          if (tok) {
+            setAuthToken(tok);
+            // Also set the session cookie: event streams can't carry the bearer header.
+            await api.login(tok).catch(() => undefined);
+          }
         }
         const status = await api.authStatus();
         setAuthenticated(status.authenticated);

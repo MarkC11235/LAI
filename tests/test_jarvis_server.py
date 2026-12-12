@@ -115,6 +115,21 @@ def test_fastapi_auth_and_settings_endpoints(tmp_path: Path):
     assert client.get("/api/health").status_code == 200
     assert client.get("/api/settings").status_code == 401
 
+    # The secret is never accepted in the URL: it would land in history and logs.
+    assert client.get("/api/settings", params={"token": token}).status_code == 401
+
+    # Cookie is Secure when the browser is on HTTPS (Tailscale serve), plain on the
+    # desktop shell's http://127.0.0.1, where a Secure cookie could not be stored.
+    def login_cookie(origin: str) -> str:
+        r = client.post("/api/auth/login", json={"token": token}, headers={"Origin": origin})
+        assert r.status_code == 200
+        client.cookies.clear()
+        return r.headers["set-cookie"].lower()
+
+    assert "; secure" in login_cookie("https://box.tailnet.ts.net")
+    assert "; secure" not in login_cookie("http://127.0.0.1:3100")
+    assert "httponly" in login_cookie("http://127.0.0.1:3100")
+
     headers = {"Authorization": f"Bearer {token}"}
     r = client.get("/api/settings", headers=headers)
     assert r.status_code == 200
