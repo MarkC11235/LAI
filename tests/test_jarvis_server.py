@@ -14,7 +14,7 @@ from jarvis.server.telemetry import TelemetryCollector
 def test_db_settings_threads_messages_and_coding_sessions(tmp_path: Path):
     db = JarvisDB(tmp_path / "jarvis.db")
     settings = db.get_settings()
-    assert settings["default_model"] == "qwen4-35b-c0"
+    assert settings["default_model"] == "qwen4-35b-c0-low"
     assert settings["default_coding_model"] == "qwen4-35b-c1"
     assert settings["projects_root"] == DEFAULT_USER_SETTINGS["projects_root"]
 
@@ -23,7 +23,7 @@ def test_db_settings_threads_messages_and_coding_sessions(tmp_path: Path):
     assert updated["voice_mode"] == "toggle"
 
     thread = db.create_thread("Test Thread")
-    assert thread["model_id"] == "qwen4-35b-c0"
+    assert thread["model_id"] == "qwen4-35b-c0-low"
     msg = db.add_message(thread["id"], "user", "hello jarvis")
     assert msg["content"] == "hello jarvis"
     assert len(db.list_messages(thread["id"])) == 1
@@ -112,7 +112,7 @@ def test_fastapi_auth_and_settings_endpoints(tmp_path: Path):
     headers = {"Authorization": f"Bearer {token}"}
     r = client.get("/api/settings", headers=headers)
     assert r.status_code == 200
-    assert r.json()["default_model"] == "qwen4-35b-c0"
+    assert r.json()["default_model"] == "qwen4-35b-c0-low"
 
     r2 = client.patch("/api/settings", headers=headers, json={"projects_root": "/tmp/my-code"})
     assert r2.status_code == 200

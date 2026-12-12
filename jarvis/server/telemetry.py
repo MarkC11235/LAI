@@ -131,6 +131,71 @@ class TelemetryCollector:
                 break
         return info
 
+    def _sample_cpu_hwmon(self) -> dict[str, Any]:
+        """Read AMD k10temp (Tctl/Tccd1/Tccd2) and DDR5 spd5118 temps from /sys/class/hwmon."""
+        info: dict[str, Any] = {
+            "cpu_temp_c": None,
+            "ccd1_temp_c": None,
+            "ccd2_temp_c": None,
+            "ram_temp_c": None,
+        }
+        hwmon_root = Path("/sys/class/hwmon")
+        if not hwmon_root.exists():
+            return info
+        ram_temps: list[float] = []
+        for hw in sorted(hwmon_root.iterdir()):
+            name = _read_str(hw / "name")
+            if name in ("k10temp", "zenpower", "coretemp"):
+                labels: dict[str, str] = {}
+                for lbl in hw.glob("temp*_label"):
+                    val = _read_str(lbl)
+                    if val:
+                        labels[val.lower()] = lbl.name[: -len("_label")]
+                tctl = labels.get("tctl") or labels.get("tdie") or labels.get("package id 0") or "temp1"
+                val_mc = _read_int(hw / f"{tctl}_input")
+                if val_mc is not None:
+                    info["cpu_temp_c"] = round(val_mc / 1000.0, 1)
+                for key, label in (("ccd1_temp_c", "tccd1"), ("ccd2_temp_c", "tccd2")):
+                    if label in labels:
+                        mc = _read_int(hw / f"{labels[label]}_input")
+                        if mc is not None:
+                            info[key] = round(mc / 1000.0, 1)
+            elif name == "spd5118":
+                mc = _read_int(hw / "temp1_input")
+                if mc is not None:
+                    ram_temps.append(round(mc / 1000.0, 1))
+        if ram_temps:
+            info["ram_temp_c"] = max(ram_temps)
+        return info
+
+    def _sample_cpu_freq(self) -> tuple[float | None, float | None]:
+        """Average active CPU frequency and max boost frequency in GHz."""
+        cur_vals: list[int] = []
+        max_khz: int | None = None
+        cpu_root = Path("/sys/devices/system/cpu")
+        if cpu_root.exists():
+            for entry in cpu_root.glob("cpu[0-9]*/cpufreq"):
+                cur = _read_int(entry / "scaling_cur_freq")
+                if cur is not None:
+                    cur_vals.append(cur)
+                if max_khz is None:
+                    max_khz = _read_int(entry / "cpuinfo_max_freq")
+        cur_ghz = round((sum(cur_vals) / len(cur_vals)) / 1_000_000.0, 2) if cur_vals else None
+        max_ghz = round(max_khz / 1_000_000.0, 2) if max_khz else None
+        return cur_ghz, max_ghz
+
+    def _sample_cpu_model(self) -> tuple[str | None, int | None]:
+        model: str | None = None
+        threads = os.cpu_count()
+        try:
+            for line in Path("/proc/cpuinfo").read_text().splitlines():
+                if line.startswith("model name"):
+                    model = line.split(":", 1)[1].strip()
+                    break
+        except OSError:
+            pass
+        return model, threads
+
     def _sample_host(self) -> dict[str, Any]:
         mem_total_kb = 0
         mem_avail_kb = 0
@@ -159,9 +224,10 @@ class TelemetryCollector:
         except (OSError, ValueError, IndexError):
             pass
 
-        load_1m = None
+        load_1m = load_5m = load_15m = None
         with contextlib.suppress(OSError):
-            load_1m = round(os.getloadavg()[0], 2)
+            l1, l5, l15 = os.getloadavg()
+            load_1m, load_5m, load_15m = round(l1, 2), round(l5, 2), round(l15, 2)
 
         total_gb = round(mem_total_kb / (1024 * 1024), 1) if mem_total_kb else None
         used_gb = (
@@ -169,11 +235,23 @@ class TelemetryCollector:
             if mem_total_kb and mem_avail_kb
             else None
         )
+        ram_pct = round(100.0 * used_gb / total_gb, 1) if used_gb is not None and total_gb else None
+        cpu_model, cpu_threads = self._sample_cpu_model()
+        cur_ghz, max_ghz = self._sample_cpu_freq()
+        temps = self._sample_cpu_hwmon()
         return {
+            "cpu_model": cpu_model,
+            "cpu_threads": cpu_threads,
             "cpu_pct": cpu_pct,
+            "cpu_ghz": cur_ghz,
+            "cpu_max_ghz": max_ghz,
             "load_1m": load_1m,
+            "load_5m": load_5m,
+            "load_15m": load_15m,
             "ram_used_gb": used_gb,
             "ram_total_gb": total_gb,
+            "ram_pct": ram_pct,
+            **temps,
         }
 
     def snapshot(self, *, include_services: bool = True) -> dict[str, Any]:

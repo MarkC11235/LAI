@@ -159,7 +159,18 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
 
           <div>
             <label className="hud-label" style={{ marginBottom: 4 }}>
-              J.A.R.V.I.S. System Persona
+              <span>J.A.R.V.I.S. System Persona</span>
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={async () => {
+                  await onSave({ system_prompt: null as unknown as string });
+                  onClose();
+                }}
+                title="Reset to the latest built-in J.A.R.V.I.S. persona prompt"
+              >
+                Reset to Default
+              </button>
             </label>
             <textarea
               className="textarea"

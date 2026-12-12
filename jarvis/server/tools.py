@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -194,23 +195,34 @@ class ToolRuntime:
         self.opencode = opencode
         self.telemetry = telemetry
         self._mcpo_map: dict[str, McpoEndpoint] = {}
+        self._mcpo_cache_schemas: list[dict[str, Any]] = []
+        self._mcpo_cache_until: float = 0.0
 
-    async def discover_mcpo_tools(self) -> list[dict[str, Any]]:
-        """Discover live OpenAPI tool endpoints exposed by mcpo (:8002)."""
+    async def discover_mcpo_tools(self, *, force: bool = False) -> list[dict[str, Any]]:
+        """Discover live OpenAPI tool endpoints exposed by mcpo (:8002).
+
+        Cached for 60s and sorted deterministically so llama-server's KV prefix
+        cache stays hot across turns instead of re-prefilling tool schemas.
+        """
+        now = time.monotonic()
+        if not force and now < self._mcpo_cache_until:
+            return list(self._mcpo_cache_schemas)
+
         server_names: list[str] = []
         if paths.MCPO_CONFIG.exists():
             try:
                 cfg = json.loads(paths.MCPO_CONFIG.read_text())
-                server_names = list((cfg.get("mcpServers") or {}).keys())
+                server_names = sorted((cfg.get("mcpServers") or {}).keys())
             except (OSError, json.JSONDecodeError):
                 pass
         if not server_names:
-            server_names = ["searxng", "playwright", "ldr"]
+            server_names = ["ldr", "playwright", "searxng"]
 
         schemas: list[dict[str, Any]] = []
         new_map: dict[str, McpoEndpoint] = {}
 
-        async with httpx.AsyncClient(base_url=self.config.mcpo_url, timeout=3.0) as client:
+        timeout = httpx.Timeout(2.0, connect=0.6)
+        async with httpx.AsyncClient(base_url=self.config.mcpo_url, timeout=timeout) as client:
             for srv in server_names:
                 try:
                     resp = await client.get(f"/{srv}/openapi.json")
@@ -221,10 +233,10 @@ class ToolRuntime:
                     continue
 
                 components = spec.get("components", {}).get("schemas", {})
-                for route_path, methods in (spec.get("paths") or {}).items():
+                for route_path, methods in sorted((spec.get("paths") or {}).items()):
                     if not isinstance(methods, dict):
                         continue
-                    for method, op in methods.items():
+                    for method, op in sorted(methods.items()):
                         if method.lower() != "post" or not isinstance(op, dict):
                             continue
                         raw_name = op.get("operationId") or route_path.strip("/")
@@ -250,8 +262,11 @@ class ToolRuntime:
                             },
                         })
 
+        schemas.sort(key=lambda s: s["function"]["name"])
         self._mcpo_map = new_map
-        return schemas
+        self._mcpo_cache_schemas = schemas
+        self._mcpo_cache_until = now + (60.0 if schemas else 15.0)
+        return list(schemas)
 
     @staticmethod
     def _extract_request_schema(op: dict[str, Any], components: dict[str, Any]) -> dict[str, Any]:

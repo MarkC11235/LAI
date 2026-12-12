@@ -94,6 +94,9 @@ class JarvisDB:
             for key, value in patch.items():
                 if key not in allowed:
                     continue
+                if value is None:
+                    conn.execute("DELETE FROM settings WHERE key = ?", (key,))
+                    continue
                 conn.execute(
                     "INSERT INTO settings (key, value) VALUES (?, ?) "
                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

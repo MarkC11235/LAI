@@ -96,6 +96,7 @@ class ChatRequest(BaseModel):
     model_id: str | None = None
     images: list[str] = []
     enable_tools: bool = True
+    spoken: bool = False
 
 
 class TTSRequest(BaseModel):
@@ -383,6 +384,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             model_id=body.model_id,
             images=body.images,
             enable_tools=body.enable_tools,
+            spoken=body.spoken,
             publish=hub.publish,
         )
         return StreamingResponse(gen, media_type="text/event-stream")

@@ -38,7 +38,7 @@ import type {
 import { VoiceEngine } from "./voice/voiceEngine";
 
 const DEFAULT_SETTINGS: JarvisSettings = {
-  default_model: "qwen4-35b-c0",
+  default_model: "qwen4-35b-c0-low",
   default_coding_model: "qwen4-35b-c1",
   projects_root: "~/projects",
   tts_enabled: true,
@@ -79,7 +79,7 @@ export function App() {
   const [threads, setThreads] = useState<Thread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [activeModelId, setActiveModelId] = useState<string>("qwen4-35b-c0");
+  const [activeModelId, setActiveModelId] = useState<string>("qwen4-35b-c0-low");
   const [lastMetrics, setLastMetrics] = useState<Partial<ChatMetrics> | null>(null);
 
   // Streaming & Voice State
@@ -96,7 +96,9 @@ export function App() {
   const voiceRef = useRef<VoiceEngine | null>(null);
   const activeThreadIdRef = useRef<string | null>(null);
   const rightRailOpenRef = useRef<boolean>(true);
-  const sendRef = useRef<(text: string, images?: string[]) => Promise<void>>(async () => {});
+  const sendRef = useRef<(text: string, images?: string[], spoken?: boolean) => Promise<void>>(
+    async () => {},
+  );
 
   activeThreadIdRef.current = activeThreadId;
   rightRailOpenRef.current = rightRailOpen;
@@ -125,7 +127,7 @@ export function App() {
       onListeningChange: (v) => setListening(v),
       onSpeakingChange: (v) => setSpeaking(v),
       onTranscript: (text) => {
-        void sendRef.current(text, []);
+        void sendRef.current(text, [], true);
       },
       onStatus: (msg) => setStatusLine(msg),
     });
@@ -174,7 +176,7 @@ export function App() {
       setSettings(s);
       setModels(m.models);
       if (snap) setTelemetry(snap);
-      setActiveModelId(s.default_model || m.models[0]?.id || "qwen4-35b-c0");
+      setActiveModelId(s.default_model || m.models[0]?.id || "qwen4-35b-c0-low");
       if (t.length > 0) {
         setThreads(t);
         setActiveThreadId(t[0].id);
@@ -318,7 +320,7 @@ export function App() {
 
   // Core send handler
   const handleSend = useCallback(
-    async (text: string, imgs: string[] = []) => {
+    async (text: string, imgs: string[] = [], spoken = false) => {
       if (!authenticated) return;
       let tid = activeThreadId;
       if (!tid) {
@@ -347,6 +349,7 @@ export function App() {
             model_id: activeModelId,
             images: imgs,
             enable_tools: true,
+            spoken,
           },
           (event, data) => {
             if (event === "user_message") {

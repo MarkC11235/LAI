@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Cpu, Power, RefreshCw, Terminal, Trash2 } from "lucide-react";
+import { Activity, Cpu, Power, RefreshCw, Terminal, Trash2 } from "lucide-react";
 import { api, openEventStream } from "../api";
 import { JarvisCore } from "../core/JarvisCore";
 import type { ChatMetrics, CoreState, RegistryModel, TelemetrySnapshot } from "../types";
@@ -275,25 +275,98 @@ export function TelemetryRail({
             );
           })}
         </div>
+      </div>
 
-        {telemetry?.host && (
-          <div className="telemetry-grid" style={{ marginTop: 9 }}>
-            <div className="telemetry-cell">
-              <span>Host CPU</span>
-              <strong>
+      {/* Host CPU & DDR5 Memory Card */}
+      {telemetry?.host && (
+        <div className="hud-card">
+          <div className="hud-label">
+            <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
+              <Activity size={12} /> HOST CPU &amp; MEMORY
+            </span>
+            {telemetry.host.cpu_threads && (
+              <span style={{ fontSize: 9, color: "var(--text-dim)" }}>
+                {telemetry.host.cpu_threads}T
+              </span>
+            )}
+          </div>
+
+          <div className="gpu-box">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 6 }}>
+              <div
+                style={{
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: "var(--text-main)",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+                title={telemetry.host.cpu_model ?? "Host CPU"}
+              >
+                {telemetry.host.cpu_model?.replace(" 12-Core Processor", "") || "Host CPU"}
+              </div>
+              <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--cyan)", flexShrink: 0 }}>
                 {telemetry.host.cpu_pct !== null ? `${telemetry.host.cpu_pct}%` : "--"}
-                {telemetry.host.load_1m !== null ? ` (load ${telemetry.host.load_1m})` : ""}
-              </strong>
+              </span>
             </div>
-            <div className="telemetry-cell">
-              <span>Host DDR5 RAM</span>
-              <strong>
-                {telemetry.host.ram_used_gb ?? "--"} / {telemetry.host.ram_total_gb ?? "--"} GB
-              </strong>
+
+            <div className="gpu-bar">
+              <div
+                className="gpu-bar-fill"
+                style={{ width: `${Math.min(100, telemetry.host.cpu_pct ?? 0)}%` }}
+              />
+            </div>
+
+            <div className="telemetry-grid">
+              <div className="telemetry-cell">
+                <span>Package Temp</span>
+                <strong>
+                  {telemetry.host.cpu_temp_c !== null ? `${telemetry.host.cpu_temp_c}°C` : "--"}
+                </strong>
+              </div>
+              <div className="telemetry-cell">
+                <span>Clock Speed</span>
+                <strong>
+                  {telemetry.host.cpu_ghz !== null ? `${telemetry.host.cpu_ghz} GHz` : "--"}
+                  {telemetry.host.cpu_max_ghz !== null ? ` / ${telemetry.host.cpu_max_ghz}` : ""}
+                </strong>
+              </div>
+              <div className="telemetry-cell">
+                <span>CCD1 / CCD2</span>
+                <strong>
+                  {telemetry.host.ccd1_temp_c !== null ? `${telemetry.host.ccd1_temp_c}°` : "--"}
+                  {" / "}
+                  {telemetry.host.ccd2_temp_c !== null ? `${telemetry.host.ccd2_temp_c}°` : "--"}
+                </strong>
+              </div>
+              <div className="telemetry-cell">
+                <span>Load Avg</span>
+                <strong>
+                  {telemetry.host.load_1m ?? "--"} · {telemetry.host.load_5m ?? "--"}
+                </strong>
+              </div>
+            </div>
+
+            <div style={{ marginTop: 4 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontFamily: "var(--font-mono)", fontSize: 10, marginBottom: 4 }}>
+                <span style={{ color: "var(--text-muted)" }}>
+                  DDR5 RAM{telemetry.host.ram_temp_c !== null ? ` · ${telemetry.host.ram_temp_c}°C` : ""}
+                </span>
+                <span style={{ color: "var(--text-main)" }}>
+                  {telemetry.host.ram_used_gb ?? "--"} / {telemetry.host.ram_total_gb ?? "--"} GB
+                </span>
+              </div>
+              <div className="gpu-bar">
+                <div
+                  className="gpu-bar-fill"
+                  style={{ width: `${Math.min(100, telemetry.host.ram_pct ?? 0)}%` }}
+                />
+              </div>
             </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Context & Throughput Meter */}
       {lastMetrics && (lastMetrics.prompt_tokens || lastMetrics.tokens_per_sec) && (

@@ -53,7 +53,7 @@ services:
   jarvis-chatterbox:
     build:
       context: ./tts/chatterbox
-    image: lai-jarvis-chatterbox:cpu
+    image: lai-jarvis-chatterbox:onnx-cpu
     container_name: jarvis-chatterbox
     profiles: ["chatterbox"]
     restart: unless-stopped
@@ -63,7 +63,8 @@ services:
       - ./tts/voices:/app/voices:ro
       - chatterbox-cache:/root/.cache/huggingface
     environment:
-      CHATTERBOX_DEVICE: "cpu"
+      CHATTERBOX_DTYPE: "${CHATTERBOX_DTYPE:-q4}"
+      CHATTERBOX_ENCODER_DTYPE: "${CHATTERBOX_ENCODER_DTYPE:-q8}"
       CHATTERBOX_REF_WAV: "/app/voices/jarvis_ref.wav"
       OMP_NUM_THREADS: "8"
       MKL_NUM_THREADS: "8"

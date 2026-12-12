@@ -74,10 +74,21 @@ export interface TelemetrySnapshot {
   loaded_models: string[];
   gpus: GpuTelemetry[];
   host: {
+    cpu_model: string | null;
+    cpu_threads: number | null;
     cpu_pct: number | null;
+    cpu_ghz: number | null;
+    cpu_max_ghz: number | null;
+    cpu_temp_c: number | null;
+    ccd1_temp_c: number | null;
+    ccd2_temp_c: number | null;
     load_1m: number | null;
+    load_5m: number | null;
+    load_15m: number | null;
     ram_used_gb: number | null;
     ram_total_gb: number | null;
+    ram_pct: number | null;
+    ram_temp_c: number | null;
   };
   services: ServiceStatus[];
   tailscale_dns: string | null;

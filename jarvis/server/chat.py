@@ -55,6 +55,7 @@ async def stream_chat_turn(
     model_id: str | None = None,
     images: list[str] | None = None,
     enable_tools: bool = True,
+    spoken: bool = False,
     publish: Any | None = None,
 ) -> AsyncIterator[str]:
     """Persist user message, stream llama-swap + tool execution as SSE, persist assistant reply."""
@@ -100,6 +101,12 @@ async def stream_chat_turn(
 
     history = db.list_messages(thread_id)
     api_messages = _build_api_messages(str(settings["system_prompt"]), history, supports_vision)
+    # Keep the system prefix immutable so llama-server's KV cache stays hot across typed & spoken turns
+    if spoken and api_messages and api_messages[-1]["role"] == "user":
+        last_content = api_messages[-1]["content"]
+        cue = "\n[Voice turn: reply in 1-2 natural spoken sentences, short opening clause, no lists.]"
+        if isinstance(last_content, str):
+            api_messages[-1]["content"] = last_content + cue
     tool_schemas = await tools_runtime.all_tool_schemas(include_mcpo=True) if supports_tools else []
 
     all_reasoning: list[str] = []

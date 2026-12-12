@@ -7,17 +7,22 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     MKL_NUM_THREADS=8
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ffmpeg \
         libsndfile1 \
-        git \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-# CPU-only PyTorch wheels (0 GB GPU VRAM — leaves both Intel Arc B70 cards free)
+# Quantized ONNX Runtime CPU (0 GB GPU VRAM, no PyTorch needed)
 RUN pip install --upgrade pip && \
-    pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu && \
-    pip install chatterbox-tts fastapi "uvicorn[standard]" soundfile huggingface_hub
+    pip install \
+        onnxruntime \
+        transformers \
+        huggingface_hub \
+        numpy \
+        librosa \
+        soundfile \
+        fastapi \
+        "uvicorn[standard]"
 
 COPY server.py /app/server.py
 

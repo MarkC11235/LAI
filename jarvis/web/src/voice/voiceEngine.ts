@@ -40,6 +40,7 @@ export class VoiceEngine {
   private voiceDsp = true;
   private sfxEnabled = true;
   private textBuffer = "";
+  private firstChunkSent = false;
   private ttsQueue: Array<Promise<ArrayBuffer | null>> = [];
   private currentSource: AudioBufferSourceNode | null = null;
   private playingTts = false;
@@ -237,21 +238,40 @@ export class VoiceEngine {
     const fenceCount = (this.textBuffer.match(/```/g) || []).length;
     if (fenceCount % 2 === 1) return;
 
-    const match = this.textBuffer.match(/^([\s\S]*?[.!?\n])(?:\s+|$)/);
-    if (match && match[1].trim().length >= 16) {
-      const sentence = match[1].trim();
-      this.textBuffer = this.textBuffer.slice(match[0].length);
+    // Balanced chunking so chunk #1 plays long enough (~3s) for chunk #2 to finish
+    // synthesizing ahead of playback (eliminates mid-reply pauses).
+    // 1. Flush at a complete sentence boundary once we have >= 48 chars.
+    const sentenceMatch = this.textBuffer.match(/^([\s\S]*?[.!?\n])(?:\s+|$)/);
+    if (sentenceMatch && sentenceMatch[1].trim().length >= 48) {
+      const sentence = sentenceMatch[1].trim();
+      this.textBuffer = this.textBuffer.slice(sentenceMatch[0].length);
+      this.firstChunkSent = true;
       this.enqueueSentence(sentence);
+      return;
+    }
+
+    // 2. If a single sentence runs long (> 115 chars), split cleanly at the next clause
+    //    so no single TTS request stalls playback.
+    if (this.textBuffer.length >= 115) {
+      const clauseMatch = this.textBuffer.match(/^([\s\S]{55,140}?[,;:—])(?:\s+|$)/);
+      if (clauseMatch) {
+        const piece = clauseMatch[1].trim();
+        this.textBuffer = this.textBuffer.slice(clauseMatch[0].length);
+        this.firstChunkSent = true;
+        this.enqueueSentence(piece);
+      }
     }
   }
 
   flushStream(): void {
     if (!this.ttsEnabled) {
       this.textBuffer = "";
+      this.firstChunkSent = false;
       return;
     }
     const rem = this.textBuffer.trim();
     this.textBuffer = "";
+    this.firstChunkSent = false;
     if (rem) this.enqueueSentence(rem);
   }
 
@@ -308,6 +328,7 @@ export class VoiceEngine {
   interruptSpeech(): void {
     this.ttsGeneration += 1;
     this.textBuffer = "";
+    this.firstChunkSent = false;
     this.ttsQueue = [];
     if (this.currentSource) {
       try {

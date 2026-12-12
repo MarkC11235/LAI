@@ -178,6 +178,7 @@ export async function streamChat(
     model_id?: string;
     images?: string[];
     enable_tools?: boolean;
+    spoken?: boolean;
   },
   onEvent: (event: string, data: Record<string, unknown>) => void,
   signal?: AbortSignal,

@@ -1,8 +1,9 @@
-"""OpenAI-compatible /v1/audio/speech server for Chatterbox Turbo TTS (CPU, 0 GB VRAM).
+"""OpenAI-compatible /v1/audio/speech server for Chatterbox-Turbo ONNX (CPU, 0 GB VRAM).
 
-Loads ResembleAI/chatterbox-turbo once at startup and pre-computes speaker
-conditionals from `/app/voices/jarvis_ref.wav` so each sentence avoids
-re-encoding the reference clip.
+Uses ResembleAI/chatterbox-turbo-ONNX (ungated, MIT license) with 4-bit (`q4`) or
+8-bit (`q8`) quantized ONNX Runtime sessions tuned for AVX-512 CPU inference.
+Speaker embeddings from `/app/voices/jarvis_ref.wav` are computed once at startup
+and cached in RAM so per-sentence latency stays low.
 """
 
 from __future__ import annotations
@@ -12,56 +13,140 @@ import io
 import os
 import time
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import librosa
+import numpy as np
+import onnxruntime as ort
 import soundfile as sf
-import torch
-from chatterbox.tts_turbo import ChatterboxTurboTTS
 from fastapi import FastAPI, HTTPException, Response
-from huggingface_hub import snapshot_download
+from huggingface_hub import hf_hub_download
 from pydantic import BaseModel
+from transformers import AutoTokenizer
 
-DEVICE = os.environ.get("CHATTERBOX_DEVICE", "cpu")
+MODEL_ID = os.environ.get("CHATTERBOX_REPO_ID", "ResembleAI/chatterbox-turbo-ONNX")
+DTYPE = os.environ.get("CHATTERBOX_DTYPE", "q4")  # q4 | q8 | fp16 | fp32
+ENCODER_DTYPE = os.environ.get("CHATTERBOX_ENCODER_DTYPE", "q8")  # runs once at startup
 REF_WAV = Path(os.environ.get("CHATTERBOX_REF_WAV", "/app/voices/jarvis_ref.wav"))
-REPO_ID = os.environ.get("CHATTERBOX_REPO_ID", "ResembleAI/chatterbox-turbo")
 CPU_THREADS = int(os.environ.get("OMP_NUM_THREADS", "8"))
+MAX_NEW_TOKENS = int(os.environ.get("CHATTERBOX_MAX_TOKENS", "512"))
+REPETITION_PENALTY = float(os.environ.get("CHATTERBOX_REP_PENALTY", "1.2"))
+MAX_REF_SECONDS = float(os.environ.get("CHATTERBOX_MAX_REF_SECONDS", "7.0"))
 
-torch.set_num_threads(CPU_THREADS)
+SAMPLE_RATE = 24000
+START_SPEECH_TOKEN = 6561
+STOP_SPEECH_TOKEN = 6562
+SILENCE_TOKEN = 4299
+NUM_KV_HEADS = 16
+HEAD_DIM = 64
 
-_model: ChatterboxTurboTTS | None = None
-_conds_ready: bool = False
+
+@dataclass
+class VoiceConditionals:
+    cond_emb: np.ndarray
+    prompt_token: np.ndarray
+    speaker_embeddings: np.ndarray
+    speaker_features: np.ndarray
+
+
+@dataclass
+class OnnxEngine:
+    tokenizer: Any
+    embed_tokens: ort.InferenceSession
+    language_model: ort.InferenceSession
+    cond_decoder: ort.InferenceSession
+    voice: VoiceConditionals
+
+
+_engine: OnnxEngine | None = None
 _infer_lock = asyncio.Lock()
 
 
-def _load_model() -> tuple[ChatterboxTurboTTS, bool]:
+def _download_onnx(name: str, dtype: str) -> str:
+    suffix = "" if dtype == "fp32" else "_quantized" if dtype == "q8" else f"_{dtype}"
+    filename = f"{name}{suffix}.onnx"
     token: str | bool = os.environ.get("HF_TOKEN") or False
-    print(f"[chatterbox] ensuring weights from {REPO_ID}...", flush=True)
-    ckpt_dir = snapshot_download(repo_id=REPO_ID, token=token)
-    print(f"[chatterbox] loading ChatterboxTurboTTS on {DEVICE} (threads={CPU_THREADS})...", flush=True)
-    model = ChatterboxTurboTTS.from_local(ckpt_dir, device=DEVICE)
+    graph = hf_hub_download(MODEL_ID, subfolder="onnx", filename=filename, token=token)
+    hf_hub_download(MODEL_ID, subfolder="onnx", filename=f"{filename}_data", token=token)
+    return graph
 
-    conds_ok = False
-    if REF_WAV.is_file() and hasattr(model, "prepare_conditionals"):
-        print(f"[chatterbox] pre-computing speaker conditionals from {REF_WAV}...", flush=True)
-        model.prepare_conditionals(str(REF_WAV))
-        conds_ok = True
-    elif REF_WAV.is_file():
-        print(f"[chatterbox] will pass audio_prompt_path={REF_WAV} per request", flush=True)
-    else:
-        print(f"[chatterbox] WARNING: reference clip missing at {REF_WAV}", flush=True)
-    return model, conds_ok
+
+def _make_session(onnx_path: str) -> ort.InferenceSession:
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = CPU_THREADS
+    opts.inter_op_num_threads = 1
+    opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    return ort.InferenceSession(onnx_path, sess_options=opts, providers=["CPUExecutionProvider"])
+
+
+def _apply_repetition_penalty(input_ids: np.ndarray, scores: np.ndarray, penalty: float) -> np.ndarray:
+    score = np.take_along_axis(scores, input_ids, axis=1)
+    score = np.where(score < 0, score * penalty, score / penalty)
+    processed = scores.copy()
+    np.put_along_axis(processed, input_ids, score, axis=1)
+    return processed
+
+
+def _load_engine() -> OnnxEngine:
+    if not REF_WAV.is_file():
+        raise FileNotFoundError(
+            f"Reference voice clip missing at {REF_WAV}; run host-setup/12-setup-jarvis-chatterbox.sh"
+        )
+
+    print(
+        f"[chatterbox-onnx] downloading {MODEL_ID} (dtype={DTYPE}, encoder={ENCODER_DTYPE}, "
+        f"threads={CPU_THREADS})...",
+        flush=True,
+    )
+    speech_encoder_path = _download_onnx("speech_encoder", ENCODER_DTYPE)
+    embed_tokens_path = _download_onnx("embed_tokens", DTYPE)
+    language_model_path = _download_onnx("language_model", DTYPE)
+    cond_decoder_path = _download_onnx("conditional_decoder", DTYPE)
+
+    token: str | bool = os.environ.get("HF_TOKEN") or False
+    tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, token=token)
+
+    print(f"[chatterbox-onnx] encoding reference voice once from {REF_WAV}...", flush=True)
+    audio_values, _ = librosa.load(str(REF_WAV), sr=SAMPLE_RATE)
+    # 5-7s of clean speech is optimal for Chatterbox Turbo and keeps cond_emb/prompt_token fast
+    max_samples = int(SAMPLE_RATE * MAX_REF_SECONDS)
+    if len(audio_values) > max_samples:
+        audio_values = audio_values[:max_samples]
+    audio_values = audio_values[np.newaxis, :].astype(np.float32)
+    speech_encoder = _make_session(speech_encoder_path)
+    cond_emb, prompt_token, speaker_embeddings, speaker_features = speech_encoder.run(
+        None, {"audio_values": audio_values},
+    )
+    del speech_encoder  # Free encoder RAM once reference conditionals are cached
+
+    voice = VoiceConditionals(
+        cond_emb=cond_emb,
+        prompt_token=prompt_token,
+        speaker_embeddings=speaker_embeddings,
+        speaker_features=speaker_features,
+    )
+
+    print("[chatterbox-onnx] initializing ONNX Runtime inference sessions...", flush=True)
+    return OnnxEngine(
+        tokenizer=tokenizer,
+        embed_tokens=_make_session(embed_tokens_path),
+        language_model=_make_session(language_model_path),
+        cond_decoder=_make_session(cond_decoder_path),
+        voice=voice,
+    )
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global _model, _conds_ready
-    _model, _conds_ready = await asyncio.to_thread(_load_model)
-    print("[chatterbox] ready on :8000", flush=True)
+    global _engine
+    _engine = await asyncio.to_thread(_load_engine)
+    print(f"[chatterbox-onnx] ready on :8000 (dtype={DTYPE})", flush=True)
     yield
 
 
-app = FastAPI(title="LAI J.A.R.V.I.S. Chatterbox Turbo TTS", lifespan=lifespan)
+app = FastAPI(title="LAI J.A.R.V.I.S. Chatterbox-Turbo ONNX TTS", lifespan=lifespan)
 
 
 class SpeechRequest(BaseModel):
@@ -75,10 +160,10 @@ class SpeechRequest(BaseModel):
 @app.get("/health")
 async def health() -> dict[str, Any]:
     return {
-        "ok": _model is not None,
-        "device": DEVICE,
+        "ok": _engine is not None,
+        "backend": "onnxruntime-cpu",
+        "dtype": DTYPE,
         "ref_wav_present": REF_WAV.is_file(),
-        "conditionals_cached": _conds_ready,
     }
 
 
@@ -90,30 +175,104 @@ async def list_models() -> dict[str, Any]:
     }
 
 
-def _synthesize_wav(text: str) -> bytes:
-    assert _model is not None
-    t0 = time.monotonic()
-    with torch.inference_mode():
-        if _conds_ready:
-            wav_tensor = _model.generate(text)
-        elif REF_WAV.is_file():
-            wav_tensor = _model.generate(text, audio_prompt_path=str(REF_WAV))
-        else:
-            wav_tensor = _model.generate(text)
+def _trim_silence(wav: np.ndarray, *, threshold: float = 0.008, pad_ms: int = 35) -> np.ndarray:
+    """Trim dead leading/trailing air so multi-sentence streaming playback has no awkward gaps."""
+    if wav.size == 0:
+        return wav
+    active = np.flatnonzero(np.abs(wav) > threshold)
+    if active.size == 0:
+        return wav
+    pad = int(SAMPLE_RATE * pad_ms / 1000)
+    start = max(0, int(active[0]) - pad)
+    end = min(wav.shape[0], int(active[-1]) + pad)
+    return wav[start:end]
 
-    samples = wav_tensor.squeeze().detach().cpu().numpy()
+
+def _synthesize_wav(text: str) -> bytes:
+    assert _engine is not None
+    eng = _engine
+    t0 = time.monotonic()
+
+    input_ids = eng.tokenizer(text, return_tensors="np")["input_ids"].astype(np.int64)
+    generate_tokens = np.array([[START_SPEECH_TOKEN]], dtype=np.int64)
+
+    batch_size = 1
+    past_key_values: dict[str, np.ndarray] = {}
+    attention_mask = np.ones((1, 1), dtype=np.int64)
+    position_ids = np.zeros((1, 1), dtype=np.int64)
+
+    hit_stop = False
+    for step in range(MAX_NEW_TOKENS):
+        inputs_embeds = eng.embed_tokens.run(None, {"input_ids": input_ids})[0]
+        if step == 0:
+            cond = eng.voice.cond_emb.astype(inputs_embeds.dtype, copy=False)
+            inputs_embeds = np.concatenate((cond, inputs_embeds), axis=1)
+            batch_size, seq_len, _ = inputs_embeds.shape
+            past_key_values = {
+                inp.name: np.zeros(
+                    [batch_size, NUM_KV_HEADS, 0, HEAD_DIM],
+                    dtype=np.float16 if inp.type == "tensor(float16)" else np.float32,
+                )
+                for inp in eng.language_model.get_inputs()
+                if "past_key_values" in inp.name
+            }
+            attention_mask = np.ones((batch_size, seq_len), dtype=np.int64)
+            position_ids = np.arange(seq_len, dtype=np.int64).reshape(1, -1).repeat(batch_size, axis=0)
+
+        logits, *present_kv = eng.language_model.run(
+            None,
+            {
+                "inputs_embeds": inputs_embeds,
+                "attention_mask": attention_mask,
+                "position_ids": position_ids,
+                **past_key_values,
+            },
+        )
+        next_logits = _apply_repetition_penalty(generate_tokens, logits[:, -1, :], REPETITION_PENALTY)
+        input_ids = np.argmax(next_logits, axis=-1, keepdims=True).astype(np.int64)
+        generate_tokens = np.concatenate((generate_tokens, input_ids), axis=-1)
+
+        if (input_ids.flatten() == STOP_SPEECH_TOKEN).all():
+            hit_stop = True
+            break
+
+        attention_mask = np.concatenate([attention_mask, np.ones((batch_size, 1), dtype=np.int64)], axis=1)
+        position_ids = position_ids[:, -1:] + 1
+        for idx, key in enumerate(past_key_values):
+            past_key_values[key] = present_kv[idx]
+
+    speech_tokens = generate_tokens[:, 1:-1] if hit_stop else generate_tokens[:, 1:]
+    # Guard against out-of-range special tokens before vocoding
+    speech_tokens = np.clip(speech_tokens, 0, START_SPEECH_TOKEN - 1)
+    silence = np.full((speech_tokens.shape[0], 1), SILENCE_TOKEN, dtype=np.int64)
+    full_tokens = np.concatenate([eng.voice.prompt_token, speech_tokens, silence], axis=1)
+
+    wav = eng.cond_decoder.run(
+        None,
+        {
+            "speech_tokens": full_tokens,
+            "speaker_embeddings": eng.voice.speaker_embeddings,
+            "speaker_features": eng.voice.speaker_features,
+        },
+    )[0].squeeze(axis=0)
+    wav = _trim_silence(wav)
+
     buf = io.BytesIO()
-    sf.write(buf, samples, _model.sr, format="WAV", subtype="PCM_16")
+    sf.write(buf, wav, SAMPLE_RATE, format="WAV", subtype="PCM_16")
     dt = time.monotonic() - t0
-    dur = len(samples) / max(1, _model.sr)
-    print(f"[chatterbox] synthesized {dur:.2f}s audio in {dt:.2f}s ({len(text)} chars)", flush=True)
+    dur = len(wav) / SAMPLE_RATE
+    print(
+        f"[chatterbox-onnx] {dur:.2f}s audio in {dt:.2f}s "
+        f"(RTF={dt / max(0.01, dur):.2f}, {speech_tokens.shape[1]} speech tok, {len(text)} chars)",
+        flush=True,
+    )
     return buf.getvalue()
 
 
 @app.post("/v1/audio/speech")
 async def create_speech(body: SpeechRequest) -> Response:
-    if _model is None:
-        raise HTTPException(status_code=503, detail="Chatterbox Turbo model is still loading")
+    if _engine is None:
+        raise HTTPException(status_code=503, detail="Chatterbox-Turbo ONNX engine is still loading")
     text = body.input.strip()
     if not text:
         return Response(content=b"", media_type="audio/wav")
