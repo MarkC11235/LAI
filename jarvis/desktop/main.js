@@ -11,6 +11,11 @@ const {
   session,
 } = require("electron");
 
+// Use Skia CPU software rendering on Linux/Intel Arc B70:
+// 1. Avoids Chromium 132 + Intel Battlemage (xe) GPU glyph-atlas & compositing glitches.
+// 2. Keeps 100% of SYCL0 VRAM free for qwen4-35b-c0 (29/31 GB).
+app.disableHardwareAcceleration();
+
 const JARVIS_PORT = Number(process.env.LAI_JARVIS_PORT || "3100");
 const JARVIS_URL = `http://127.0.0.1:${JARVIS_PORT}/`;
 const CONFIG_DIR = path.join(os.homedir(), ".config", "lai");
@@ -19,7 +24,7 @@ const OPENCODE_PW_FILE = path.join(CONFIG_DIR, "opencode.password");
 
 const TITLEBAR_H = 40;
 const LEFT_RAIL_W = 58;
-const RIGHT_RAIL_W = 320;
+const RIGHT_RAIL_W = 348;
 
 const EMBEDDED_URLS = {
   opencode: "http://127.0.0.1:4096/",
@@ -196,7 +201,20 @@ function createWindow() {
   mainWindow.on("maximize", layoutEmbeddedViews);
   mainWindow.on("unmaximize", layoutEmbeddedViews);
 
-  void mainWindow.loadURL(JARVIS_URL);
+  // Allow F12 / Ctrl+Shift+I to open DevTools for quick inspection
+  mainWindow.webContents.on("before-input-event", (_ev, input) => {
+    if (
+      input.type === "keyDown" &&
+      (input.key === "F12" || ((input.control || input.meta) && input.shift && input.key.toLowerCase() === "i"))
+    ) {
+      mainWindow.webContents.toggleDevTools();
+    }
+  });
+
+  // Clear stale HTTP cache on launch so rebuilt HUD assets always load fresh
+  void mainWindow.webContents.session.clearCache().then(() => {
+    void mainWindow.loadURL(JARVIS_URL);
+  });
 }
 
 // Auto-inject Basic Auth for local loopback OpenCode (:4096) so the user never sees an auth popup

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,7 @@ class TelemetryCollector:
         self._cpu_prev: tuple[int, int] | None = None
         self._cached_services: list[dict[str, Any]] = []
         self._cached_tailscale_dns: str | None = None
+        self._services_lock = threading.Lock()
 
     def load_registry_models(self) -> tuple[dict[str, float], list[dict[str, Any]]]:
         reg = registry.load(paths.registry_file())
@@ -217,17 +219,19 @@ class TelemetryCollector:
             })
 
         if include_services or not self._cached_services:
-            rows = stack.collect_status(proxy, jarvis_port=self.jarvis_port)
-            self._cached_services = [
-                {
-                    "name": r.name,
-                    "url": r.url,
-                    "up": True if r.name == "jarvis" else r.up,
-                    "detail": r.detail,
-                }
-                for r in rows
-            ]
-            self._cached_tailscale_dns = stack.tailscale_dns_name()
+            with self._services_lock:
+                rows = stack.collect_status(proxy, jarvis_port=self.jarvis_port)
+                if rows:
+                    self._cached_services = [
+                        {
+                            "name": r.name,
+                            "url": r.url,
+                            "up": True if r.name == "jarvis" else r.up,
+                            "detail": r.detail,
+                        }
+                        for r in rows
+                    ]
+                self._cached_tailscale_dns = stack.tailscale_dns_name()
 
         return {
             "ts": time.time(),

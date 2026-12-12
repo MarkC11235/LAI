@@ -253,19 +253,39 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     async def stream_logs(request: Request) -> StreamingResponse:
         async def gen() -> AsyncIterator[str]:
             try:
+                async with httpx.AsyncClient(base_url=cfg.swap_base_url, timeout=10.0) as client:
+                    snap = await client.get("/logs")
+                    if snap.status_code == 200 and snap.text:
+                        tail = snap.text.splitlines()[-80:]
+                        for line in tail:
+                            if line.strip():
+                                yield f"event: log\ndata: {json.dumps({'line': line})}\n\n"
+                    else:
+                        msg = f"[llama-swap /logs returned HTTP {snap.status_code}]"
+                        yield f"event: log\ndata: {json.dumps({'line': msg})}\n\n"
+            except httpx.HTTPError as exc:
+                yield f"event: log\ndata: {json.dumps({'line': f'[llama-swap offline: {exc}]'})}\n\n"
+                return
+
+            try:
                 async with (
                     httpx.AsyncClient(base_url=cfg.swap_base_url, timeout=None) as client,
                     client.stream("GET", "/logs/stream") as resp,
                 ):
-                    async for line in resp.aiter_lines():
+                    async for raw_line in resp.aiter_lines():
                         if await request.is_disconnected():
                             break
+                        line = raw_line[5:].strip() if raw_line.startswith("data:") else raw_line
                         if line:
                             yield f"event: log\ndata: {json.dumps({'line': line})}\n\n"
             except httpx.HTTPError as exc:
                 yield f"event: error\ndata: {json.dumps({'message': str(exc)})}\n\n"
 
-        return StreamingResponse(gen(), media_type="text/event-stream")
+        return StreamingResponse(
+            gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.post("/api/stack/service/{name}/{action}")
     async def control_service(name: str, action: str) -> dict[str, Any]:
@@ -563,7 +583,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             return FileResponse(candidate)
         index = cfg.web_dist_dir / "index.html"
         if index.is_file():
-            return FileResponse(index)
+            return FileResponse(index, headers={"Cache-Control": "no-store, must-revalidate"})
         return JSONResponse(
             {"detail": "JARVIS web frontend not built yet. Run `npm --prefix jarvis/web run build`."},
             status_code=503,

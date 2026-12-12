@@ -188,7 +188,15 @@ export function App() {
 
     const closeTelemetry = openEventStream("/api/telemetry/stream", (ev, data) => {
       if (ev === "telemetry" && data && typeof data === "object") {
-        setTelemetry(data as TelemetrySnapshot);
+        const incoming = data as TelemetrySnapshot;
+        setTelemetry((prev) => ({
+          ...incoming,
+          services:
+            incoming.services && incoming.services.length > 0
+              ? incoming.services
+              : (prev?.services ?? []),
+          gpus: incoming.gpus && incoming.gpus.length > 0 ? incoming.gpus : (prev?.gpus ?? []),
+        }));
       }
     });
     const closeEvents = openEventStream("/api/events/stream", (ev, data) => {

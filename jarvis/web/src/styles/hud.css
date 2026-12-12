@@ -14,8 +14,8 @@
   --text-main: #e6f1f8;
   --text-muted: #84a0b5;
   --text-dim: #546e82;
-  --font-sans: "Inter", "Space Grotesk", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+  --font-sans: "Inter", "Ubuntu", "Cantarell", "DejaVu Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Ubuntu Mono", "DejaVu Sans Mono", "Fira Code", monospace;
   --radius: 10px;
 }
 
@@ -218,13 +218,14 @@ select {
 /* --- Right Telemetry Rail -------------------------------------------------- */
 
 .hud-rail {
-  width: 320px;
+  width: 348px;
   flex-shrink: 0;
   background: rgba(6, 13, 21, 0.94);
   border-left: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 12px;
   gap: 12px;
   z-index: 4;
@@ -232,11 +233,11 @@ select {
 
 .hud-card {
   position: relative;
-  background: var(--bg-panel);
+  flex-shrink: 0;
+  background: #08131f;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
   padding: 11px 12px;
-  backdrop-filter: blur(10px);
 }
 
 .hud-card::before,
@@ -384,10 +385,11 @@ select {
 /* --- GPU Telemetry Gauges -------------------------------------------------- */
 
 .gpu-box {
+  flex-shrink: 0;
   padding: 8px 9px;
   border-radius: 8px;
   border: 1px solid rgba(56, 232, 255, 0.12);
-  background: rgba(4, 10, 16, 0.65);
+  background: rgba(4, 10, 16, 0.85);
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -469,6 +471,7 @@ select {
 }
 
 .thread-item {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -507,6 +510,7 @@ select {
 }
 
 .chat-header {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -552,6 +556,7 @@ select {
 }
 
 .msg-row {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -568,6 +573,7 @@ select {
 }
 
 .msg-bubble {
+  flex-shrink: 0;
   padding: 11px 14px;
   border-radius: 11px;
   line-height: 1.58;
@@ -621,6 +627,7 @@ select {
 }
 
 .reasoning-trace {
+  flex-shrink: 0;
   border-left: 2px solid var(--amber);
   background: rgba(245, 166, 35, 0.06);
   border-radius: 0 7px 7px 0;
@@ -647,6 +654,7 @@ select {
 }
 
 .tool-holo-card {
+  flex-shrink: 0;
   width: 100%;
   border: 1px solid rgba(56, 232, 255, 0.25);
   background: rgba(7, 17, 27, 0.92);
@@ -664,6 +672,7 @@ select {
 /* --- Chat Composer --------------------------------------------------------- */
 
 .composer-wrap {
+  flex-shrink: 0;
   padding: 10px 16px 14px;
   border-top: 1px solid var(--border-subtle);
   background: rgba(5, 11, 18, 0.92);

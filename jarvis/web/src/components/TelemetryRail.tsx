@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Cpu, Power, RefreshCw, Terminal, Trash2 } from "lucide-react";
 import { api, openEventStream } from "../api";
 import { JarvisCore } from "../core/JarvisCore";
@@ -53,17 +53,38 @@ export function TelemetryRail({
   const [busyService, setBusyService] = useState<string | null>(null);
   const [logsOpen, setLogsOpen] = useState(false);
   const [logLines, setLogLines] = useState<string[]>([]);
+  const [logConnected, setLogConnected] = useState(false);
+  const logsCardRef = useRef<HTMLDivElement | null>(null);
+  const logsPreRef = useRef<HTMLPreElement | null>(null);
 
   useEffect(() => {
-    if (!logsOpen) return;
+    if (!logsOpen) {
+      setLogConnected(false);
+      return;
+    }
+    setLogLines([]);
+    setLogConnected(true);
+    // Ensure the expanded log drawer scrolls cleanly into view inside the sidebar
+    requestAnimationFrame(() => {
+      logsCardRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    });
     const close = openEventStream("/api/logs/stream", (ev, data) => {
       if (ev === "log" && data && typeof data === "object" && "line" in data) {
         const line = String((data as { line: string }).line);
-        setLogLines((prev) => [...prev.slice(-140), line]);
+        setLogLines((prev) => [...prev.slice(-180), line]);
+      } else if (ev === "error" && data && typeof data === "object" && "message" in data) {
+        const msg = String((data as { message: string }).message);
+        setLogLines((prev) => [...prev.slice(-180), `[stream error] ${msg}`]);
       }
     });
     return close;
   }, [logsOpen]);
+
+  useEffect(() => {
+    if (logsOpen && logsPreRef.current) {
+      logsPreRef.current.scrollTop = logsPreRef.current.scrollHeight;
+    }
+  }, [logLines.length, logsOpen]);
 
   const gpus = telemetry?.gpus ?? [];
   const loaded = new Set(telemetry?.loaded_models ?? []);
@@ -462,33 +483,47 @@ export function TelemetryRail({
       </div>
 
       {/* Live llama-swap Log Drawer */}
-      <div className="hud-card">
+      <div className="hud-card" ref={logsCardRef}>
         <div className="hud-label" style={{ marginBottom: logsOpen ? 8 : 0 }}>
           <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
             <Terminal size={12} /> LLAMA-SWAP LIVE LOGS
           </span>
-          <button className="btn ghost sm" onClick={() => setLogsOpen((v) => !v)}>
-            {logsOpen ? "Hide" : "Stream"}
-          </button>
+          <div style={{ display: "flex", gap: 4 }}>
+            {logsOpen && logLines.length > 0 && (
+              <button type="button" className="btn ghost sm" onClick={() => setLogLines([])}>
+                Clear
+              </button>
+            )}
+            <button type="button" className="btn sm" onClick={() => setLogsOpen((v) => !v)}>
+              {logsOpen ? "Hide" : "Stream"}
+            </button>
+          </div>
         </div>
         {logsOpen && (
           <pre
+            ref={logsPreRef}
             style={{
               margin: 0,
-              maxHeight: 180,
+              minHeight: 110,
+              maxHeight: 220,
               overflowY: "auto",
               fontFamily: "var(--font-mono)",
               fontSize: 10,
-              lineHeight: 1.4,
+              lineHeight: 1.45,
               color: "var(--text-muted)",
               background: "#020509",
+              border: "1px solid rgba(56,232,255,0.12)",
               padding: 8,
               borderRadius: 6,
               whiteSpace: "pre-wrap",
-              wordBreak: "break-all",
+              wordBreak: "break-word",
             }}
           >
-            {logLines.length > 0 ? logLines.join("\n") : "Connecting to llama-swap /logs/stream..."}
+            {logLines.length > 0
+              ? logLines.join("\n")
+              : logConnected
+                ? "Connected — waiting for llama-swap log output..."
+                : "Connecting to llama-swap /logs/stream..."}
           </pre>
         )}
       </div>
