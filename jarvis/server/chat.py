@@ -15,7 +15,8 @@ from jarvis.server.db import JarvisDB
 from jarvis.server.telemetry import TelemetryCollector
 from jarvis.server.tools import ToolRuntime
 
-MAX_TOOL_ROUNDS = 8
+MAX_TOOL_ROUNDS = 6
+_MAX_TOOL_RESULT_CHARS = 10000
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:
@@ -137,6 +138,7 @@ async def stream_chat_turn(
     all_reasoning: list[str] = []
     all_content: list[str] = []
     recorded_tools: list[dict[str, Any]] = []
+    seen_tool_calls: set[str] = set()
     total_prompt_tokens = 0
     total_completion_tokens = 0
     last_tps: float | None = None
@@ -146,14 +148,25 @@ async def stream_chat_turn(
     try:
         timeout = httpx.Timeout(900.0, connect=10.0)
         async with httpx.AsyncClient(base_url=config.swap_base_url, timeout=timeout) as client:
-            for round_idx in range(MAX_TOOL_ROUNDS):
+            # Allow up to MAX_TOOL_ROUNDS of tool calls, plus 1 final tool-free synthesis round
+            # so hitting the tool limit NEVER leaves the user with an empty assistant reply.
+            for round_idx in range(MAX_TOOL_ROUNDS + 1):
+                allow_tools = bool(tool_schemas) and round_idx < MAX_TOOL_ROUNDS
+                if not allow_tools and recorded_tools and not "".join(all_content).strip():
+                    api_messages.append({
+                        "role": "user",
+                        "content": (
+                            "[Internal: tool limit reached. Give your concise final answer now "
+                            "using the tool results already gathered above.]"
+                        ),
+                    })
                 payload: dict[str, Any] = {
                     "model": chosen_model,
                     "messages": api_messages,
                     "stream": True,
                     "stream_options": {"include_usage": True},
                 }
-                if tool_schemas:
+                if allow_tools:
                     payload["tools"] = tool_schemas
                     payload["tool_choice"] = "auto"
 
@@ -238,7 +251,7 @@ async def stream_chat_turn(
                     dt = max(0.05, time.monotonic() - first_token_at)
                     last_tps = round(round_tokens / dt, 1)
 
-                if not pending_tool_calls:
+                if not pending_tool_calls or not allow_tools:
                     break
 
                 # Execute requested tools and loop back for the model's synthesis
@@ -268,7 +281,18 @@ async def stream_chat_turn(
                         "arguments": parsed_args,
                     })
 
-                    result = await tools_runtime.execute(call["name"], parsed_args, thread_id=thread_id)
+                    args_key = json.dumps(parsed_args, sort_keys=True, ensure_ascii=False)
+                    dedup_key = f"{call['name']}:{args_key}"
+                    if dedup_key in seen_tool_calls:
+                        result: dict[str, Any] = {
+                            "note": (
+                                "Duplicate tool call skipped — this exact call already ran in this turn. "
+                                "Synthesize your final answer from the results above."
+                            ),
+                        }
+                    else:
+                        seen_tool_calls.add(dedup_key)
+                        result = await tools_runtime.execute(call["name"], parsed_args, thread_id=thread_id)
                     ui_event = result.pop("_ui_event", None) if isinstance(result, dict) else None
 
                     tool_record = {
@@ -283,10 +307,13 @@ async def stream_chat_turn(
                     if ui_event:
                         yield _sse("ui_event", ui_event)
 
+                    serialized = json.dumps(result, ensure_ascii=False)
+                    if len(serialized) > _MAX_TOOL_RESULT_CHARS:
+                        serialized = serialized[:_MAX_TOOL_RESULT_CHARS] + "...[truncated]"
                     api_messages.append({
                         "role": "tool",
                         "tool_call_id": call["id"],
-                        "content": json.dumps(result, ensure_ascii=False),
+                        "content": serialized,
                     })
 
         elapsed_s = round(time.monotonic() - turn_started, 2)
@@ -301,10 +328,18 @@ async def stream_chat_turn(
             "elapsed_s": elapsed_s,
         }
 
+        final_text = "".join(all_content).strip()
+        if not final_text and recorded_tools:
+            final_text = (
+                "I completed the tool lookups above, sir, "
+                "but received no summary back from the model."
+            )
+            yield _sse("content_delta", {"delta": final_text})
+
         assistant_msg = db.add_message(
             thread_id,
             "assistant",
-            "".join(all_content),
+            final_text,
             reasoning="".join(all_reasoning),
             tool_calls=recorded_tools,
             meta=metrics,

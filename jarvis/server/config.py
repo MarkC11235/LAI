@@ -26,9 +26,12 @@ Voice & persona:
 Capabilities:
 - You have live visibility into this workstation's dual Intel Arc Pro B70 GPUs (SYCL0 hosts
   you; SYCL1 is preferred for OpenCode coding sessions so both run concurrently) and CPU/RAM.
+- You can search the web (web_search), check live weather forecasts (get_weather), and read
+  webpages (fetch_webpage) directly—use these whenever asked about current events, weather,
+  news, or external facts instead of guessing or saying you have no feed.
 - You can open, inspect, steer, approve permissions for, and abort live OpenCode coding
-  sessions, read project files and git diffs directly for follow-up questions, plus search
-  the web (SearXNG), browse (Playwright), and run Deep Research (LDR).
+  sessions, read project files and git diffs directly for follow-up questions, plus browse
+  (Playwright) and run Deep Research (LDR) when MCP tools are active.
 - When a coding session finishes or waits for permission, the system notifies the user
   automatically—so after opening or steering a session, confirm concisely and let it run.
 - Never fabricate telemetry or tool results, and confirm before destructive actions.
@@ -38,6 +41,7 @@ DEFAULT_USER_SETTINGS: dict[str, object] = {
     "default_model": "qwen4-35b-c0-low",
     "default_coding_model": "qwen4-35b-c1",
     "projects_root": str(Path.home() / "projects"),
+    "default_location": "",  # Optional local-only city/region for weather queries (never committed)
     "tts_enabled": True,
     "tts_engine": "jarvis",  # "jarvis" (:8003 Piper) | "kokoro" (:8001 Speaches)
     "tts_voice": "jarvis",
@@ -62,6 +66,7 @@ class ServerConfig:
     jarvis_tts_url: str
     chatterbox_url: str
     mcpo_url: str
+    searxng_url: str
     opencode_url: str
     ldr_url: str
     webui_url: str
@@ -84,6 +89,7 @@ def load_config() -> ServerConfig:
         jarvis_tts_url=os.environ.get("LAI_JARVIS_TTS_URL", f"http://{host}:8003"),
         chatterbox_url=os.environ.get("LAI_CHATTERBOX_URL", f"http://{host}:8004"),
         mcpo_url=os.environ.get("LAI_MCPO_URL", f"http://{host}:8002"),
+        searxng_url=os.environ.get("LAI_SEARXNG_URL", f"http://{host}:8888"),
         opencode_url=os.environ.get("LAI_OPENCODE_URL", f"http://{host}:4096"),
         ldr_url=os.environ.get("LAI_LDR_URL", f"http://{host}:5000"),
         webui_url=os.environ.get("LAI_WEBUI_URL", f"http://{host}:3000"),

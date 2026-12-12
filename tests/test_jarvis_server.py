@@ -80,6 +80,9 @@ def test_voice_sanitizer_strips_code_and_think_blocks():
     assert sanitize_for_speech("```bash\nls\n```") == "I've displayed the code on screen, sir."
     tagged = "Done, sir.\n[Coding session ses_abc123 (/tmp/oc_test)]"
     assert sanitize_for_speech(tagged) == "Done, sir."
+    punct = "Clear skies, sir — 72°F today, 18°C tonight…"
+    expected = "Clear skies, sir, 72 degrees Fahrenheit today, 18 degrees Celsius tonight."
+    assert sanitize_for_speech(punct) == expected
 
 
 def test_fastapi_auth_and_settings_endpoints(tmp_path: Path):
@@ -99,6 +102,7 @@ def test_fastapi_auth_and_settings_endpoints(tmp_path: Path):
         jarvis_tts_url="http://127.0.0.1:1",
         chatterbox_url="http://127.0.0.1:1",
         mcpo_url="http://127.0.0.1:1",
+        searxng_url="http://127.0.0.1:1",
         opencode_url="http://127.0.0.1:1",
         ldr_url="http://127.0.0.1:1",
         webui_url="http://127.0.0.1:1",
@@ -183,6 +187,7 @@ def test_read_project_file_and_session_resolution(tmp_path: Path):
         jarvis_tts_url="http://127.0.0.1:1",
         chatterbox_url="http://127.0.0.1:1",
         mcpo_url="http://127.0.0.1:1",
+        searxng_url="http://127.0.0.1:1",
         opencode_url="http://127.0.0.1:1",
         ldr_url="http://127.0.0.1:1",
         webui_url="http://127.0.0.1:1",
@@ -272,6 +277,7 @@ def test_coding_session_watcher_emits_permission_and_completion(tmp_path: Path):
         jarvis_tts_url="http://127.0.0.1:1",
         chatterbox_url="http://127.0.0.1:1",
         mcpo_url="http://127.0.0.1:1",
+        searxng_url="http://127.0.0.1:1",
         opencode_url="http://127.0.0.1:1",
         ldr_url="http://127.0.0.1:1",
         webui_url="http://127.0.0.1:1",
@@ -357,3 +363,46 @@ def test_metrics_normalizes_nested_llama_swap_v249_tokens():
     assert norm["decode_tps"] == 70.7
     assert norm["duration_s"] == 7.49
     assert norm["status"] == 200
+
+
+def test_mcpo_extract_request_schema_resolves_nested_refs():
+    pytest.importorskip("httpx")
+    from jarvis.server.tools import ToolRuntime
+
+    components = {
+        "browser_fill_form_form_model": {
+            "type": "object",
+            "properties": {
+                "fields": {
+                    "type": "array",
+                    "items": {"$ref": "#/components/schemas/browser_fill_form_form_model_fields_item_model"},
+                },
+            },
+            "required": ["fields"],
+        },
+        "browser_fill_form_form_model_fields_item_model": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "value": {"type": "string"},
+            },
+            "required": ["name", "value"],
+        },
+    }
+    op = {
+        "requestBody": {
+            "content": {
+                "application/json": {
+                    "schema": {"$ref": "#/components/schemas/browser_fill_form_form_model"},
+                },
+            },
+        },
+    }
+    extracted = ToolRuntime._extract_request_schema(op, components)
+    assert extracted["type"] == "object"
+    assert extracted["required"] == ["fields"]
+    items = extracted["properties"]["fields"]["items"]
+    assert "$ref" not in items
+    assert items["type"] == "object"
+    assert "name" in items["properties"]
+    assert "value" in items["properties"]

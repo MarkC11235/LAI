@@ -38,6 +38,7 @@ const DEFAULT_SETTINGS: JarvisSettings = {
   default_model: "qwen4-35b-c0-low",
   default_coding_model: "qwen4-35b-c1",
   projects_root: "~/projects",
+  default_location: "",
   tts_enabled: true,
   tts_engine: "jarvis",
   tts_voice: "jarvis",

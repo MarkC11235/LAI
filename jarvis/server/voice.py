@@ -17,6 +17,22 @@ _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
 _URL_RE = re.compile(r"https?://\S+")
 _MD_DECOR_RE = re.compile(r"(^|\n)\s*#{1,6}\s+|[*_~>|]+")
 _MULTI_SPACE_RE = re.compile(r"\s+")
+_SPACE_BEFORE_PUNCT_RE = re.compile(r"\s+([,;:.!?])")
+
+
+_DEGREE_F_RE = re.compile(r"(\d)\s*°\s*F\b")
+_DEGREE_C_RE = re.compile(r"(\d)\s*°\s*C\b")
+_DEGREE_RE = re.compile(r"(\d)\s*°")
+_UNICODE_PUNCT_TABLE = str.maketrans({
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u2013": ", ",
+    "\u2014": ", ",
+    "\u2026": ".",
+    "\u00a0": " ",
+})
 
 
 def sanitize_for_speech(text: str) -> str:
@@ -29,7 +45,12 @@ def sanitize_for_speech(text: str) -> str:
     cleaned = _URL_RE.sub(" ", cleaned)
     cleaned = _INLINE_CODE_RE.sub(r"\1", cleaned)
     cleaned = _MD_DECOR_RE.sub(" ", cleaned)
-    cleaned = _MULTI_SPACE_RE.sub(" ", cleaned).strip()
+    cleaned = _DEGREE_F_RE.sub(r"\1 degrees Fahrenheit", cleaned)
+    cleaned = _DEGREE_C_RE.sub(r"\1 degrees Celsius", cleaned)
+    cleaned = _DEGREE_RE.sub(r"\1 degrees", cleaned)
+    cleaned = cleaned.translate(_UNICODE_PUNCT_TABLE)
+    cleaned = _MULTI_SPACE_RE.sub(" ", cleaned)
+    cleaned = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", cleaned).strip()
     if not cleaned and had_code:
         return "I've displayed the code on screen, sir."
     return cleaned

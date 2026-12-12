@@ -60,7 +60,7 @@ def collect_status(
 
     checks = [
         ("jarvis",     f"http://{host}:{jarvis_port}",    f"http://{host}:{jarvis_port}/api/health"),
-        ("searxng",    f"http://{host}:8888",             f"http://{host}:8888/search?q=test&format=json"),
+        ("searxng",    f"http://{host}:8888",             f"http://{host}:8888/healthz"),
         ("open-webui", f"http://{host}:3000",             f"http://{host}:3000/health"),
         ("speaches",   f"http://{host}:8001",             f"http://{host}:8001/health"),
         ("jarvis-tts", f"http://{host}:8003",             f"http://{host}:8003/v1/models"),

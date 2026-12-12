@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import re
 import subprocess
@@ -11,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, unquote, urlparse
 
 import httpx
 
@@ -22,6 +24,47 @@ from lai import paths
 from lai.proxy import Proxy
 
 _SAFE_TOOL_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+_SCRIPT_STYLE_RE = re.compile(r"<(script|style|noscript)[^>]*>.*?</\1>", re.DOTALL | re.IGNORECASE)
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_WS_RE = re.compile(r"\s+")
+_DDG_LINK_RE = re.compile(
+    r'<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
+    re.DOTALL | re.IGNORECASE,
+)
+_DDG_SNIPPET_RE = re.compile(
+    r'class="result__snippet"[^>]*>(.*?)</(?:a|div|span)>',
+    re.DOTALL | re.IGNORECASE,
+)
+
+# WMO Weather interpretation codes used by Open-Meteo
+_WMO_CODES: dict[int, str] = {
+    0: "Clear sky",
+    1: "Mainly clear",
+    2: "Partly cloudy",
+    3: "Overcast",
+    45: "Fog",
+    48: "Rime fog",
+    51: "Light drizzle",
+    53: "Moderate drizzle",
+    55: "Dense drizzle",
+    61: "Slight rain",
+    63: "Moderate rain",
+    65: "Heavy rain",
+    66: "Light freezing rain",
+    67: "Heavy freezing rain",
+    71: "Slight snow",
+    73: "Moderate snow",
+    75: "Heavy snow",
+    77: "Snow grains",
+    80: "Slight rain showers",
+    81: "Moderate rain showers",
+    82: "Violent rain showers",
+    85: "Slight snow showers",
+    86: "Heavy snow showers",
+    95: "Thunderstorm",
+    96: "Thunderstorm with slight hail",
+    99: "Thunderstorm with heavy hail",
+}
 
 
 @dataclass
@@ -227,6 +270,67 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "web_search",
+            "description": (
+                "Search the web for current information, news, documentation, or facts. "
+                "Uses local SearXNG when running and falls back to DuckDuckGo automatically."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Search query."},
+                    "max_results": {
+                        "type": "integer",
+                        "description": "Number of results to return (default 5, max 10).",
+                    },
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": (
+                "Fetch live current weather and multi-day forecast (high/low, rain chance, wind) "
+                "for a city or region via Open-Meteo. Uses configured default_location if omitted."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "location": {
+                        "type": "string",
+                        "description": (
+                            "City, state/country (e.g. 'Austin, TX' or 'London'). "
+                            "Optional if default_location is set."
+                        ),
+                    },
+                    "days": {
+                        "type": "integer",
+                        "description": "Forecast days including today (default 3, max 7).",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "fetch_webpage",
+            "description": "Fetch a public http(s) webpage and return its clean readable text.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "Full http:// or https:// URL."},
+                },
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "get_system_status",
             "description": (
                 "Read live dual Intel Arc B70 GPU telemetry, loaded models, host RAM/CPU, and LAI services."
@@ -349,14 +453,56 @@ class ToolRuntime:
         return list(schemas)
 
     @staticmethod
+    def _deref_schema(
+        node: Any,
+        components: dict[str, Any],
+        defs: dict[str, Any],
+        seen: frozenset[str] = frozenset(),
+    ) -> Any:
+        """Recursively inline JSON Schema $ref pointers so llama-server never sees missing components."""
+        if isinstance(node, list):
+            return [ToolRuntime._deref_schema(item, components, defs, seen) for item in node]
+        if not isinstance(node, dict):
+            return node
+
+        local_defs = dict(defs)
+        if isinstance(node.get("$defs"), dict):
+            local_defs.update(node["$defs"])
+        if isinstance(node.get("definitions"), dict):
+            local_defs.update(node["definitions"])
+
+        ref = node.get("$ref")
+        if isinstance(ref, str):
+            ref_name = ref.rsplit("/", 1)[-1]
+            if ref_name in seen:
+                return {"type": "object"}
+            target = components.get(ref_name) or local_defs.get(ref_name)
+            if isinstance(target, dict):
+                resolved = ToolRuntime._deref_schema(target, components, local_defs, seen | {ref_name})
+                # Preserve sibling description/title if present alongside $ref
+                if isinstance(resolved, dict):
+                    merged = dict(resolved)
+                    for k in ("description", "title", "default"):
+                        if k in node and k not in merged:
+                            merged[k] = node[k]
+                    return merged
+                return resolved
+            return {"type": "object"}
+
+        cleaned: dict[str, Any] = {}
+        for key, val in node.items():
+            if key in ("$defs", "definitions", "components"):
+                continue
+            cleaned[key] = ToolRuntime._deref_schema(val, components, local_defs, seen)
+        return cleaned
+
+    @staticmethod
     def _extract_request_schema(op: dict[str, Any], components: dict[str, Any]) -> dict[str, Any]:
         body = op.get("requestBody") or {}
         content = (body.get("content") or {}).get("application/json") or {}
-        schema = content.get("schema") or {"type": "object", "properties": {}}
-        if "$ref" in schema:
-            ref_name = str(schema["$ref"]).split("/")[-1]
-            schema = components.get(ref_name) or {"type": "object", "properties": {}}
-        if schema.get("type") != "object":
+        raw = content.get("schema") or {"type": "object", "properties": {}}
+        schema = ToolRuntime._deref_schema(raw, components, {})
+        if not isinstance(schema, dict) or schema.get("type") != "object":
             return {"type": "object", "properties": {}}
         return {
             "type": "object",
@@ -401,6 +547,12 @@ class ToolRuntime:
                 return await asyncio.to_thread(self._tool_read_project_file, arguments)
             if name == "inspect_project_git":
                 return await asyncio.to_thread(self._tool_inspect_project_git, arguments)
+            if name == "web_search":
+                return await self._tool_web_search(arguments)
+            if name == "get_weather":
+                return await self._tool_get_weather(arguments)
+            if name == "fetch_webpage":
+                return await self._tool_fetch_webpage(arguments)
             if name == "get_system_status":
                 return await asyncio.to_thread(self.telemetry.snapshot, include_services=True)
             if name == "load_model":
@@ -764,6 +916,174 @@ class ToolRuntime:
             "recent_commits": _git("log", "-n", "5", "--oneline"),
             "diff_stat": _git("diff", "--stat"),
             "diff": diff_text,
+        }
+
+    async def _tool_web_search(self, args: dict[str, Any]) -> dict[str, Any]:
+        query = str(args.get("query") or "").strip()
+        if not query:
+            raise ValueError("query cannot be empty")
+        max_results = max(1, min(int(args.get("max_results") or 5), 10))
+
+        # 1. Prefer local SearXNG if running
+        try:
+            async with httpx.AsyncClient(timeout=4.0) as client:
+                resp = await client.get(
+                    f"{self.config.searxng_url.rstrip('/')}/search",
+                    params={"q": query, "format": "json"},
+                )
+                if resp.status_code == 200:
+                    payload = resp.json()
+                    raw_results = payload.get("results") or []
+                    if raw_results:
+                        return {
+                            "engine": "searxng",
+                            "query": query,
+                            "results": [
+                                {
+                                    "title": str(r.get("title") or "").strip(),
+                                    "url": str(r.get("url") or "").strip(),
+                                    "snippet": str(r.get("content") or "").strip()[:320],
+                                }
+                                for r in raw_results[:max_results]
+                            ],
+                        }
+        except (httpx.HTTPError, ValueError):
+            pass
+
+        # 2. Clean DuckDuckGo HTML fallback when SearXNG is offline
+        headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0"}
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True, headers=headers) as client:
+            resp = await client.get("https://html.duckduckgo.com/html/", params={"q": query})
+            resp.raise_for_status()
+            body = resp.text
+
+        links = _DDG_LINK_RE.findall(body)
+        snippets = _DDG_SNIPPET_RE.findall(body)
+        results: list[dict[str, str]] = []
+        for idx, (raw_href, raw_title) in enumerate(links[:max_results]):
+            href = html.unescape(raw_href)
+            parsed = urlparse(href)
+            qs = parse_qs(parsed.query)
+            final_url = unquote(qs["uddg"][0]) if qs.get("uddg") else href
+            title = _WS_RE.sub(" ", _HTML_TAG_RE.sub(" ", html.unescape(raw_title))).strip()
+            snip = ""
+            if idx < len(snippets):
+                snip = _WS_RE.sub(" ", _HTML_TAG_RE.sub(" ", html.unescape(snippets[idx]))).strip()
+            if title or final_url:
+                results.append({"title": title, "url": final_url, "snippet": snip[:320]})
+
+        return {"engine": "duckduckgo", "query": query, "results": results}
+
+    async def _tool_get_weather(self, args: dict[str, Any]) -> dict[str, Any]:
+        settings = self.db.get_settings()
+        location = str(args.get("location") or settings.get("default_location") or "").strip()
+        if not location:
+            return {
+                "error": (
+                    "No location specified and Default Location is not set yet. "
+                    "Ask the user what city to check (or mention Default Location in Settings)."
+                ),
+            }
+        days = max(1, min(int(args.get("days") or 3), 7))
+
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            geo = await client.get(
+                "https://geocoding-api.open-meteo.com/v1/search",
+                params={"name": location, "count": 1, "language": "en", "format": "json"},
+            )
+            geo.raise_for_status()
+            geo_results = (geo.json() or {}).get("results") or []
+            if not geo_results:
+                return {"error": f"Could not find geographic coordinates for '{location}'."}
+
+            place = geo_results[0]
+            lat = place["latitude"]
+            lon = place["longitude"]
+            place_label = ", ".join(
+                str(p) for p in (place.get("name"), place.get("admin1"), place.get("country")) if p
+            )
+
+            fc = await client.get(
+                "https://api.open-meteo.com/v1/forecast",
+                params={
+                    "latitude": lat,
+                    "longitude": lon,
+                    "timezone": "auto",
+                    "forecast_days": days,
+                    "temperature_unit": "fahrenheit",
+                    "wind_speed_unit": "mph",
+                    "current": "temperature_2m,apparent_temperature,weather_code,wind_speed_10m",
+                    "daily": (
+                        "weather_code,temperature_2m_max,temperature_2m_min,"
+                        "precipitation_probability_max"
+                    ),
+                },
+            )
+            fc.raise_for_status()
+            data = fc.json()
+
+        cur = data.get("current") or {}
+        daily = data.get("daily") or {}
+        dates = daily.get("time") or []
+        codes = daily.get("weather_code") or []
+        highs = daily.get("temperature_2m_max") or []
+        lows = daily.get("temperature_2m_min") or []
+        precips = daily.get("precipitation_probability_max") or []
+
+        def _f_to_c(f: Any) -> float | None:
+            return round((float(f) - 32.0) * 5.0 / 9.0, 1) if isinstance(f, (int, float)) else None
+
+        forecast = []
+        for i, dt in enumerate(dates):
+            code = int(codes[i]) if i < len(codes) and codes[i] is not None else -1
+            hi_f = highs[i] if i < len(highs) else None
+            lo_f = lows[i] if i < len(lows) else None
+            forecast.append({
+                "date": dt,
+                "condition": _WMO_CODES.get(code, f"code {code}"),
+                "high_f": hi_f,
+                "low_f": lo_f,
+                "high_c": _f_to_c(hi_f),
+                "low_c": _f_to_c(lo_f),
+                "precip_chance_pct": precips[i] if i < len(precips) else None,
+            })
+
+        cur_code = int(cur.get("weather_code")) if cur.get("weather_code") is not None else -1
+        return {
+            "location": place_label,
+            "timezone": data.get("timezone"),
+            "current": {
+                "condition": _WMO_CODES.get(cur_code, f"code {cur_code}"),
+                "temp_f": cur.get("temperature_2m"),
+                "temp_c": _f_to_c(cur.get("temperature_2m")),
+                "feels_like_f": cur.get("apparent_temperature"),
+                "wind_mph": cur.get("wind_speed_10m"),
+            },
+            "daily_forecast": forecast,
+        }
+
+    async def _tool_fetch_webpage(self, args: dict[str, Any]) -> dict[str, Any]:
+        url = str(args.get("url") or "").strip()
+        parsed = urlparse(url)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError("url must start with http:// or https://")
+        headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0"}
+        async with httpx.AsyncClient(timeout=12.0, follow_redirects=True, headers=headers) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            ctype = resp.headers.get("content-type", "")
+            raw = resp.text
+
+        if "html" in ctype.lower() or "<html" in raw[:500].lower():
+            stripped = _SCRIPT_STYLE_RE.sub(" ", raw)
+            stripped = _HTML_TAG_RE.sub(" ", stripped)
+            text = _WS_RE.sub(" ", html.unescape(stripped)).strip()
+        else:
+            text = raw.strip()
+        return {
+            "url": str(resp.url),
+            "status": resp.status_code,
+            "content": text[:7000] + ("\n...[truncated]" if len(text) > 7000 else ""),
         }
 
     async def _tool_load_model(self, args: dict[str, Any]) -> dict[str, Any]:

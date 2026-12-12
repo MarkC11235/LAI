@@ -3,6 +3,8 @@ import { marked } from "marked";
 import {
   Bell,
   BellOff,
+  ChevronDown,
+  ChevronRight,
   Code2,
   ImagePlus,
   Maximize2,
@@ -73,6 +75,30 @@ function renderMarkdown(md: string): string {
   return marked.parse(md || "", { async: false }) as string;
 }
 
+function ReasoningTraceCard({
+  reasoning,
+  live = false,
+}: {
+  reasoning: string;
+  live?: boolean;
+}) {
+  const [open, setOpen] = useState(live);
+
+  return (
+    <div className="reasoning-trace">
+      <button
+        type="button"
+        className="hud-dropdown-trigger amber"
+        onClick={() => setOpen((v) => !v)}
+      >
+        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        <span>{live ? "NEURAL TRACE · LIVE" : `NEURAL TRACE (${reasoning.length} chars)`}</span>
+      </button>
+      {open && <div className="reasoning-body">{reasoning}</div>}
+    </div>
+  );
+}
+
 function ToolHoloCard({
   tool,
   onInspectCodingSession,
@@ -80,9 +106,11 @@ function ToolHoloCard({
   tool: ToolCallRecord;
   onInspectCodingSession: (id: string) => void;
 }) {
+  const [open, setOpen] = useState(false);
   const isCoding = tool.name.includes("coding_session");
   const res = tool.result || {};
   const sessionId = typeof res.session_id === "string" ? res.session_id : null;
+  const argKeys = Object.keys(tool.arguments || {});
 
   return (
     <div className={`tool-holo-card ${isCoding ? "coding" : ""}`}>
@@ -111,14 +139,23 @@ function ToolHoloCard({
       )}
 
       {!sessionId && (
-        <details style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--text-muted)" }}>
-          <summary style={{ cursor: "pointer" }}>
-            Payload &amp; output ({Object.keys(tool.arguments || {}).join(", ") || "no args"})
-          </summary>
-          <pre style={{ margin: "6px 0 0", maxHeight: 160, overflow: "auto", whiteSpace: "pre-wrap" }}>
-            {JSON.stringify({ args: tool.arguments, result: tool.result }, null, 2)}
-          </pre>
-        </details>
+        <div>
+          <button
+            type="button"
+            className="hud-dropdown-trigger"
+            onClick={() => setOpen((v) => !v)}
+          >
+            {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            <span>
+              Payload &amp; output ({argKeys.length > 0 ? argKeys.join(", ") : "no args"})
+            </span>
+          </button>
+          {open && (
+            <pre className="tool-holo-pre">
+              {JSON.stringify({ args: tool.arguments, result: tool.result ?? "(pending)" }, null, 2)}
+            </pre>
+          )}
+        </div>
       )}
     </div>
   );
@@ -404,12 +441,7 @@ export function ChatView({
 
           {messages.map((msg) => (
             <div key={msg.id} className={`msg-row ${msg.role}`}>
-              {msg.reasoning && (
-                <details className="reasoning-trace">
-                  <summary>NEURAL TRACE ({msg.reasoning.length} chars)</summary>
-                  <div className="reasoning-body">{msg.reasoning}</div>
-                </details>
-              )}
+              {msg.reasoning && <ReasoningTraceCard reasoning={msg.reasoning} />}
 
               {msg.tool_calls && msg.tool_calls.length > 0 && (
                 <div style={{ display: "flex", flexDirection: "column", gap: 6, width: "100%" }}>
@@ -478,12 +510,7 @@ export function ChatView({
           {/* Active Streaming Turn */}
           {isStreaming && (
             <div className="msg-row assistant">
-              {streamingReasoning && (
-                <details className="reasoning-trace" open>
-                  <summary>NEURAL TRACE · LIVE</summary>
-                  <div className="reasoning-body">{streamingReasoning}</div>
-                </details>
-              )}
+              {streamingReasoning && <ReasoningTraceCard reasoning={streamingReasoning} live />}
               {streamingTools.map((tc) => (
                 <ToolHoloCard
                   key={tc.id}

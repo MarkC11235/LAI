@@ -30,7 +30,7 @@ def _proc(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess
 
 def test_collect_status_reports_all_services_and_loaded_models():
     up_urls = {
-        "http://127.0.0.1:8888/search?q=test&format=json",
+        "http://127.0.0.1:8888/healthz",
         "http://127.0.0.1:3000/health",
         "http://127.0.0.1:8001/health",
     }

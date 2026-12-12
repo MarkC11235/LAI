@@ -675,6 +675,49 @@ a {
   flex-direction: column;
   gap: 6px;
 }
+.hud-dropdown-trigger {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 2px;
+  background: transparent;
+  border: none;
+  text-align: left;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.hud-dropdown-trigger:hover {
+  color: var(--cyan);
+}
+
+.hud-dropdown-trigger.amber {
+  color: var(--amber);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.tool-holo-pre {
+  margin: 6px 0 0;
+  padding: 8px 9px;
+  border-radius: 6px;
+  background: #020509;
+  border: 1px solid rgba(56, 232, 255, 0.14);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-main);
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .tool-holo-card.coding {
   border-color: rgba(245, 166, 35, 0.45);
   background: rgba(20, 18, 12, 0.72);

@@ -65,6 +65,7 @@ services:
     environment:
       CHATTERBOX_DTYPE: "${CHATTERBOX_DTYPE:-q4}"
       CHATTERBOX_ENCODER_DTYPE: "${CHATTERBOX_ENCODER_DTYPE:-q8}"
+      CHATTERBOX_DECODER_DTYPE: "${CHATTERBOX_DECODER_DTYPE:-q8}"
       CHATTERBOX_REF_WAV: "/app/voices/jarvis_ref.wav"
       OMP_NUM_THREADS: "8"
       MKL_NUM_THREADS: "8"

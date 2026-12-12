@@ -70,16 +70,29 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
             </select>
           </div>
 
-          <div>
-            <label className="hud-label" style={{ marginBottom: 4 }}>
-              Default Projects Root (editable)
-            </label>
-            <input
-              className="input"
-              value={form.projects_root}
-              onChange={(e) => setForm({ ...form, projects_root: e.target.value })}
-              placeholder="~/projects"
-            />
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <div>
+              <label className="hud-label" style={{ marginBottom: 4 }}>
+                Default Projects Root (editable)
+              </label>
+              <input
+                className="input"
+                value={form.projects_root}
+                onChange={(e) => setForm({ ...form, projects_root: e.target.value })}
+                placeholder="~/projects"
+              />
+            </div>
+            <div>
+              <label className="hud-label" style={{ marginBottom: 4 }}>
+                Default Location (for weather · local only)
+              </label>
+              <input
+                className="input"
+                value={form.default_location ?? ""}
+                onChange={(e) => setForm({ ...form, default_location: e.target.value })}
+                placeholder="e.g. Austin, TX"
+              />
+            </div>
           </div>
 
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>

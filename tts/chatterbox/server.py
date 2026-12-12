@@ -29,11 +29,27 @@ from transformers import AutoTokenizer
 MODEL_ID = os.environ.get("CHATTERBOX_REPO_ID", "ResembleAI/chatterbox-turbo-ONNX")
 DTYPE = os.environ.get("CHATTERBOX_DTYPE", "q4")  # q4 | q8 | fp16 | fp32
 ENCODER_DTYPE = os.environ.get("CHATTERBOX_ENCODER_DTYPE", "q8")  # runs once at startup
+DECODER_DTYPE = os.environ.get("CHATTERBOX_DECODER_DTYPE", "q8")  # q8 vocoder keeps enunciation crisp
 REF_WAV = Path(os.environ.get("CHATTERBOX_REF_WAV", "/app/voices/jarvis_ref.wav"))
 CPU_THREADS = int(os.environ.get("OMP_NUM_THREADS", "8"))
 MAX_NEW_TOKENS = int(os.environ.get("CHATTERBOX_MAX_TOKENS", "512"))
-REPETITION_PENALTY = float(os.environ.get("CHATTERBOX_REP_PENALTY", "1.2"))
+REPETITION_PENALTY = float(os.environ.get("CHATTERBOX_REP_PENALTY", "1.15"))
+REP_WINDOW = int(os.environ.get("CHATTERBOX_REP_WINDOW", "28"))
+TEMPERATURE = float(os.environ.get("CHATTERBOX_TEMPERATURE", "0.55"))
+TOP_P = float(os.environ.get("CHATTERBOX_TOP_P", "0.9"))
+TOP_K = int(os.environ.get("CHATTERBOX_TOP_K", "50"))
 MAX_REF_SECONDS = float(os.environ.get("CHATTERBOX_MAX_REF_SECONDS", "7.0"))
+
+_PUNCT_TABLE = str.maketrans({
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u2013": ", ",
+    "\u2014": ", ",
+    "\u2026": ".",
+    "\u00a0": " ",
+})
 
 SAMPLE_RATE = 24000
 START_SPEECH_TOKEN = 6561
@@ -81,12 +97,52 @@ def _make_session(onnx_path: str) -> ort.InferenceSession:
     return ort.InferenceSession(onnx_path, sess_options=opts, providers=["CPUExecutionProvider"])
 
 
-def _apply_repetition_penalty(input_ids: np.ndarray, scores: np.ndarray, penalty: float) -> np.ndarray:
-    score = np.take_along_axis(scores, input_ids, axis=1)
-    score = np.where(score < 0, score * penalty, score / penalty)
+def _normalize_text(text: str) -> str:
+    """Normalize Unicode punctuation to clean ASCII so Chatterbox Turbo stays intelligible."""
+    cleaned = " ".join(text.translate(_PUNCT_TABLE).split()).strip()
+    if cleaned and cleaned[-1] not in ".!?":
+        cleaned += "."
+    return cleaned
+
+
+def _apply_repetition_penalty(recent_ids: np.ndarray, scores: np.ndarray, penalty: float) -> np.ndarray:
+    if penalty <= 1.0 or recent_ids.size == 0:
+        return scores
+    unique_ids = np.unique(recent_ids)
     processed = scores.copy()
-    np.put_along_axis(processed, input_ids, score, axis=1)
+    vals = processed[:, unique_ids]
+    processed[:, unique_ids] = np.where(vals < 0, vals * penalty, vals / penalty)
     return processed
+
+
+def _sample_next_token(logits_row: np.ndarray) -> int:
+    """Sample with temperature + top-k + top-p nucleus filtering (or greedy if temp <= 0)."""
+    if TEMPERATURE <= 0.0:
+        return int(np.argmax(logits_row))
+
+    scaled = logits_row.astype(np.float64) / TEMPERATURE
+    if 0 < TOP_K < scaled.size:
+        kth = np.partition(scaled, -TOP_K)[-TOP_K]
+        scaled = np.where(scaled >= kth, scaled, -np.inf)
+
+    shifted = scaled - np.max(scaled)
+    probs = np.exp(shifted)
+    total = float(probs.sum())
+    if not np.isfinite(total) or total <= 0.0:
+        return int(np.argmax(logits_row))
+    probs /= total
+
+    if 0.0 < TOP_P < 1.0:
+        order = np.argsort(probs)[::-1]
+        sorted_probs = probs[order]
+        cum = np.cumsum(sorted_probs)
+        cutoff = int(np.searchsorted(cum, TOP_P)) + 1
+        keep = order[: max(1, cutoff)]
+        kept_probs = probs[keep]
+        kept_probs /= kept_probs.sum()
+        return int(np.random.choice(keep, p=kept_probs))
+
+    return int(np.random.choice(scaled.size, p=probs))
 
 
 def _load_engine() -> OnnxEngine:
@@ -96,14 +152,14 @@ def _load_engine() -> OnnxEngine:
         )
 
     print(
-        f"[chatterbox-onnx] downloading {MODEL_ID} (dtype={DTYPE}, encoder={ENCODER_DTYPE}, "
-        f"threads={CPU_THREADS})...",
+        f"[chatterbox-onnx] downloading {MODEL_ID} (lm={DTYPE}, decoder={DECODER_DTYPE}, "
+        f"encoder={ENCODER_DTYPE}, threads={CPU_THREADS})...",
         flush=True,
     )
     speech_encoder_path = _download_onnx("speech_encoder", ENCODER_DTYPE)
     embed_tokens_path = _download_onnx("embed_tokens", DTYPE)
     language_model_path = _download_onnx("language_model", DTYPE)
-    cond_decoder_path = _download_onnx("conditional_decoder", DTYPE)
+    cond_decoder_path = _download_onnx("conditional_decoder", DECODER_DTYPE)
 
     token: str | bool = os.environ.get("HF_TOKEN") or False
     tokenizer = AutoTokenizer.from_pretrained(MODEL_ID, token=token)
@@ -193,8 +249,11 @@ def _synthesize_wav(text: str) -> bytes:
     eng = _engine
     t0 = time.monotonic()
 
+    text = _normalize_text(text)
     input_ids = eng.tokenizer(text, return_tensors="np")["input_ids"].astype(np.int64)
     generate_tokens = np.array([[START_SPEECH_TOKEN]], dtype=np.int64)
+    # Cap speech tokens proportional to text length so runaway gibberish tails cannot occur
+    max_steps = min(MAX_NEW_TOKENS, max(90, int(len(text) * 4.5)))
 
     batch_size = 1
     past_key_values: dict[str, np.ndarray] = {}
@@ -202,7 +261,7 @@ def _synthesize_wav(text: str) -> bytes:
     position_ids = np.zeros((1, 1), dtype=np.int64)
 
     hit_stop = False
-    for step in range(MAX_NEW_TOKENS):
+    for step in range(max_steps):
         inputs_embeds = eng.embed_tokens.run(None, {"input_ids": input_ids})[0]
         if step == 0:
             cond = eng.voice.cond_emb.astype(inputs_embeds.dtype, copy=False)
@@ -228,8 +287,10 @@ def _synthesize_wav(text: str) -> bytes:
                 **past_key_values,
             },
         )
-        next_logits = _apply_repetition_penalty(generate_tokens, logits[:, -1, :], REPETITION_PENALTY)
-        input_ids = np.argmax(next_logits, axis=-1, keepdims=True).astype(np.int64)
+        recent = generate_tokens[:, -REP_WINDOW:]
+        next_logits = _apply_repetition_penalty(recent, logits[:, -1, :], REPETITION_PENALTY)
+        next_tok = _sample_next_token(next_logits[0])
+        input_ids = np.array([[next_tok]], dtype=np.int64)
         generate_tokens = np.concatenate((generate_tokens, input_ids), axis=-1)
 
         if (input_ids.flatten() == STOP_SPEECH_TOKEN).all():
