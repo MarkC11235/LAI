@@ -7,6 +7,10 @@ import re
 import httpx
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_INTERNAL_TAG_RE = re.compile(
+    r"\[(?:Coding session|Internal context|Voice turn)[^\]]*\]",
+    re.IGNORECASE,
+)
 _FENCED_CODE_RE = re.compile(r"```[\s\S]*?```")
 _INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]+\)")
@@ -18,6 +22,7 @@ _MULTI_SPACE_RE = re.compile(r"\s+")
 def sanitize_for_speech(text: str) -> str:
     """Clean assistant text so J.A.R.V.I.S. speaks natural prose—never code blocks or reasoning."""
     cleaned = _THINK_RE.sub(" ", text)
+    cleaned = _INTERNAL_TAG_RE.sub(" ", cleaned)
     had_code = bool(_FENCED_CODE_RE.search(cleaned))
     cleaned = _FENCED_CODE_RE.sub(" ", cleaned)
     cleaned = _MD_LINK_RE.sub(r"\1", cleaned)

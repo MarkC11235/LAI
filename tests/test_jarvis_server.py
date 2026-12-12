@@ -78,6 +78,8 @@ def test_voice_sanitizer_strips_code_and_think_blocks():
     raw = "<think>internal thoughts</think>Here is the fix:\n```python\nprint('hi')\n```\nReady, sir."
     assert sanitize_for_speech(raw) == "Here is the fix: Ready, sir."
     assert sanitize_for_speech("```bash\nls\n```") == "I've displayed the code on screen, sir."
+    tagged = "Done, sir.\n[Coding session ses_abc123 (/tmp/oc_test)]"
+    assert sanitize_for_speech(tagged) == "Done, sir."
 
 
 def test_fastapi_auth_and_settings_endpoints(tmp_path: Path):
@@ -114,9 +116,14 @@ def test_fastapi_auth_and_settings_endpoints(tmp_path: Path):
     assert r.status_code == 200
     assert r.json()["default_model"] == "qwen4-35b-c0-low"
 
-    r2 = client.patch("/api/settings", headers=headers, json={"projects_root": "/tmp/my-code"})
+    r2 = client.patch(
+        "/api/settings",
+        headers=headers,
+        json={"projects_root": "/tmp/my-code", "agent_notify_mode": "quiet"},
+    )
     assert r2.status_code == 200
     assert r2.json()["projects_root"] == "/tmp/my-code"
+    assert r2.json()["agent_notify_mode"] == "quiet"
 
     created = client.post("/api/threads", headers=headers, json={"title": "Demo"}).json()
     assert created["title"] == "Demo"
@@ -141,3 +148,181 @@ def test_fastapi_auth_and_settings_endpoints(tmp_path: Path):
     payload = act.json()
     assert payload["summary"]["total_runs"] >= 1
     assert any(m["model_id"] == "qwen4-35b-c0-low" for m in payload["by_model"])
+
+
+def test_read_project_file_and_session_resolution(tmp_path: Path):
+    pytest.importorskip("httpx")
+    from jarvis.server.opencode import OpenCodeClient
+    from jarvis.server.tools import ToolRuntime
+
+    proj_root = tmp_path / "projects"
+    demo = proj_root / "DemoRepo"
+    demo.mkdir(parents=True)
+    (demo / "hello.py").write_text("line1\nline2\nline3\n")
+    (tmp_path / "outside.txt").write_text("secret")
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    db.update_settings({"projects_root": str(proj_root)})
+    thread = db.create_thread("Work")
+    db.upsert_coding_session(
+        opencode_session_id="ses_demo1",
+        title="Refactor parser",
+        project_dir=str(demo),
+        model_id="qwen4-35b-c1",
+        thread_id=thread["id"],
+    )
+
+    cfg = ServerConfig(
+        host="127.0.0.1",
+        port=3100,
+        db_path=tmp_path / "jarvis.db",
+        secret_file=tmp_path / "jarvis.secret",
+        opencode_password_file=tmp_path / "opencode.password",
+        swap_base_url="http://127.0.0.1:1",
+        speaches_url="http://127.0.0.1:1",
+        jarvis_tts_url="http://127.0.0.1:1",
+        chatterbox_url="http://127.0.0.1:1",
+        mcpo_url="http://127.0.0.1:1",
+        opencode_url="http://127.0.0.1:1",
+        ldr_url="http://127.0.0.1:1",
+        webui_url="http://127.0.0.1:1",
+        web_dist_dir=tmp_path / "dist",
+    )
+    rt = ToolRuntime(cfg, db, OpenCodeClient("http://127.0.0.1:1"), TelemetryCollector("http://127.0.0.1:1"))
+
+    # Read slice inside repo
+    res = rt._tool_read_project_file(
+        {"project": "DemoRepo", "path": "hello.py", "start_line": 2, "max_lines": 2},
+    )
+    assert res["start_line"] == 2
+    assert "2: line2" in res["content"]
+    assert "3: line3" in res["content"]
+
+    # Path traversal must be rejected
+    with pytest.raises(ValueError, match="outside the project"):
+        rt._tool_read_project_file({"project": "DemoRepo", "path": "../../outside.txt"})
+
+    # Smart session resolution by thread or project name without explicit session_id
+    sid, pdir, _ = rt._resolve_coding_session({}, thread_id=thread["id"])
+    assert sid == "ses_demo1"
+    assert pdir == str(demo)
+    sid2, _, _ = rt._resolve_coding_session({"project": "demorepo"})
+    assert sid2 == "ses_demo1"
+
+
+def test_coding_session_watcher_emits_permission_and_completion(tmp_path: Path):
+    import asyncio
+
+    pytest.importorskip("httpx")
+    from jarvis.server.chat import _build_api_messages
+    from jarvis.server.watcher import CodingSessionWatcher
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    thread = db.create_thread("Watch Test")
+    db.upsert_coding_session(
+        opencode_session_id="ses_watch1",
+        title="Add caching",
+        project_dir=str(tmp_path / "LAI"),
+        model_id="qwen4-35b-c1",
+        thread_id=thread["id"],
+    )
+
+    class FakeOpenCode:
+        def __init__(self) -> None:
+            self.statuses: dict = {"ses_watch1": {"type": "busy"}}
+            self.permissions: list[dict] = []
+            self.detail: dict = {
+                "session": {"id": "ses_watch1", "title": "Add caching"},
+                "status": {"type": "idle"},
+                "messages": [
+                    {
+                        "info": {"role": "assistant"},
+                        "parts": [{"type": "text", "text": "Implemented LRU cache and all 12 tests pass."}],
+                    },
+                ],
+                "diffs": [{"file": "lai/cache.py", "additions": 30, "deletions": 2}],
+                "permissions": [],
+            }
+
+        async def healthy(self) -> bool:
+            return True
+
+        async def get_all_statuses(self, _dirs) -> dict:
+            return dict(self.statuses)
+
+        async def list_all_permissions(self, _dirs) -> list[dict]:
+            return list(self.permissions)
+
+        async def get_session_detail(self, _sid, directory=None) -> dict:
+            return dict(self.detail)
+
+    class FakeTelemetry:
+        def snapshot(self, *, include_services: bool = False) -> dict:
+            return {"loaded_models": []}
+
+    events: list[tuple[str, dict]] = []
+    cfg = ServerConfig(
+        host="127.0.0.1",
+        port=3100,
+        db_path=tmp_path / "jarvis.db",
+        secret_file=tmp_path / "jarvis.secret",
+        opencode_password_file=tmp_path / "opencode.password",
+        swap_base_url="http://127.0.0.1:1",
+        speaches_url="http://127.0.0.1:1",
+        jarvis_tts_url="http://127.0.0.1:1",
+        chatterbox_url="http://127.0.0.1:1",
+        mcpo_url="http://127.0.0.1:1",
+        opencode_url="http://127.0.0.1:1",
+        ldr_url="http://127.0.0.1:1",
+        webui_url="http://127.0.0.1:1",
+        web_dist_dir=tmp_path / "dist",
+    )
+    oc = FakeOpenCode()
+    watcher = CodingSessionWatcher(
+        config=cfg,
+        db=db,
+        opencode=oc,  # type: ignore[arg-type]
+        telemetry=FakeTelemetry(),  # type: ignore[arg-type]
+        publish=lambda ev, data: events.append((ev, data)),
+    )
+    watcher.mark_dispatched(
+        session_id="ses_watch1",
+        project_dir=str(tmp_path / "LAI"),
+        thread_id=thread["id"],
+        title="Add caching",
+        model_id="qwen4-35b-c1",
+    )
+
+    async def _scenario() -> None:
+        # Tick 1: busy -> records saw_busy=True, no completion yet
+        await watcher.poll_once()
+        assert not any(ev == "coding_session_completed" for ev, _ in events)
+
+        # Tick 2: permission arrives while idle -> emits permission alert once, does NOT complete
+        oc.statuses = {}
+        oc.permissions = [{"id": "perm_1", "sessionID": "ses_watch1", "title": "Run pytest"}]
+        await watcher.poll_once()
+        await watcher.poll_once()
+        perm_events = [d for ev, d in events if ev == "coding_permission_needed"]
+        assert len(perm_events) == 1
+        assert "Run pytest" in perm_events[0]["summary"]
+        assert not any(ev == "coding_session_completed" for ev, _ in events)
+
+        # Tick 3: permission cleared & idle -> emits completion debrief + persists in thread
+        oc.permissions = []
+        await watcher.poll_once()
+        done_events = [d for ev, d in events if ev == "coding_session_completed"]
+        assert len(done_events) == 1
+        assert done_events[0]["session_id"] == "ses_watch1"
+        assert "cache.py" in done_events[0]["summary"]
+
+    asyncio.run(_scenario())
+
+    # Verify proactive debrief was persisted & _build_api_messages injects session_id
+    # only on the latest user turn (never onto assistant turns where the LLM would echo it)
+    msgs = db.list_messages(thread["id"])
+    assert len(msgs) == 2  # permission alert + completion debrief
+    db.add_message(thread["id"], "user", "What changed?")
+    api_msgs = _build_api_messages("system", db.list_messages(thread["id"]), model_supports_vision=False)
+    assert all("ses_watch1" not in str(m["content"]) for m in api_msgs if m["role"] == "assistant")
+    assert "ses_watch1" in str(api_msgs[-1]["content"])

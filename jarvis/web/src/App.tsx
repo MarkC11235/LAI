@@ -45,6 +45,7 @@ const DEFAULT_SETTINGS: JarvisSettings = {
   voice_mode: "ptt",
   sfx_enabled: true,
   auto_open_coding_tab: true,
+  agent_notify_mode: "vocal",
   system_prompt: "",
 };
 
@@ -93,6 +94,8 @@ export function App() {
   const voiceRef = useRef<VoiceEngine | null>(null);
   const activeThreadIdRef = useRef<string | null>(null);
   const rightRailOpenRef = useRef<boolean>(true);
+  const settingsRef = useRef<JarvisSettings>(DEFAULT_SETTINGS);
+  const isStreamingRef = useRef<boolean>(false);
   const creatingThreadRef = useRef<boolean>(false);
   const toastTimerRef = useRef<number | null>(null);
   const sendRef = useRef<(text: string, images?: string[], spoken?: boolean) => Promise<void>>(
@@ -110,6 +113,8 @@ export function App() {
 
   activeThreadIdRef.current = activeThreadId;
   rightRailOpenRef.current = rightRailOpen;
+  settingsRef.current = settings;
+  isStreamingRef.current = isStreaming;
 
   // Bootstrap auth (auto-inject token inside Electron; cookie check on web/phone)
   useEffect(() => {
@@ -259,6 +264,43 @@ export function App() {
             setLastMetrics(msg.meta);
           }
         }
+      } else if (ev === "coding_session_completed" || ev === "coding_permission_needed") {
+        const sid = payload.session_id ? String(payload.session_id) : "";
+        const project = payload.project ? String(payload.project) : "coding session";
+        const summary = payload.summary ? String(payload.summary) : "";
+        const isPerm = ev === "coding_permission_needed";
+        const hasErrors = Boolean(payload.has_errors);
+        if (sid) setFocusedCodingSessionId(sid);
+
+        const mode = settingsRef.current.agent_notify_mode ?? (payload.notify_mode === "quiet" ? "quiet" : "vocal");
+        notify(
+          isPerm
+            ? `Permission needed in ${project}: ${String(payload.title || "approval required")}`
+            : `Coding agent finished in ${project}`,
+          isPerm || hasErrors ? "error" : "ok",
+        );
+
+        if (mode === "vocal") {
+          voiceRef.current?.playSfx(isPerm ? "tool" : "ready");
+          if (summary && !isStreamingRef.current) {
+            voiceRef.current?.speakText(summary);
+          }
+          if (document.hidden && "Notification" in window && Notification.permission === "granted") {
+            try {
+              const n = new Notification(
+                isPerm ? `J.A.R.V.I.S. — Approval needed (${project})` : `J.A.R.V.I.S. — ${project} complete`,
+                { body: summary || "Coding agent updated." },
+              );
+              n.onclick = () => {
+                window.focus();
+                if (sid) setFocusedCodingSessionId(sid);
+                setActiveTab("coding");
+              };
+            } catch {
+              /* ignore notification restrictions */
+            }
+          }
+        }
       }
     });
 
@@ -274,7 +316,7 @@ export function App() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onWake);
     };
-  }, [authenticated, syncFromServer]);
+  }, [authenticated, syncFromServer, notify]);
 
   // Load thread messages whenever thread changes
   useEffect(() => {
@@ -489,6 +531,20 @@ export function App() {
     [handleSaveSettings, notify],
   );
 
+  const handleToggleAgentNotifyMode = useCallback(async () => {
+    const next = (settingsRef.current.agent_notify_mode ?? "vocal") === "vocal" ? "quiet" : "vocal";
+    await handleSaveSettings({ agent_notify_mode: next });
+    if (next === "vocal" && "Notification" in window && Notification.permission === "default") {
+      void Notification.requestPermission().catch(() => {});
+    }
+    notify(
+      next === "vocal"
+        ? "Agent alerts: Vocal (voice debrief + chime)"
+        : "Agent alerts: Quiet (chat + toast only)",
+      "ok",
+    );
+  }, [handleSaveSettings, notify]);
+
   const paletteActions: PaletteAction[] = useMemo(() => {
     const list: PaletteAction[] = [
       { id: "tab-jarvis", label: "Workspace: J.A.R.V.I.S. Comms", category: "Workspace", hint: "Ctrl+1", run: () => switchTab("jarvis") },
@@ -496,6 +552,8 @@ export function App() {
       { id: "tab-systems", label: "Workspace: Systems & Token Stats (llama-swap)", category: "Workspace", hint: "Ctrl+3", run: () => switchTab("systems") },
       { id: "voice-ptt", label: "Voice Mode: Push-to-Talk (Hold)", category: "Voice", run: () => void handleSaveSettings({ voice_mode: "ptt" }) },
       { id: "voice-toggle", label: "Voice Mode: Toggle (Tap On/Off)", category: "Voice", run: () => void handleSaveSettings({ voice_mode: "toggle" }) },
+      { id: "alerts-vocal", label: "Agent Alerts: Vocal (Speak Debrief + Chime)", category: "Agents", run: () => void handleSaveSettings({ agent_notify_mode: "vocal" }) },
+      { id: "alerts-quiet", label: "Agent Alerts: Quiet (Chat + Toast Only)", category: "Agents", run: () => void handleSaveSettings({ agent_notify_mode: "quiet" }) },
       {
         id: "unload-all",
         label: "Free All GPU VRAM (Unload Models)",
@@ -766,6 +824,7 @@ export function App() {
               onInterruptSpeech={() => voiceRef.current?.interruptSpeech()}
               onChangeVoiceMode={(mode: VoiceMode) => void handleSaveSettings({ voice_mode: mode })}
               onToggleTts={() => void handleSaveSettings({ tts_enabled: !settings.tts_enabled })}
+              onToggleAgentNotifyMode={() => void handleToggleAgentNotifyMode()}
               onInspectCodingSession={(sid) => {
                 setFocusedCodingSessionId(sid);
                 switchTab("coding");

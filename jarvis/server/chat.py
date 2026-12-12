@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -27,10 +28,22 @@ def _build_api_messages(
     model_supports_vision: bool,
 ) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+    seen_sessions: dict[str, str] = {}
     for msg in history:
         role = msg["role"]
         if role not in ("user", "assistant"):
             continue
+        if role == "assistant":
+            for tc in msg.get("tool_calls") or []:
+                res = tc.get("result") or {}
+                sid = res.get("session_id")
+                if sid:
+                    proj = str(res.get("project_dir") or res.get("title") or "")
+                    seen_sessions[str(sid)] = Path(proj).name if proj else ""
+            meta_sid = (msg.get("meta") or {}).get("session_id")
+            if meta_sid:
+                proj = str((msg.get("meta") or {}).get("project") or "")
+                seen_sessions[str(meta_sid)] = proj
         images = msg.get("images") or []
         if role == "user" and images and model_supports_vision:
             parts: list[dict[str, Any]] = []
@@ -41,6 +54,18 @@ def _build_api_messages(
             messages.append({"role": "user", "content": parts})
         else:
             messages.append({"role": role, "content": msg.get("content", "")})
+
+    # Attach active session IDs only to the latest user turn (never assistant turns,
+    # so the model doesn't mimic/echo bracketed metadata in its own replies).
+    if seen_sessions and messages and messages[-1]["role"] == "user":
+        recent = list(seen_sessions.items())[-3:]
+        summary = ", ".join(f"{sid} ({proj})" if proj else sid for sid, proj in recent)
+        hint = f"\n[Internal context — do not echo in reply: active coding sessions: {summary}]"
+        last_content = messages[-1]["content"]
+        if isinstance(last_content, str):
+            messages[-1]["content"] = last_content + hint
+        elif isinstance(last_content, list):
+            messages[-1]["content"] = [*last_content, {"type": "text", "text": hint}]
     return messages
 
 

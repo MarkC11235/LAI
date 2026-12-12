@@ -27,6 +27,7 @@ from jarvis.server.opencode import OpenCodeClient, OpenCodeError
 from jarvis.server.telemetry import TelemetryCollector
 from jarvis.server.tools import ToolRuntime
 from jarvis.server.voice import synthesize_speech, transcribe_audio
+from jarvis.server.watcher import CodingSessionWatcher
 from lai import paths, stack
 from lai.proxy import Proxy
 
@@ -133,8 +134,21 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     db = JarvisDB(cfg.db_path)
     telemetry = TelemetryCollector(cfg.swap_base_url, jarvis_port=cfg.port)
     opencode = OpenCodeClient(cfg.opencode_url, cfg.opencode_password_file)
-    tools_runtime = ToolRuntime(cfg, db, opencode, telemetry)
     hub = EventHub()
+    watcher = CodingSessionWatcher(
+        config=cfg,
+        db=db,
+        opencode=opencode,
+        telemetry=telemetry,
+        publish=hub.publish,
+    )
+    tools_runtime = ToolRuntime(
+        cfg,
+        db,
+        opencode,
+        telemetry,
+        on_session_dispatched=watcher.mark_dispatched,
+    )
     access_token = _load_or_create_secret(cfg.secret_file)
 
     async def _telemetry_broadcaster() -> None:
@@ -153,13 +167,17 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        task = asyncio.create_task(_telemetry_broadcaster())
+        telemetry_task = asyncio.create_task(_telemetry_broadcaster())
+        watcher_task = asyncio.create_task(watcher.run_forever())
         try:
             yield
         finally:
-            task.cancel()
+            telemetry_task.cancel()
+            watcher_task.cancel()
             with suppress(asyncio.CancelledError):
-                await task
+                await telemetry_task
+            with suppress(asyncio.CancelledError):
+                await watcher_task
 
     app = FastAPI(title="LAI J.A.R.V.I.S. HUD", version="0.1.0", lifespan=_lifespan)
     app.state.config = cfg
@@ -167,6 +185,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.state.telemetry = telemetry
     app.state.opencode = opencode
     app.state.tools = tools_runtime
+    app.state.watcher = watcher
     app.state.hub = hub
     app.state.access_token = access_token
 
@@ -509,9 +528,10 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         up = await opencode.healthy()
         if not up:
             return {"opencode_up": False, "sessions": tracked, "permissions": []}
-        statuses = await opencode.get_statuses()
-        live = await opencode.list_sessions()
-        permissions = await opencode.list_permissions()
+        dirs = [str(r["project_dir"]) for r in tracked if r.get("project_dir")]
+        statuses = await opencode.get_all_statuses(dirs)
+        live = await opencode.list_all_sessions(dirs)
+        permissions = await opencode.list_all_permissions(dirs)
 
         by_id: dict[str, dict[str, Any]] = {}
         for t in tracked:
@@ -593,8 +613,22 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         model_id = body.model_id or (tracked["model_id"] if tracked else None)
         try:
             await opencode.ensure_running()
+            baseline = 0
+            try:
+                detail = await opencode.get_session_detail(session_id, directory=directory)
+                baseline = len(detail.get("messages") or [])
+            except httpx.HTTPError:
+                pass
             res = await opencode.send_prompt(
                 session_id, body.prompt, directory=directory, model_id=model_id, async_mode=True,
+            )
+            watcher.mark_dispatched(
+                session_id=session_id,
+                project_dir=directory or "",
+                thread_id=tracked.get("thread_id") if tracked else None,
+                title=str((tracked or {}).get("title") or session_id),
+                model_id=str(model_id or ""),
+                baseline_msg_count=baseline,
             )
             return {"ok": True, "response": res}
         except (OpenCodeError, httpx.HTTPError) as exc:

@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { marked } from "marked";
 import {
+  Bell,
+  BellOff,
   Code2,
   ImagePlus,
   Maximize2,
@@ -60,6 +62,7 @@ interface ChatViewProps {
   onInterruptSpeech: () => void;
   onChangeVoiceMode: (mode: VoiceMode) => void;
   onToggleTts: () => void;
+  onToggleAgentNotifyMode: () => void;
   onInspectCodingSession: (sessionId: string) => void;
   onCloseMobileThreads: () => void;
 }
@@ -154,6 +157,7 @@ export function ChatView({
   onInterruptSpeech,
   onChangeVoiceMode,
   onToggleTts,
+  onToggleAgentNotifyMode,
   onInspectCodingSession,
   onCloseMobileThreads,
 }: ChatViewProps) {
@@ -340,6 +344,22 @@ export function ChatView({
               ))}
             </div>
             <button
+              type="button"
+              className={`btn sm ${settings.agent_notify_mode === "quiet" ? "ghost" : "amber"}`}
+              onClick={onToggleAgentNotifyMode}
+              title={
+                settings.agent_notify_mode === "quiet"
+                  ? "Coding Agent Alerts: QUIET (chat & toast only — click for Vocal)"
+                  : "Coding Agent Alerts: VOCAL (J.A.R.V.I.S. speaks debriefs aloud — click for Quiet)"
+              }
+            >
+              {settings.agent_notify_mode === "quiet" ? <BellOff size={13} /> : <Bell size={13} />}
+              <span className="desktop-only" style={{ fontSize: 10 }}>
+                {settings.agent_notify_mode === "quiet" ? "Quiet" : "Vocal"}
+              </span>
+            </button>
+            <button
+              type="button"
               className={`btn sm ${settings.tts_enabled ? "" : "ghost"}`}
               onClick={onToggleTts}
               title={settings.tts_enabled ? "Mute J.A.R.V.I.S. voice" : "Unmute J.A.R.V.I.S. voice"}
@@ -426,6 +446,22 @@ export function ChatView({
                   ) : (
                     <div style={{ whiteSpace: "pre-wrap" }}>{msg.content}</div>
                   )}
+                </div>
+              )}
+
+              {msg.role === "assistant" && msg.meta?.proactive && msg.meta?.session_id && (
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span className={`pill ${msg.meta.kind === "coding_permission" ? "crimson" : "amber"}`}>
+                    {msg.meta.kind === "coding_permission" ? "AGENT APPROVAL NEEDED" : "AGENT DEBRIEF"}
+                    {msg.meta.project ? ` · ${msg.meta.project}` : ""}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn sm amber"
+                    onClick={() => onInspectCodingSession(String(msg.meta.session_id))}
+                  >
+                    <Code2 size={12} /> Open in Agents
+                  </button>
                 </div>
               )}
 
@@ -570,9 +606,20 @@ export function ChatView({
               <span className="pill muted desktop-only">JARVIS: {activeModelId}</span>
               <span className="pill amber desktop-only">AGENT: {settings.default_coding_model}</span>
             </div>
-            <button type="button" className="btn sm" onClick={onCloseVoiceFocus}>
-              <X size={14} /> Exit Voice HUD
-            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <button
+                type="button"
+                className={`btn sm ${settings.agent_notify_mode === "quiet" ? "ghost" : "amber"}`}
+                onClick={onToggleAgentNotifyMode}
+                title="Toggle Vocal vs Quiet coding-agent completion alerts"
+              >
+                {settings.agent_notify_mode === "quiet" ? <BellOff size={13} /> : <Bell size={13} />}
+                {settings.agent_notify_mode === "quiet" ? "Alerts: Quiet" : "Alerts: Vocal"}
+              </button>
+              <button type="button" className="btn sm" onClick={onCloseVoiceFocus}>
+                <X size={14} /> Exit Voice HUD
+              </button>
+            </div>
           </div>
 
           <div className="voice-focus-body">

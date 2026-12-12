@@ -8,6 +8,8 @@ export type CoreState =
 
 export type VoiceMode = "ptt" | "toggle";
 
+export type AgentNotifyMode = "vocal" | "quiet";
+
 export type WorkspaceTab = "jarvis" | "coding" | "systems";
 
 export interface JarvisSettings {
@@ -21,6 +23,7 @@ export interface JarvisSettings {
   voice_mode: VoiceMode;
   sfx_enabled: boolean;
   auto_open_coding_tab: boolean;
+  agent_notify_mode: AgentNotifyMode;
   system_prompt: string;
 }
 
@@ -115,6 +118,15 @@ export interface ChatMetrics {
   elapsed_s: number;
 }
 
+export interface ChatMessageMeta extends Partial<ChatMetrics> {
+  proactive?: boolean;
+  kind?: string;
+  session_id?: string;
+  permission_id?: string;
+  project?: string;
+  changed_files?: string[];
+}
+
 export interface ChatMessage {
   id: string;
   thread_id: string;
@@ -123,7 +135,7 @@ export interface ChatMessage {
   reasoning: string;
   tool_calls: ToolCallRecord[];
   images: string[];
-  meta: Partial<ChatMetrics>;
+  meta: ChatMessageMeta;
   created_at: number;
 }
 

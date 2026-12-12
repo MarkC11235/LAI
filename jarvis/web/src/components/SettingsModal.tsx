@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { X } from "lucide-react";
-import type { JarvisSettings, RegistryModel, VoiceMode } from "../types";
+import type { AgentNotifyMode, JarvisSettings, RegistryModel, VoiceMode } from "../types";
 
 interface SettingsModalProps {
   settings: JarvisSettings;
@@ -120,6 +120,20 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
                 <option value="kokoro:bm_lewis">Kokoro · Lewis (British Male · :8001)</option>
               </select>
             </div>
+          </div>
+
+          <div>
+            <label className="hud-label" style={{ marginBottom: 4 }}>
+              Coding Agent Completion Alerts
+            </label>
+            <select
+              className="select"
+              value={form.agent_notify_mode ?? "vocal"}
+              onChange={(e) => setForm({ ...form, agent_notify_mode: e.target.value as AgentNotifyMode })}
+            >
+              <option value="vocal">Vocal — Post debrief in chat, chime &amp; speak aloud</option>
+              <option value="quiet">Quiet — Post debrief in chat &amp; HUD toast only</option>
+            </select>
           </div>
 
           <div style={{ display: "flex", gap: 16, flexWrap: "wrap", fontSize: 12 }}>

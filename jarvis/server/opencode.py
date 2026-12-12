@@ -122,6 +122,25 @@ class OpenCodeClient:
             data = resp.json()
             return data if isinstance(data, list) else []
 
+    async def list_all_sessions(self, directories: list[str | None]) -> list[dict[str, Any]]:
+        """Query /session across OpenCode's default dir plus all tracked project dirs."""
+        unique_dirs = list(dict.fromkeys([None, *directories]))
+
+        async def _fetch(d: str | None) -> list[dict[str, Any]]:
+            try:
+                return await self.list_sessions(d)
+            except httpx.HTTPError:
+                return []
+
+        results = await asyncio.gather(*(_fetch(d) for d in unique_dirs))
+        by_id: dict[str, dict[str, Any]] = {}
+        for batch in results:
+            for item in batch:
+                sid = str(item.get("id") or "")
+                if sid and sid not in by_id:
+                    by_id[sid] = item
+        return list(by_id.values())
+
     async def get_statuses(self, directory: str | None = None) -> dict[str, Any]:
         try:
             async with self._client(timeout=6.0) as client:
@@ -132,6 +151,21 @@ class OpenCodeClient:
         except httpx.HTTPError:
             pass
         return {}
+
+    async def get_all_statuses(self, directories: list[str | None]) -> dict[str, Any]:
+        """Merge /session/status across default + every tracked project directory."""
+        unique_dirs = list(dict.fromkeys([None, *directories]))
+        results = await asyncio.gather(*(self.get_statuses(d) for d in unique_dirs))
+        merged: dict[str, Any] = {}
+        for batch in results:
+            for sid, status in batch.items():
+                # Prefer an active (non-idle) status if another directory reported idle
+                prev = merged.get(sid)
+                prev_type = (prev or {}).get("type") if isinstance(prev, dict) else None
+                curr_type = status.get("type") if isinstance(status, dict) else None
+                if sid not in merged or (prev_type in (None, "idle") and curr_type not in (None, "idle")):
+                    merged[sid] = status
+        return merged
 
     async def create_session(self, directory: str, title: str | None = None) -> dict[str, Any]:
         body: dict[str, Any] = {}
@@ -230,6 +264,18 @@ class OpenCodeClient:
         except httpx.HTTPError:
             pass
         return []
+
+    async def list_all_permissions(self, directories: list[str | None]) -> list[dict[str, Any]]:
+        """Merge pending /permission prompts across default + tracked project directories."""
+        unique_dirs = list(dict.fromkeys([None, *directories]))
+        results = await asyncio.gather(*(self.list_permissions(d) for d in unique_dirs))
+        by_id: dict[str, dict[str, Any]] = {}
+        for batch in results:
+            for perm in batch:
+                pid = str(perm.get("id") or "")
+                if pid and pid not in by_id:
+                    by_id[pid] = perm
+        return list(by_id.values())
 
     async def reply_permission(
         self,

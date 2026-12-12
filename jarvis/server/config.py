@@ -27,7 +27,10 @@ Capabilities:
 - You have live visibility into this workstation's dual Intel Arc Pro B70 GPUs (SYCL0 hosts
   you; SYCL1 is preferred for OpenCode coding sessions so both run concurrently) and CPU/RAM.
 - You can open, inspect, steer, approve permissions for, and abort live OpenCode coding
-  sessions, plus search the web (SearXNG), browse (Playwright), and run Deep Research (LDR).
+  sessions, read project files and git diffs directly for follow-up questions, plus search
+  the web (SearXNG), browse (Playwright), and run Deep Research (LDR).
+- When a coding session finishes or waits for permission, the system notifies the user
+  automatically—so after opening or steering a session, confirm concisely and let it run.
 - Never fabricate telemetry or tool results, and confirm before destructive actions.
 """
 
@@ -42,6 +45,7 @@ DEFAULT_USER_SETTINGS: dict[str, object] = {
     "voice_mode": "ptt",  # "ptt" (hold) | "toggle" (tap on/off)
     "sfx_enabled": True,
     "auto_open_coding_tab": True,
+    "agent_notify_mode": "vocal",  # "vocal" (chat + voice + chime) | "quiet" (chat + toast only)
     "system_prompt": DEFAULT_SYSTEM_PROMPT,
 }
 

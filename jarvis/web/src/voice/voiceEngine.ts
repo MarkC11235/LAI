@@ -275,6 +275,15 @@ export class VoiceEngine {
     if (rem) this.enqueueSentence(rem);
   }
 
+  /** Speak a standalone proactive notification (e.g. coding session debrief) without interrupting mic capture. */
+  speakText(text: string): void {
+    if (!this.ttsEnabled || this.isListening) return;
+    const cleaned = text.replace(/```[\s\S]*?```/g, "").trim();
+    if (!cleaned) return;
+    this.feedStreamDelta(cleaned);
+    this.flushStream();
+  }
+
   private fetchSentence(sentence: string): Promise<ArrayBuffer | null> {
     return api
       .synthesize(sentence, this.ttsEngine, this.ttsVoice)
