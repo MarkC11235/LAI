@@ -159,6 +159,34 @@ systemctl --user enable --now lai-mcpo
 
 ## Deferred hardening & follow-ups (TODO)
 
+- [ ] **Stop the host running code an `ai-box` agent can change (highest priority):**
+  ai-box mounts `~/projects/LAI` read-write, and the host runs its services
+  straight from that tree. Anything an agent writes there runs on the host at the
+  next restart, unreviewed, and with full access to your account. The routes git
+  doesn't show are the dangerous ones: `.venv-{jarvis,mcpo,ldr}`, `gen/*.sh`
+  (llama-swap runs them), `jarvis/web/dist` (the HUD your browser loads),
+  `jarvis/{web,desktop}/node_modules` (Vite, Electron), `__pycache__/*.pyc`
+  (loaded instead of the `.py` when timestamps match), and `.git/hooks`. A
+  hijacked agent (malicious npm/pip install script, prompt injection) could get
+  full host access this way, which undoes the ai-box network isolation (tailnet
+  egress was blocked 2026-12-12). Options considered, not yet chosen:
+  1. **Deploy clone (recommended):** host services run from a host-only clone
+     (e.g. `~/.local/share/lai/app`). A host-side `lai deploy` fast-forwards it to
+     committed `main` and rebuilds venvs and the web UI there, so only reviewed
+     commits go live. Agents in ai-box can still build and test, but their builds
+     no longer reach the live HUD.
+  2. **Read-only masks in ai-box:** mount those paths read-only or hide them in
+     the container. Code edits an agent hasn't committed still go live on restart.
+  3. **Move artifacts out** of the repo to a host-only state dir. Tracked code
+     and `node_modules` stay exposed.
+
+  Until then: on the host run `git config --global core.hooksPath ~/.config/git/hooks`,
+  and check `git status --ignored` before restarting services after agent work.
+  An audit from inside ai-box on 2026-12-12 found nothing planted: no git hooks
+  or config tricks; venv files matched their RECORD hashes; every `.pyc` Python
+  or pytest would load matched a fresh compile; `gen/` matched
+  `lai gen --dry-run`; `node_modules` matched a clean `npm ci` of the lockfiles
+  (with Electron's official download); `jarvis/web/dist` matched a clean build of HEAD.
 - [ ] **Add `llama-swap` `apiKeys` authentication (defense-in-depth):**
   Generate a key in `~/.config/lai/llama-swap.key` (`chmod 600`), emit `apiKeys`
   in `gen/llama-swap.yaml`, and pass the Bearer token in `lai/proxy.py`,
