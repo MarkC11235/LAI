@@ -8,8 +8,14 @@ Step labels mark what is specific to this machine, so the guide can be adapted:
 **[UNIVERSAL]** any Intel discrete GPU · **[OS]** Ubuntu 26.04 · **[GPU]**
 Battlemage · **[COUNT]** two GPUs · **[PLATFORM]** consumer AM5 board.
 
-The Local Deep Research and SearXNG layer is optional and set up separately in
-[deep-research.md](deep-research.md).
+## Fresh-machine order at a glance
+
+1. **Firmware & OS prerequisites** (§1–§2): ReBAR, XMP, `xe` driver, Intel compute runtime, `render`/`video` groups, base packages (Docker, Node/npm, Python venv).
+2. **SYCL toolchain & inference engine** (§3–§5): Intel oneAPI, `llama.cpp` SYCL build, `llama-swap`.
+3. **Models & LAI core** (§6–§7): download GGUF weights, clone `~/projects/LAI`, `lai check && lai gen && lai service && lai smoke`.
+4. **Clients & MCP tools** (§9): install `opencode`, `mcp-searxng`, and `@playwright/mcp` (+ Chromium).
+5. **Companion services** (§10): `searxng/settings.yml` → Compose stack (`06-migrate-to-compose.sh`) → J.A.R.V.I.S. Piper TTS (`09-setup-jarvis-tts.sh`) → `.venv-ldr` → `mcpo` (`07-install-mcpo.sh`).
+6. **J.A.R.V.I.S. HUD, hotkeys & Tailscale** (§11): `10-install-jarvis.sh` → `11-apparmor-jarvis-electron.sh` → `08-bind-hotkeys.sh` → optional `03`/`05` Tailscale Serve.
 
 ---
 
@@ -47,7 +53,7 @@ The B70 is 230 W TBP (160–290 W configurable). Two cards and a Ryzen 9 need a
 
 ---
 
-## 2. Drivers and runtime
+## 2. Drivers, runtime, and base packages
 
 ### 2.1 Kernel driver: nothing to install **[OS]** **[GPU]**
 
@@ -75,11 +81,25 @@ sudo apt install -y libze-intel-gpu1 libze1 intel-metrics-discovery \
                     intel-opencl-icd clinfo intel-gsc libze-dev intel-ocloc
 ```
 
-### 2.3 Permissions **[UNIVERSAL]**
+### 2.3 Base packages for the full stack **[OS]**
+
+LAI's core CLI is stdlib-only, but the build, companion containers, MCP servers,
+and J.A.R.V.I.S. HUD need these host tools:
+
+```bash
+sudo apt install -y git curl cmake build-essential python3-venv \
+                    docker.io docker-compose-v2 nodejs npm
+```
+
+*(Install `xpu-smi` too if you want GPU telemetry in J.A.R.V.I.S. and for
+debugging hangs. For downloading weights in §6, install the Hugging Face CLI
+and fast transfer helper, e.g. `pipx install huggingface_hub` + `hf_transfer`.)*
+
+### 2.4 Permissions **[UNIVERSAL]**
 
 ```bash
 sudo gpasswd -a "$USER" render
-sudo usermod -aG video "$USER"
+sudo usermod -aG video,docker "$USER"
 ```
 
 **Log out and back in.** `newgrp render` only patches one shell, and when
@@ -88,6 +108,7 @@ like a silent failure.
 
 ```bash
 clinfo -l        # two Intel devices
+docker ps        # succeeds without sudo
 ```
 
 If `sudo clinfo -l` lists both cards and plain `clinfo -l` lists nothing, the
@@ -154,17 +175,30 @@ failed validation when its version didn't match the source.
 `GGML_SYCL_DEVICE_ARCH=bmg` compiles kernels ahead of time for Battlemage
 **[GPU]**; without it the first start of every model spends minutes JIT
 compiling. `GGML_SYCL_F16` changes kernels at compile time, so toggling it
-needs a full rebuild. The build directory name is what
-`Settings.llama_server` in `models.py` points at; building into a new directory
-keeps the previous build as a rollback ([operations](operations.md#rebuilding-llamacpp)).
+needs a full rebuild.
+
+`Settings.llama_server` in `models.py` points at `~/llama.cpp-bin/llama-server`
+(symlink `ln -s ~/llama.cpp/build-new/bin ~/llama.cpp-bin`, or edit
+`Settings.llama_server` directly). Building into a new directory keeps the
+previous build as a rollback ([operations](operations.md#rebuilding-llamacpp)).
+
+> **Note on local Qwen4 patches (`~/llama.cpp-qwen4`):** The `qwen4-35b-*`
+> entries in `models.py` currently override `llama_server` to a local patched
+> build (`~/llama.cpp-qwen4/build-host/bin/llama-server`, based on b12973 with
+> a local PLE-conv fix and SYCL `TOP_K_MASK` kernel; see
+> [findings.md](findings.md)). Those patches are **local-only and not pushed
+> upstream**. On a fresh machine, remove the per-model `llama_server=` override
+> in `models.py` to use your shared upstream `llama.cpp` build (and if upstream
+> still hits the SYCL ubatch ≥ 1024 crash on Qwen4, set `ubatch=1016` until
+> fixed upstream).
 
 ```bash
 ./build-new/bin/llama-server --version                       # prints "version: NNNNN"
 ZES_ENABLE_SYSMAN=1 ./build-new/bin/llama-cli --list-devices  # SYCL0 and SYCL1, ~31.5 and ~32.6 GiB free
 ```
 
-Qwen3.8 Flash-Next (architecture `qwen4exp`) needs build b10664 or newer;
-`lai check` enforces that.
+Qwen3.8 Flash-Next (architecture `qwen4exp`) needs build b10664 or newer
+(`lai check` enforces that); Qwen4-35B-A3B needs b12973+ (PR #33626).
 
 ---
 
@@ -195,8 +229,13 @@ for one quantization, never a whole repository:
 
 ```bash
 export HF_HUB_ENABLE_HF_TRANSFER=1
-hf download unsloth/Qwen3.8-27B-GGUF --local-dir ~/models/Qwen3.8-27B --include "*UD-Q5_K_XL*"
-hf download unsloth/Qwen3.8-27B-GGUF --local-dir ~/models/Qwen3.8-27B --include "*mmproj-F16*"
+
+# Default coding & J.A.R.V.I.S. model (Qwen4-35B-A3B, 2 shards + vision projector)
+hf download unsloth/Qwen4-35B-A3B-GGUF --local-dir ~/models/Qwen4-35B-A3B --include "*UD-Q4_K_XL*"
+hf download unsloth/Qwen4-35B-A3B-GGUF --local-dir ~/models/Qwen4-35B-A3B --include "*mmproj-F16*"
+
+# Lightweight SYCL0 fallback (Nanbeige4.3-3B)
+hf download Nanbeige/Nanbeige4.3-3B-GGUF --local-dir ~/models/Nanbeige4.3-3B --include "*Q8_0*"
 ```
 
 Separate calls for weights and projector, so one failure doesn't discard the
@@ -204,20 +243,21 @@ other. One `--include` per pattern: several values after a single flag are
 ignored with `Ignoring --include since filenames set`. If a download fetches
 zero files, the pattern didn't match; list the repository's files first.
 
-The registry expects:
+The active registry in `models.py` expects:
 
 | Directory under `~/models` | Used by |
 |---|---|
-| `Qwen3.8-27B/` (UD-Q5_K_XL + `mmproj-F16.gguf`) | `qwen38-27b-*` |
-| `Qwen3.8-Flash-Next/UD-IQ3_XXS/` (3 shards) + `Qwen3.8-Flash-Next/mmproj-F16.gguf` | `qwen38-flash-next-*` |
-| `Qwen3.6-35B-A3B-MTP/UD-Q4_K_XL/` | `qwen36-moe-c1-mtp` |
-| `Qwen3.8-27B-GPTQ-Int4-MTP/` (safetensors, SergiioB's checkpoint, rev `9d189a60`) | `qwen38-vllm` |
+| `Qwen4-35B-A3B/UD-Q4_K_XL/` (2 shards) + `Qwen4-35B-A3B/mmproj-F16.gguf` | `qwen4-35b-c0*`, `qwen4-35b-c1*` (defaults) |
+| `Qwen3.8-Flash-Next/UD-IQ3_XXS/` (3 shards) + `Qwen3.8-Flash-Next/mmproj-F16.gguf` | `qwen38-flash-next-*` (both cards + host RAM) |
+| `Nanbeige4.3-3B/Nanbeige4.3-3B-Q8_0.gguf` | `nanbeige43-3b-c0` |
 
-Use Unsloth `UD-*` quantizations of Qwen3.8: the plain quants shipped a chat
-template that throws `System message must be at the beginning`, and opencode
-always sends a system message. A split GGUF whose first shard is only a few MB
-is normal. The `ggml-vocab-*.gguf` files inside the llama.cpp repository are
-tokenizer test fixtures with no weights.
+*(Optional / disabled in `models.py`: `Inkling-2-Mini/` for `inkling2-mini-c1`.)*
+
+Use Unsloth `UD-*` quantizations of Qwen3.8/Qwen4: earlier plain quants shipped
+a chat template that throws `System message must be at the beginning`, and
+opencode always sends a system message. A split GGUF whose first shard is only
+a few MB is normal. The `ggml-vocab-*.gguf` files inside the llama.cpp
+repository are tokenizer test fixtures with no weights.
 
 `lai ls` shows `--` in the FILE column for anything missing.
 
@@ -225,11 +265,15 @@ tokenizer test fixtures with no weights.
 
 ## 7. LAI
 
-```bash
-git clone <this repo> ~/projects/lai
-ln -s ~/projects/lai/bin/lai ~/bin/lai
+Clone into `~/projects/LAI` (the `host-setup/` scripts and docs use this path;
+LAI itself resolves its repo root dynamically):
 
-cd ~/projects/lai
+```bash
+mkdir -p ~/projects ~/bin
+git clone <this repo> ~/projects/LAI
+ln -s ~/projects/LAI/bin/lai ~/bin/lai
+
+cd ~/projects/LAI
 $EDITOR models.py          # Settings: llama_server path, card sizes, default model
 lai check                  # every FAIL must be fixed; NOTEs are advisory
 lai gen                    # writes gen/*, backs up and installs ~/.config/opencode/opencode.json
@@ -244,37 +288,31 @@ sudo loginctl enable-linger "$USER"
 lai status                 # up, http://127.0.0.1:9090 (systemd --user)
 ```
 
-Prove the whole path on the fastest-loading model, then on each model you
-intend to use:
+Prove the whole path on your default coding model (or `nanbeige43-3b-c0` first
+for a quick check), then on each model you intend to use:
 
 ```bash
-lai smoke qwen36-moe-c1-mtp
+lai smoke qwen4-35b-c1
 ```
 
 ---
 
-## 8. vLLM engine (for `qwen38-vllm`) **[GPU]**
+## 8. vLLM engine (optional) **[GPU]**
 
-vLLM runs in Docker, launched by llama-swap through `gen/vllm-qwen38-vllm.sh`.
-It needs:
+No vLLM model is currently enabled in `models.py`. If you re-add a vLLM entry
+(e.g. `qwen38-vllm`), it runs in Docker via `gen/vllm-<id>.sh` and needs:
 
-1. **Docker Engine**, with your user in the `docker` group. llama-swap runs the
-   launcher as your user under systemd, so `docker ps` must work without sudo.
-2. **The pinned image.** The digest is in the launcher in `models.py`; pull it
-   once so the first load isn't a multi-GB download inside a health-check
-   timeout:
-   ```bash
-   docker pull "$(grep -o 'vllm/vllm-openai-xpu@sha256:[0-9a-f]*' models.py)"
-   ```
-3. **The MTP patches** in `vendor/vllm-xpu-mtp/`; see [its README](../vendor/vllm-xpu-mtp/README.md).
-   The launcher refuses to start without them.
+1. **Docker Engine**, with your user in the `docker` group (§2.4).
+2. **The pinned image.** Pull the digest named in the model's `launcher` before
+   first load so it doesn't time out inside llama-swap's health check.
+3. **The MTP patches** in `vendor/vllm-xpu-mtp/`; see
+   [its README](../vendor/vllm-xpu-mtp/README.md).
 4. **A compile cache directory:** `mkdir -p ~/.cache/vllm-xpu`. Without it every
    start recompiles (~93 s instead of ~12.7 s).
 
-Then `lai smoke qwen38-vllm`, and confirm in `lai logs` that the startup log
-contains `XPUwNa16LinearKernel for AutoGPTQLinearMethod` (the integer XMX path)
-and a populated `speculative_config=` (MTP is live). Without the first, the
-server works at half speed and reports no error.
+Confirm in `lai logs` that the startup log contains
+`XPUwNa16LinearKernel for AutoGPTQLinearMethod` (the integer XMX path) and a
+populated `speculative_config=` (MTP is live).
 
 ---
 
@@ -283,16 +321,23 @@ server works at half speed and reports no error.
 Install opencode per its documentation. LAI owns the global config: `lai gen`
 writes `~/.config/opencode/opencode.json` with one provider (`llamacpp`) pointed
 at `http://127.0.0.1:9090/v1`, one model entry per enabled registry model, and
-whatever is in `Settings.opencode_extra` (the SearXNG MCP server and the
-`webfetch` override). Never edit the installed file; `lai gen` replaces it
-(keeping a timestamped backup when it differs).
+everything in `Settings.opencode_extra` (`searxng`, `playwright`, and `ldr` MCP
+servers, plus the `webfetch` override). Never edit the installed file; `lai gen`
+replaces it (keeping a timestamped backup when it differs).
 
-Web search needs the MCP server installed at the path `models.py` names:
+Install the Node-based MCP servers at the `~/.npm-global` paths `models.py`
+names (and install `.venv-ldr` in §10 for the `ldr` MCP server):
 
 ```bash
 npm config set prefix ~/.npm-global
-npm install -g mcp-searxng
-opencode mcp list          # searxng: connected
+npm install -g mcp-searxng @playwright/mcp
+node ~/.npm-global/lib/node_modules/@playwright/mcp/node_modules/playwright/cli.js install chromium
+```
+
+Verify after §10 (once `.venv-ldr` and SearXNG are up):
+
+```bash
+opencode mcp list          # searxng, playwright, ldr
 ```
 
 Personal instructions for the model go in `~/.config/opencode/AGENTS.md`,
@@ -301,6 +346,74 @@ which LAI does not touch. Include a section telling the model when to use
 
 Switch models inside opencode with `/models`. Restart opencode only after
 `lai gen` adds a model.
+
+---
+
+## 10. Companion stack (Docker Compose, TTS, Deep Research, mcpo)
+
+Run these in order — each script checks prerequisites created by the previous one:
+
+1. **Create `searxng/settings.yml`** (gitignored, holds a generated secret).
+   Follow the SearXNG config block in [deep-research.md](deep-research.md#searxng)
+   (you don't need the standalone `docker run` command — Compose starts it next).
+2. **Bring up the Compose stack** (SearXNG `:8888`, Speaches CPU STT/TTS `:8001`,
+   Open WebUI `:3000`; generates `~/.config/lai/open-webui.secret`):
+   ```bash
+   bash ~/projects/LAI/host-setup/06-migrate-to-compose.sh
+   ```
+3. **Install J.A.R.V.I.S. Piper TTS** (downloads ONNX voices into `tts/voices/`
+   and starts `jarvis-tts` on `:8003`):
+   ```bash
+   bash ~/projects/LAI/host-setup/09-setup-jarvis-tts.sh
+   ```
+   *(Optional: the `chatterbox` profile in `compose.yaml` on `:8004` expects a
+   gitignored reference clip at `tts/voices/jarvis_ref.wav` that you supply
+   yourself.)*
+4. **Install Local Deep Research** in `.venv-ldr` (also powers the `ldr` MCP
+   server in OpenCode and Open WebUI; details in
+   [deep-research.md](deep-research.md#local-deep-research)):
+   ```bash
+   cd ~/projects/LAI
+   python3 -m venv .venv-ldr
+   .venv-ldr/bin/pip install local-deep-research
+   ```
+5. **Install `mcpo`** (bridges `searxng`, `playwright`, and `ldr` MCP tools to
+   Open WebUI on `:8002`):
+   ```bash
+   bash ~/projects/LAI/host-setup/07-install-mcpo.sh
+   lai check && lai gen
+   lai mcpo --install-service
+   ```
+
+---
+
+## 11. J.A.R.V.I.S. HUD, hotkeys, and remote access
+
+1. **Install the J.A.R.V.I.S. HUD** (`.venv-jarvis`, React PWA build, Electron
+   desktop shell, and `lai-jarvis.service` on `:3100`):
+   ```bash
+   bash ~/projects/LAI/host-setup/10-install-jarvis.sh --service
+   sudo bash ~/projects/LAI/host-setup/11-apparmor-jarvis-electron.sh
+   ```
+2. **Optional background OpenCode server + GNOME hotkeys** (`Super+Alt+J/W/O/M`):
+   ```bash
+   lai opencode --install-service ~/projects
+   bash ~/projects/LAI/host-setup/08-bind-hotkeys.sh
+   ```
+3. **Optional phone / remote HTTPS over Tailscale** (private `tailscale serve`,
+   never `funnel`; full details in [remote-access.md](remote-access.md)):
+   ```bash
+   bash ~/projects/LAI/host-setup/03-install-tailscale.sh
+   sudo tailscale up
+   sudo tailscale set --operator="$USER"
+   # Enable MagicDNS and HTTPS Certificates in the Tailscale Admin Console -> DNS
+   bash ~/projects/LAI/host-setup/05-enable-tailscale-serve.sh
+   ```
+4. **Verify the full stack:**
+   ```bash
+   lai stack status
+   lai jarvis --desktop
+   ```
 
 ---
 
