@@ -167,6 +167,28 @@ verify on the machine:
 ```bash
 lai check && lai gen --dry-run     # read the diff
 lai gen && lai env && lai restart
-lai smoke qwen36-moe-c1-mtp         # fast
+lai smoke qwen4-35b-c1              # default coding model
 lai smoke <the model the change affects>
 ```
+
+## Planned / Future Work
+
+### Multi-node agent network (adding a second PC node)
+
+Goal: allow J.A.R.V.I.S. to spin up and manage multiple concurrent coding agents
+across more than one workstation on the private Tailscale mesh.
+
+Two integration paths fit the existing architecture:
+
+1. **Remote GPU compute node (lowest effort):**
+   - Run `llama-swap` on the second PC (`hosts/<hostname>.py`) over Tailscale and
+     register it as a `llama-swap` peer on the primary workstation.
+   - Local OpenCode runs multiple concurrent sessions on local repos (use
+     `git worktree` when two agents edit the same repo), with inference routed
+     transparently across both machines' GPUs.
+2. **Full multi-node OpenCode fleet (isolated compute + builds):**
+   - Run `llama-swap` + `opencode :4096` (Basic Auth over Tailscale) on each node.
+   - Introduce a `NodeRegistry` (`dict[str, OpenCodeClient]`, defaulting to
+     `"local"`) in `jarvis/server/tools/coding.py` and `jarvis/server/watcher.py`,
+     add a `node` column to `coding_sessions` in `jarvis.db`, and expose a node
+     selector in the HUD **Agents** tab and telemetry cards in **Systems**.
