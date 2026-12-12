@@ -59,16 +59,34 @@ def sanitize_for_speech(text: str) -> str:
 async def transcribe_audio(
     speaches_url: str,
     audio_bytes: bytes,
-    filename: str = "audio.webm",
-    content_type: str = "audio/webm",
-    model: str = "Systran/faster-distil-whisper-large-v3",
+    filename: str = "audio.wav",
+    content_type: str = "audio/wav",
+    model: str = "Systran/faster-distil-whisper-small.en",
+    language: str = "en",
 ) -> str:
-    async with httpx.AsyncClient(timeout=60.0) as client:
+    base = speaches_url.rstrip("/")
+    form_data: dict[str, str] = {
+        "model": model,
+        "temperature": "0",
+        "response_format": "json",
+    }
+    if language:
+        form_data["language"] = language
+    async with httpx.AsyncClient(timeout=120.0) as client:
         resp = await client.post(
-            f"{speaches_url}/v1/audio/transcriptions",
-            data={"model": model},
+            f"{base}/v1/audio/transcriptions",
+            data=form_data,
             files={"file": (filename, audio_bytes, content_type)},
         )
+        if resp.status_code == 404:
+            # Speaches returns 404 when a registry model isn't downloaded yet; install once & retry.
+            pull = await client.post(f"{base}/v1/models/{model}")
+            pull.raise_for_status()
+            resp = await client.post(
+                f"{base}/v1/audio/transcriptions",
+                data=form_data,
+                files={"file": (filename, audio_bytes, content_type)},
+            )
         resp.raise_for_status()
         payload = resp.json()
         return str(payload.get("text", "")).strip()

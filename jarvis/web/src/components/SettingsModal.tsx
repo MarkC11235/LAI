@@ -135,18 +135,35 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
             </div>
           </div>
 
-          <div>
-            <label className="hud-label" style={{ marginBottom: 4 }}>
-              Coding Agent Completion Alerts
-            </label>
-            <select
-              className="select"
-              value={form.agent_notify_mode ?? "vocal"}
-              onChange={(e) => setForm({ ...form, agent_notify_mode: e.target.value as AgentNotifyMode })}
-            >
-              <option value="vocal">Vocal — Post debrief in chat, chime &amp; speak aloud</option>
-              <option value="quiet">Quiet — Post debrief in chat &amp; HUD toast only</option>
-            </select>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <div>
+              <label className="hud-label" style={{ marginBottom: 4 }}>
+                Speech-to-Text (STT) Model (CPU · :8001)
+              </label>
+              <select
+                className="select"
+                value={form.stt_model ?? "Systran/faster-distil-whisper-small.en"}
+                onChange={(e) => setForm({ ...form, stt_model: e.target.value })}
+              >
+                <option value="Systran/faster-distil-whisper-small.en">Distil-Whisper Small.en (Fastest · ~0.2s)</option>
+                <option value="Systran/faster-whisper-base.en">Whisper Base.en (Ultra-Fast · ~0.12s)</option>
+                <option value="Systran/faster-distil-whisper-medium.en">Distil-Whisper Medium.en (Balanced)</option>
+                <option value="Systran/faster-distil-whisper-large-v3">Distil-Whisper Large-v3 (Max Accuracy · ~2s)</option>
+              </select>
+            </div>
+            <div>
+              <label className="hud-label" style={{ marginBottom: 4 }}>
+                Coding Agent Completion Alerts
+              </label>
+              <select
+                className="select"
+                value={form.agent_notify_mode ?? "vocal"}
+                onChange={(e) => setForm({ ...form, agent_notify_mode: e.target.value as AgentNotifyMode })}
+              >
+                <option value="vocal">Vocal — Post debrief in chat, chime &amp; speak aloud</option>
+                <option value="quiet">Quiet — Post debrief in chat &amp; HUD toast only</option>
+              </select>
+            </div>
           </div>
 
           <div style={{ display: "flex", gap: 16, flexWrap: "wrap", fontSize: 12 }}>

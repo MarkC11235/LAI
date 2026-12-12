@@ -471,20 +471,26 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     @app.post("/api/voice/stt")
     async def voice_stt(
         file: UploadFile = File(...),  # noqa: B008
-        model: str = Form("Systran/faster-distil-whisper-large-v3"),
+        model: str | None = Form(None),
     ) -> dict[str, Any]:
         raw = await file.read()
         if not raw:
-            return {"text": ""}
+            return {"text": "", "elapsed_ms": 0}
+        settings = db.get_settings()
+        chosen_model = (model or "").strip() or str(
+            settings.get("stt_model") or "Systran/faster-distil-whisper-small.en",
+        )
+        t0 = time.monotonic()
         try:
             text = await transcribe_audio(
                 cfg.speaches_url,
                 raw,
-                filename=file.filename or "audio.webm",
-                content_type=file.content_type or "audio/webm",
-                model=model,
+                filename=file.filename or "audio.wav",
+                content_type=file.content_type or "audio/wav",
+                model=chosen_model,
             )
-            return {"text": text}
+            elapsed_ms = round((time.monotonic() - t0) * 1000)
+            return {"text": text, "model": chosen_model, "elapsed_ms": elapsed_ms}
         except httpx.HTTPError as exc:
             raise HTTPException(status_code=502, detail=f"Speaches STT failed: {exc}") from exc
 

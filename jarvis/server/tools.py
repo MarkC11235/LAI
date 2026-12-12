@@ -923,13 +923,15 @@ class ToolRuntime:
         if not query:
             raise ValueError("query cannot be empty")
         max_results = max(1, min(int(args.get("max_results") or 5), 10))
+        diagnostics: list[str] = []
 
-        # 1. Prefer local SearXNG if running
+        # 1. Prefer local SearXNG if running (12s timeout so multi-engine queries finish)
         try:
-            async with httpx.AsyncClient(timeout=4.0) as client:
+            async with httpx.AsyncClient(timeout=12.0) as client:
                 resp = await client.get(
                     f"{self.config.searxng_url.rstrip('/')}/search",
                     params={"q": query, "format": "json"},
+                    headers={"Accept": "application/json"},
                 )
                 if resp.status_code == 200:
                     payload = resp.json()
@@ -947,32 +949,64 @@ class ToolRuntime:
                                 for r in raw_results[:max_results]
                             ],
                         }
-        except (httpx.HTTPError, ValueError):
-            pass
+                    unresp = payload.get("unresponsive_engines") or []
+                    diagnostics.append(
+                        f"searxng returned 0 results (unresponsive_engines={unresp[:6]})"
+                    )
+                else:
+                    diagnostics.append(f"searxng HTTP {resp.status_code}")
+        except (httpx.HTTPError, ValueError) as exc:
+            diagnostics.append(f"searxng unreachable ({type(exc).__name__})")
 
-        # 2. Clean DuckDuckGo HTML fallback when SearXNG is offline
-        headers = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0"}
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True, headers=headers) as client:
-            resp = await client.get("https://html.duckduckgo.com/html/", params={"q": query})
-            resp.raise_for_status()
-            body = resp.text
+        # 2. DuckDuckGo HTML fallback when SearXNG is offline or empty
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            ),
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+        try:
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=True, headers=headers) as client:
+                resp = await client.get("https://html.duckduckgo.com/html/", params={"q": query})
+                body = resp.text
+                if resp.status_code == 202 or "anomaly-modal" in body or "challenge" in body.lower():
+                    diagnostics.append(f"duckduckgo bot-check (HTTP {resp.status_code})")
+                elif resp.status_code == 200:
+                    links = _DDG_LINK_RE.findall(body)
+                    snippets = _DDG_SNIPPET_RE.findall(body)
+                    results: list[dict[str, str]] = []
+                    for idx, (raw_href, raw_title) in enumerate(links[:max_results]):
+                        href = html.unescape(raw_href)
+                        parsed = urlparse(href)
+                        qs = parse_qs(parsed.query)
+                        final_url = unquote(qs["uddg"][0]) if qs.get("uddg") else href
+                        title = _WS_RE.sub(" ", _HTML_TAG_RE.sub(" ", html.unescape(raw_title))).strip()
+                        snip = ""
+                        if idx < len(snippets):
+                            snip = _WS_RE.sub(
+                                " ", _HTML_TAG_RE.sub(" ", html.unescape(snippets[idx])),
+                            ).strip()
+                        if title or final_url:
+                            results.append({"title": title, "url": final_url, "snippet": snip[:320]})
+                    if results:
+                        return {"engine": "duckduckgo", "query": query, "results": results}
+                    diagnostics.append("duckduckgo returned 0 parsed results")
+                else:
+                    diagnostics.append(f"duckduckgo HTTP {resp.status_code}")
+        except httpx.HTTPError as exc:
+            diagnostics.append(f"duckduckgo error ({type(exc).__name__})")
 
-        links = _DDG_LINK_RE.findall(body)
-        snippets = _DDG_SNIPPET_RE.findall(body)
-        results: list[dict[str, str]] = []
-        for idx, (raw_href, raw_title) in enumerate(links[:max_results]):
-            href = html.unescape(raw_href)
-            parsed = urlparse(href)
-            qs = parse_qs(parsed.query)
-            final_url = unquote(qs["uddg"][0]) if qs.get("uddg") else href
-            title = _WS_RE.sub(" ", _HTML_TAG_RE.sub(" ", html.unescape(raw_title))).strip()
-            snip = ""
-            if idx < len(snippets):
-                snip = _WS_RE.sub(" ", _HTML_TAG_RE.sub(" ", html.unescape(snippets[idx]))).strip()
-            if title or final_url:
-                results.append({"title": title, "url": final_url, "snippet": snip[:320]})
-
-        return {"engine": "duckduckgo", "query": query, "results": results}
+        return {
+            "engine": "none",
+            "query": query,
+            "results": [],
+            "error": (
+                "No search backend returned results ("
+                + "; ".join(diagnostics)
+                + "). Do not keep retrying web_search — report the issue concisely to the user."
+            ),
+        }
 
     async def _tool_get_weather(self, args: dict[str, Any]) -> dict[str, Any]:
         settings = self.db.get_settings()

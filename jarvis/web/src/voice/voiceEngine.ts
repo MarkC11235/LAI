@@ -24,12 +24,15 @@ export class VoiceEngine {
   private dspEntry: AudioNode | null = null;
   private spectrumBuf: Uint8Array<ArrayBuffer> | null = null;
 
-  // Mic / recorder state
+  // Mic / recorder state (direct 16 kHz mono PCM WAV capture skips MediaRecorder flush & ffmpeg)
   private micStream: MediaStream | null = null;
+  private micSource: MediaStreamAudioSourceNode | null = null;
   private micAnalyser: AnalyserNode | null = null;
   private micSpectrumBuf: Uint8Array<ArrayBuffer> | null = null;
-  private recorder: MediaRecorder | null = null;
-  private recordedChunks: BlobPart[] = [];
+  private pcmNode: ScriptProcessorNode | null = null;
+  private silentGain: GainNode | null = null;
+  private pcmChunks: Float32Array[] = [];
+  private pcmSampleRate = 48000;
   private isListening = false;
   private mode: VoiceMode = "ptt";
 
@@ -160,20 +163,92 @@ export class VoiceEngine {
     return null;
   }
 
-  // --- Microphone (PTT Hold & Toggle) ---------------------------------------
+  // --- Microphone (PTT Hold & Toggle, direct 16 kHz mono PCM WAV) -----------
 
   private async ensureMic(): Promise<MediaStream> {
-    if (this.micStream && this.micStream.active) return this.micStream;
+    if (this.micStream && this.micStream.active && this.micSource) return this.micStream;
     this.micStream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
     const ctx = this.ensureAudioContext();
+    this.pcmSampleRate = ctx.sampleRate || 48000;
     const src = ctx.createMediaStreamSource(this.micStream);
+    this.micSource = src;
     this.micAnalyser = ctx.createAnalyser();
     this.micAnalyser.fftSize = 256;
     src.connect(this.micAnalyser);
     this.micSpectrumBuf = new Uint8Array(this.micAnalyser.frequencyBinCount);
     return this.micStream;
+  }
+
+  private static encodeWav16k(chunks: Float32Array[], srcRate: number): Blob {
+    let totalLen = 0;
+    for (const c of chunks) totalLen += c.length;
+    const merged = new Float32Array(totalLen);
+    let offset = 0;
+    for (const c of chunks) {
+      merged.set(c, offset);
+      offset += c.length;
+    }
+
+    const targetRate = 16000;
+    const ratio = srcRate / targetRate;
+    const outLen = Math.max(1, Math.floor(merged.length / ratio));
+    const pcm = new Int16Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const start = Math.floor(i * ratio);
+      const end = Math.min(merged.length, Math.floor((i + 1) * ratio));
+      let sum = 0;
+      let count = 0;
+      for (let j = start; j < end; j++) {
+        sum += merged[j];
+        count++;
+      }
+      const sample = Math.max(-1, Math.min(1, count > 0 ? sum / count : merged[start] ?? 0));
+      pcm[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+    }
+
+    const dataBytes = pcm.byteLength;
+    const buf = new ArrayBuffer(44 + dataBytes);
+    const view = new DataView(buf);
+    const writeStr = (pos: number, s: string) => {
+      for (let i = 0; i < s.length; i++) view.setUint8(pos + i, s.charCodeAt(i));
+    };
+    writeStr(0, "RIFF");
+    view.setUint32(4, 36 + dataBytes, true);
+    writeStr(8, "WAVE");
+    writeStr(12, "fmt ");
+    view.setUint32(16, 16, true); // PCM chunk size
+    view.setUint16(20, 1, true); // PCM format
+    view.setUint16(22, 1, true); // mono
+    view.setUint32(24, targetRate, true);
+    view.setUint32(28, targetRate * 2, true); // byte rate
+    view.setUint16(32, 2, true); // block align
+    view.setUint16(34, 16, true); // 16-bit
+    writeStr(36, "data");
+    view.setUint32(40, dataBytes, true);
+    new Uint8Array(buf, 44).set(new Uint8Array(pcm.buffer));
+    return new Blob([buf], { type: "audio/wav" });
+  }
+
+  private detachPcmCapture(): void {
+    if (this.pcmNode) {
+      this.pcmNode.onaudioprocess = null;
+      try {
+        this.pcmNode.disconnect();
+      } catch {
+        /* ignore */
+      }
+      this.pcmNode = null;
+    }
+    if (this.silentGain) {
+      try {
+        this.silentGain.disconnect();
+      } catch {
+        /* ignore */
+      }
+      this.silentGain = null;
+    }
   }
 
   async toggleListening(): Promise<void> {
@@ -188,16 +263,27 @@ export class VoiceEngine {
     if (this.isListening) return;
     this.interruptSpeech();
     try {
-      const stream = await this.ensureMic();
-      this.recordedChunks = [];
-      const mime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-        ? "audio/webm;codecs=opus"
-        : "audio/webm";
-      this.recorder = new MediaRecorder(stream, { mimeType: mime });
-      this.recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) this.recordedChunks.push(ev.data);
+      await this.ensureMic();
+      const ctx = this.ensureAudioContext();
+      this.pcmSampleRate = ctx.sampleRate || 48000;
+      this.pcmChunks = [];
+      this.detachPcmCapture();
+
+      // Direct PCM tap -> 16 kHz mono WAV on release (skips MediaRecorder & ffmpeg)
+      const proc = ctx.createScriptProcessor(2048, 1, 1);
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      proc.onaudioprocess = (ev) => {
+        if (!this.isListening) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        this.pcmChunks.push(new Float32Array(input));
       };
-      this.recorder.start(120);
+      this.micSource!.connect(proc);
+      proc.connect(gain);
+      gain.connect(ctx.destination);
+      this.pcmNode = proc;
+      this.silentGain = gain;
+
       this.isListening = true;
       this.playSfx("listen");
       this.callbacks.onListeningChange(true);
@@ -207,23 +293,23 @@ export class VoiceEngine {
   }
 
   async stopRecordingAndTranscribe(): Promise<void> {
-    if (!this.isListening || !this.recorder) return;
-    const rec = this.recorder;
+    if (!this.isListening) return;
     this.isListening = false;
     this.callbacks.onListeningChange(false);
+    this.detachPcmCapture();
 
-    const blob = await new Promise<Blob>((resolve) => {
-      rec.onstop = () => resolve(new Blob(this.recordedChunks, { type: rec.mimeType || "audio/webm" }));
-      if (rec.state !== "inactive") rec.stop();
-      else resolve(new Blob(this.recordedChunks, { type: "audio/webm" }));
-    });
-    this.recorder = null;
-    if (blob.size < 1200) return;
+    const chunks = this.pcmChunks;
+    this.pcmChunks = [];
+    let totalSamples = 0;
+    for (const c of chunks) totalSamples += c.length;
+    // Ignore accidental sub-150ms clicks
+    if (totalSamples < Math.floor(this.pcmSampleRate * 0.15)) return;
 
+    const wavBlob = VoiceEngine.encodeWav16k(chunks, this.pcmSampleRate);
     try {
-      this.callbacks.onStatus("Transcribing via Whisper AVX-512...");
-      const text = await api.transcribe(blob);
-      this.callbacks.onStatus("");
+      this.callbacks.onStatus("Transcribing...");
+      const { text, elapsed_ms } = await api.transcribe(wavBlob, "speech.wav");
+      this.callbacks.onStatus(elapsed_ms ? `Transcribed in ${(elapsed_ms / 1000).toFixed(2)}s` : "");
       if (text) this.callbacks.onTranscript(text);
     } catch (err) {
       this.callbacks.onStatus(`STT error: ${err instanceof Error ? err.message : String(err)}`);
@@ -250,10 +336,10 @@ export class VoiceEngine {
       return;
     }
 
-    // 2. If a single sentence runs long (> 115 chars), split cleanly at the next clause
-    //    so no single TTS request stalls playback.
-    if (this.textBuffer.length >= 115) {
-      const clauseMatch = this.textBuffer.match(/^([\s\S]{55,140}?[,;:—])(?:\s+|$)/);
+    // 2. If a single sentence runs long (>= 95 chars), split cleanly at the next clause
+    //    so Chatterbox Turbo stays in its short-utterance sweet spot with zero drift.
+    if (this.textBuffer.length >= 95) {
+      const clauseMatch = this.textBuffer.match(/^([\s\S]{45,115}?[,;:—])(?:\s+|$)/);
       if (clauseMatch) {
         const piece = clauseMatch[1].trim();
         this.textBuffer = this.textBuffer.slice(clauseMatch[0].length);
@@ -377,9 +463,11 @@ export class VoiceEngine {
 
   dispose(): void {
     this.interruptSpeech();
+    this.detachPcmCapture();
     if (this.micStream) {
       for (const track of this.micStream.getTracks()) track.stop();
       this.micStream = null;
+      this.micSource = null;
     }
   }
 }

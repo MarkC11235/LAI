@@ -332,6 +332,7 @@ def test_coding_session_watcher_emits_permission_and_completion(tmp_path: Path):
     api_msgs = _build_api_messages("system", db.list_messages(thread["id"]), model_supports_vision=False)
     assert all("ses_watch1" not in str(m["content"]) for m in api_msgs if m["role"] == "assistant")
     assert "ses_watch1" in str(api_msgs[-1]["content"])
+    assert "current local date/time:" in str(api_msgs[-1]["content"])
 
 
 def test_metrics_normalizes_nested_llama_swap_v249_tokens():

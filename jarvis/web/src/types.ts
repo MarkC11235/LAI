@@ -20,6 +20,7 @@ export interface JarvisSettings {
   tts_enabled: boolean;
   tts_engine: "jarvis" | "kokoro" | "chatterbox";
   tts_voice: string;
+  stt_model: string;
   voice_dsp: boolean;
   voice_mode: VoiceMode;
   sfx_enabled: boolean;

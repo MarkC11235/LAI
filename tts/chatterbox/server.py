@@ -27,17 +27,17 @@ from pydantic import BaseModel
 from transformers import AutoTokenizer
 
 MODEL_ID = os.environ.get("CHATTERBOX_REPO_ID", "ResembleAI/chatterbox-turbo-ONNX")
-DTYPE = os.environ.get("CHATTERBOX_DTYPE", "q4")  # q4 | q8 | fp16 | fp32
+DTYPE = os.environ.get("CHATTERBOX_DTYPE", "q4")  # q4 (fast AVX-512 MatMulNBits) | q8 | fp16 | fp32
 ENCODER_DTYPE = os.environ.get("CHATTERBOX_ENCODER_DTYPE", "q8")  # runs once at startup
-DECODER_DTYPE = os.environ.get("CHATTERBOX_DECODER_DTYPE", "q8")  # q8 vocoder keeps enunciation crisp
+DECODER_DTYPE = os.environ.get("CHATTERBOX_DECODER_DTYPE", "q4")  # q4 stays ~1.8s/clip on CPU
 REF_WAV = Path(os.environ.get("CHATTERBOX_REF_WAV", "/app/voices/jarvis_ref.wav"))
 CPU_THREADS = int(os.environ.get("OMP_NUM_THREADS", "8"))
 MAX_NEW_TOKENS = int(os.environ.get("CHATTERBOX_MAX_TOKENS", "512"))
-REPETITION_PENALTY = float(os.environ.get("CHATTERBOX_REP_PENALTY", "1.15"))
-REP_WINDOW = int(os.environ.get("CHATTERBOX_REP_WINDOW", "28"))
-TEMPERATURE = float(os.environ.get("CHATTERBOX_TEMPERATURE", "0.55"))
-TOP_P = float(os.environ.get("CHATTERBOX_TOP_P", "0.9"))
-TOP_K = int(os.environ.get("CHATTERBOX_TOP_K", "50"))
+REPETITION_PENALTY = float(os.environ.get("CHATTERBOX_REP_PENALTY", "1.18"))
+REP_WINDOW = int(os.environ.get("CHATTERBOX_REP_WINDOW", "36"))
+TEMPERATURE = float(os.environ.get("CHATTERBOX_TEMPERATURE", "0.5"))
+TOP_P = float(os.environ.get("CHATTERBOX_TOP_P", "0.88"))
+TOP_K = int(os.environ.get("CHATTERBOX_TOP_K", "40"))
 MAX_REF_SECONDS = float(os.environ.get("CHATTERBOX_MAX_REF_SECONDS", "7.0"))
 
 _PUNCT_TABLE = str.maketrans({
@@ -115,12 +115,12 @@ def _apply_repetition_penalty(recent_ids: np.ndarray, scores: np.ndarray, penalt
     return processed
 
 
-def _sample_next_token(logits_row: np.ndarray) -> int:
+def _sample_next_token(logits_row: np.ndarray, *, temperature: float = TEMPERATURE) -> int:
     """Sample with temperature + top-k + top-p nucleus filtering (or greedy if temp <= 0)."""
-    if TEMPERATURE <= 0.0:
+    if temperature <= 0.0:
         return int(np.argmax(logits_row))
 
-    scaled = logits_row.astype(np.float64) / TEMPERATURE
+    scaled = logits_row.astype(np.float64) / temperature
     if 0 < TOP_K < scaled.size:
         kth = np.partition(scaled, -TOP_K)[-TOP_K]
         scaled = np.where(scaled >= kth, scaled, -np.inf)
@@ -244,16 +244,33 @@ def _trim_silence(wav: np.ndarray, *, threshold: float = 0.008, pad_ms: int = 35
     return wav[start:end]
 
 
-def _synthesize_wav(text: str) -> bytes:
-    assert _engine is not None
-    eng = _engine
-    t0 = time.monotonic()
+def _detect_token_loop(tokens: list[int]) -> int | None:
+    """If the tail of `tokens` is stuck repeating a 1..14 token cycle, return the trim index."""
+    n = len(tokens)
+    if n < 16:
+        return None
+    for period in range(1, 15):
+        repeats = 5 if period <= 2 else 3
+        span = period * repeats
+        if n < span:
+            continue
+        pat = tokens[n - period :]
+        if all(tokens[n - (k + 1) * period : n - k * period] == pat for k in range(1, repeats)):
+            return n - span + period
+    return None
 
-    text = _normalize_text(text)
-    input_ids = eng.tokenizer(text, return_tensors="np")["input_ids"].astype(np.int64)
-    generate_tokens = np.array([[START_SPEECH_TOKEN]], dtype=np.int64)
-    # Cap speech tokens proportional to text length so runaway gibberish tails cannot occur
-    max_steps = min(MAX_NEW_TOKENS, max(90, int(len(text) * 4.5)))
+
+def _generate_speech_tokens(
+    eng: OnnxEngine,
+    text_ids: np.ndarray,
+    *,
+    max_steps: int,
+    temperature: float,
+    rep_penalty: float,
+) -> tuple[np.ndarray, bool, bool]:
+    """Run autoregressive speech LM; returns (speech_tokens, hit_stop, looped)."""
+    input_ids = text_ids
+    generated: list[int] = [START_SPEECH_TOKEN]
 
     batch_size = 1
     past_key_values: dict[str, np.ndarray] = {}
@@ -261,6 +278,7 @@ def _synthesize_wav(text: str) -> bytes:
     position_ids = np.zeros((1, 1), dtype=np.int64)
 
     hit_stop = False
+    looped = False
     for step in range(max_steps):
         inputs_embeds = eng.embed_tokens.run(None, {"input_ids": input_ids})[0]
         if step == 0:
@@ -287,22 +305,61 @@ def _synthesize_wav(text: str) -> bytes:
                 **past_key_values,
             },
         )
-        recent = generate_tokens[:, -REP_WINDOW:]
-        next_logits = _apply_repetition_penalty(recent, logits[:, -1, :], REPETITION_PENALTY)
-        next_tok = _sample_next_token(next_logits[0])
-        input_ids = np.array([[next_tok]], dtype=np.int64)
-        generate_tokens = np.concatenate((generate_tokens, input_ids), axis=-1)
+        recent = np.array([generated[-REP_WINDOW:]], dtype=np.int64)
+        next_logits = _apply_repetition_penalty(recent, logits[:, -1, :], rep_penalty)
+        next_tok = _sample_next_token(next_logits[0], temperature=temperature)
+        generated.append(next_tok)
 
-        if (input_ids.flatten() == STOP_SPEECH_TOKEN).all():
+        if next_tok == STOP_SPEECH_TOKEN:
             hit_stop = True
             break
 
+        trim_at = _detect_token_loop(generated[1:])
+        if trim_at is not None:
+            looped = True
+            generated = generated[: 1 + trim_at]
+            break
+
+        input_ids = np.array([[next_tok]], dtype=np.int64)
         attention_mask = np.concatenate([attention_mask, np.ones((batch_size, 1), dtype=np.int64)], axis=1)
         position_ids = position_ids[:, -1:] + 1
         for idx, key in enumerate(past_key_values):
             past_key_values[key] = present_kv[idx]
 
-    speech_tokens = generate_tokens[:, 1:-1] if hit_stop else generate_tokens[:, 1:]
+    body = generated[1:-1] if hit_stop else generated[1:]
+    arr = np.array([body], dtype=np.int64) if body else np.zeros((1, 0), dtype=np.int64)
+    return arr, hit_stop, looped
+
+
+def _synthesize_wav(text: str) -> bytes:
+    assert _engine is not None
+    eng = _engine
+    t0 = time.monotonic()
+
+    text = _normalize_text(text)
+    text_ids = eng.tokenizer(text, return_tensors="np")["input_ids"].astype(np.int64)
+    # Cap speech tokens proportional to text length so runaway gibberish tails cannot occur
+    max_steps = min(MAX_NEW_TOKENS, max(90, int(len(text) * 4.2)))
+
+    speech_tokens, hit_stop, looped = _generate_speech_tokens(
+        eng, text_ids, max_steps=max_steps, temperature=TEMPERATURE, rep_penalty=REPETITION_PENALTY,
+    )
+    # If the LM looped or missed STOP_SPEECH_TOKEN, resample once with firmer penalty
+    if looped or not hit_stop:
+        print(
+            f"[chatterbox-onnx] retry triggered (hit_stop={hit_stop}, looped={looped}, text={text[:60]!r})",
+            flush=True,
+        )
+        retry_tokens, retry_stop, retry_looped = _generate_speech_tokens(
+            eng,
+            text_ids,
+            max_steps=max_steps,
+            temperature=max(0.35, TEMPERATURE - 0.1),
+            rep_penalty=min(1.35, REPETITION_PENALTY + 0.1),
+        )
+        if retry_stop or (not retry_looped and retry_tokens.shape[1] > 0):
+            speech_tokens = retry_tokens
+
     # Guard against out-of-range special tokens before vocoding
     speech_tokens = np.clip(speech_tokens, 0, START_SPEECH_TOKEN - 1)
     silence = np.full((speech_tokens.shape[0], 1), SILENCE_TOKEN, dtype=np.int64)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import AsyncIterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -56,12 +57,17 @@ def _build_api_messages(
         else:
             messages.append({"role": role, "content": msg.get("content", "")})
 
-    # Attach active session IDs only to the latest user turn (never assistant turns,
-    # so the model doesn't mimic/echo bracketed metadata in its own replies).
-    if seen_sessions and messages and messages[-1]["role"] == "user":
-        recent = list(seen_sessions.items())[-3:]
-        summary = ", ".join(f"{sid} ({proj})" if proj else sid for sid, proj in recent)
-        hint = f"\n[Internal context — do not echo in reply: active coding sessions: {summary}]"
+    # Attach current local date/time + active session IDs ONLY to the latest user turn
+    # (never system prompt, keeping KV prefix cache hot; never assistant turns, so the
+    # model never echoes bracketed tags in its replies).
+    if messages and messages[-1]["role"] == "user":
+        now_local = datetime.now().astimezone()
+        ctx_parts = [f"current local date/time: {now_local.strftime('%A, %Y-%m-%d %H:%M %Z')}"]
+        if seen_sessions:
+            recent = list(seen_sessions.items())[-3:]
+            summary = ", ".join(f"{sid} ({proj})" if proj else sid for sid, proj in recent)
+            ctx_parts.append(f"active coding sessions: {summary}")
+        hint = f"\n[Internal context — do not echo in reply: {'; '.join(ctx_parts)}]"
         last_content = messages[-1]["content"]
         if isinstance(last_content, str):
             messages[-1]["content"] = last_content + hint

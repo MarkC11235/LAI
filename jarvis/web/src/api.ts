@@ -93,11 +93,10 @@ export const api = {
   listMessages: (threadId: string) =>
     req<ChatMessage[]>(`/api/threads/${encodeURIComponent(threadId)}/messages`),
 
-  transcribe: async (blob: Blob): Promise<string> => {
+  transcribe: async (blob: Blob, filename = "speech.wav"): Promise<{ text: string; elapsed_ms?: number }> => {
     const fd = new FormData();
-    fd.append("file", blob, "speech.webm");
-    const data = await req<{ text: string }>("/api/voice/stt", { method: "POST", body: fd });
-    return data.text;
+    fd.append("file", blob, filename);
+    return req<{ text: string; elapsed_ms?: number }>("/api/voice/stt", { method: "POST", body: fd });
   },
 
   synthesize: async (text: string, engine?: string, voice?: string): Promise<ArrayBuffer> => {
@@ -164,6 +163,8 @@ export function openEventStream(path: string, onEvent: (event: string, data: unk
     "telemetry",
     "log",
     "coding_session_opened",
+    "coding_session_completed",
+    "coding_permission_needed",
     "settings_updated",
     "thread_created",
     "thread_updated",
