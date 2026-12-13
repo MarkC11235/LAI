@@ -48,6 +48,13 @@ CREATE TABLE IF NOT EXISTS coding_sessions (
     project_dir TEXT NOT NULL,
     model_id TEXT NOT NULL,
     thread_id TEXT,
+    repo_dir TEXT NOT NULL DEFAULT '',
+    worktree_dir TEXT NOT NULL DEFAULT '',
+    branch_name TEXT NOT NULL DEFAULT '',
+    base_commit TEXT NOT NULL DEFAULT '',
+    target TEXT NOT NULL DEFAULT '',
+    mission_id TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -109,6 +116,69 @@ CREATE TABLE IF NOT EXISTS media_jobs (
 
 CREATE INDEX IF NOT EXISTS idx_media_jobs_created
     ON media_jobs(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS missions (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT,
+    title TEXT NOT NULL,
+    goal TEXT NOT NULL,
+    project TEXT NOT NULL,
+    repo_dir TEXT NOT NULL,
+    base_branch TEXT NOT NULL DEFAULT '',
+    base_commit TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'supervised',
+    status TEXT NOT NULL DEFAULT 'running',
+    coordinator_turns INTEGER NOT NULL DEFAULT 0,
+    max_turns INTEGER NOT NULL DEFAULT 8,
+    summary TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    completed_at REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_missions_updated
+    ON missions(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS mission_tasks (
+    id TEXT PRIMARY KEY,
+    mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    title TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    complexity TEXT NOT NULL DEFAULT 'medium',
+    target TEXT NOT NULL DEFAULT 'auto',
+    resolved_target TEXT NOT NULL DEFAULT '',
+    model_id TEXT NOT NULL DEFAULT '',
+    depends_on_json TEXT NOT NULL DEFAULT '[]',
+    use_worktree INTEGER NOT NULL DEFAULT 1,
+    opencode_session_id TEXT NOT NULL DEFAULT '',
+    worktree_dir TEXT NOT NULL DEFAULT '',
+    branch_name TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'queued',
+    result_summary TEXT NOT NULL DEFAULT '',
+    changed_files_json TEXT NOT NULL DEFAULT '[]',
+    error TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    completed_at REAL
+);
+
+CREATE INDEX IF NOT EXISTS idx_mission_tasks_mission
+    ON mission_tasks(mission_id, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_mission_tasks_session
+    ON mission_tasks(opencode_session_id);
+
+CREATE TABLE IF NOT EXISTS mission_notes (
+    id TEXT PRIMARY KEY,
+    mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
+    author TEXT NOT NULL,
+    content TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_mission_notes_mission
+    ON mission_notes(mission_id, created_at);
 """
 
 
@@ -136,6 +206,14 @@ class JarvisDB:
             cols = {row["name"] for row in conn.execute("PRAGMA table_info(media_jobs)")}
             if "stage" not in cols:
                 conn.execute("ALTER TABLE media_jobs ADD COLUMN stage TEXT NOT NULL DEFAULT ''")
+            cs_cols = {row["name"] for row in conn.execute("PRAGMA table_info(coding_sessions)")}
+            extra_cs_cols = (
+                "repo_dir", "worktree_dir", "branch_name", "base_commit",
+                "target", "mission_id", "role",
+            )
+            for col in extra_cs_cols:
+                if col not in cs_cols:
+                    conn.execute(f"ALTER TABLE coding_sessions ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
 
     # --- settings -------------------------------------------------------------
 
@@ -303,6 +381,13 @@ class JarvisDB:
         project_dir: str,
         model_id: str,
         thread_id: str | None = None,
+        repo_dir: str | None = None,
+        worktree_dir: str | None = None,
+        branch_name: str | None = None,
+        base_commit: str | None = None,
+        target: str | None = None,
+        mission_id: str | None = None,
+        role: str | None = None,
     ) -> dict[str, Any]:
         now = time.time()
         with self._connect() as conn:
@@ -311,22 +396,68 @@ class JarvisDB:
                 (opencode_session_id,),
             ).fetchone()
             if row:
+                new_repo = repo_dir if repo_dir is not None else str(row["repo_dir"] or "")
+                new_wt = worktree_dir if worktree_dir is not None else str(row["worktree_dir"] or "")
+                new_branch = branch_name if branch_name is not None else str(row["branch_name"] or "")
+                new_base = base_commit if base_commit is not None else str(row["base_commit"] or "")
+                new_target = target if target is not None else str(row["target"] or "")
+                new_mission = mission_id if mission_id is not None else str(row["mission_id"] or "")
+                new_role = role if role is not None else str(row["role"] or "")
                 conn.execute(
-                    "UPDATE coding_sessions SET title = ?, project_dir = ?, model_id = ?, updated_at = ? "
+                    "UPDATE coding_sessions SET title = ?, project_dir = ?, model_id = ?, "
+                    "repo_dir = ?, worktree_dir = ?, branch_name = ?, base_commit = ?, "
+                    "target = ?, mission_id = ?, role = ?, updated_at = ? "
                     "WHERE opencode_session_id = ?",
-                    (title, project_dir, model_id, now, opencode_session_id),
+                    (
+                        title,
+                        project_dir,
+                        model_id,
+                        new_repo,
+                        new_wt,
+                        new_branch,
+                        new_base,
+                        new_target,
+                        new_mission,
+                        new_role,
+                        now,
+                        opencode_session_id,
+                    ),
                 )
                 rec_id = row["id"]
                 created_at = row["created_at"]
             else:
                 rec_id = uuid.uuid4().hex[:12]
                 created_at = now
+                new_repo = repo_dir or ""
+                new_wt = worktree_dir or ""
+                new_branch = branch_name or ""
+                new_base = base_commit or ""
+                new_target = target or ""
+                new_mission = mission_id or ""
+                new_role = role or ""
                 conn.execute(
                     "INSERT INTO coding_sessions "
-                    "(id, opencode_session_id, title, project_dir, model_id, "
-                    "thread_id, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (rec_id, opencode_session_id, title, project_dir, model_id, thread_id, created_at, now),
+                    "(id, opencode_session_id, title, project_dir, model_id, thread_id, "
+                    "repo_dir, worktree_dir, branch_name, base_commit, target, mission_id, role, "
+                    "created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        rec_id,
+                        opencode_session_id,
+                        title,
+                        project_dir,
+                        model_id,
+                        thread_id,
+                        new_repo,
+                        new_wt,
+                        new_branch,
+                        new_base,
+                        new_target,
+                        new_mission,
+                        new_role,
+                        created_at,
+                        now,
+                    ),
                 )
         return {
             "id": rec_id,
@@ -335,6 +466,13 @@ class JarvisDB:
             "project_dir": project_dir,
             "model_id": model_id,
             "thread_id": thread_id,
+            "repo_dir": new_repo,
+            "worktree_dir": new_wt,
+            "branch_name": new_branch,
+            "base_commit": new_base,
+            "target": new_target,
+            "mission_id": new_mission,
+            "role": new_role,
             "created_at": created_at,
             "updated_at": now,
         }
@@ -699,3 +837,228 @@ class JarvisDB:
                 (now, now),
             )
             return cur.rowcount
+
+    # --- multi-agent missions (mini-swarms) -----------------------------------
+
+    @staticmethod
+    def _decode_mission_task(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d["use_worktree"] = bool(d.get("use_worktree"))
+        d["depends_on"] = json.loads(d.pop("depends_on_json", "[]") or "[]")
+        d["changed_files"] = json.loads(d.pop("changed_files_json", "[]") or "[]")
+        return d
+
+    def create_mission(
+        self,
+        *,
+        title: str,
+        goal: str,
+        project: str,
+        repo_dir: str,
+        base_branch: str = "",
+        base_commit: str = "",
+        mode: str = "supervised",
+        max_turns: int = 8,
+        thread_id: str | None = None,
+    ) -> dict[str, Any]:
+        now = time.time()
+        mission_id = f"msn_{uuid.uuid4().hex[:8]}"
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO missions "
+                "(id, thread_id, title, goal, project, repo_dir, base_branch, base_commit, "
+                "mode, status, coordinator_turns, max_turns, summary, created_at, updated_at, completed_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 0, ?, '', ?, ?, NULL)",
+                (
+                    mission_id,
+                    thread_id,
+                    title.strip(),
+                    goal.strip(),
+                    project.strip(),
+                    repo_dir,
+                    base_branch,
+                    base_commit,
+                    mode,
+                    max(1, int(max_turns)),
+                    now,
+                    now,
+                ),
+            )
+        return self.get_mission(mission_id)  # type: ignore[return-value]
+
+    def get_mission(self, mission_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM missions WHERE id = ?", (mission_id,)).fetchone()
+            if not row:
+                return None
+            mission = dict(row)
+            tasks = conn.execute(
+                "SELECT * FROM mission_tasks WHERE mission_id = ? ORDER BY created_at ASC",
+                (mission_id,),
+            ).fetchall()
+            notes = conn.execute(
+                "SELECT * FROM mission_notes WHERE mission_id = ? ORDER BY created_at ASC",
+                (mission_id,),
+            ).fetchall()
+            mission["tasks"] = [self._decode_mission_task(t) for t in tasks]
+            mission["notes"] = [dict(n) for n in notes]
+            return mission
+
+    def list_missions(self, *, status: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if status:
+                rows = conn.execute(
+                    "SELECT id FROM missions WHERE status = ? ORDER BY updated_at DESC LIMIT ?",
+                    (status, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT id FROM missions ORDER BY updated_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            ids = [str(r["id"]) for r in rows]
+        result: list[dict[str, Any]] = []
+        for mid in ids:
+            m = self.get_mission(mid)
+            if m:
+                result.append(m)
+        return result
+
+    def update_mission(self, mission_id: str, **fields: Any) -> dict[str, Any] | None:
+        allowed = {"title", "mode", "status", "coordinator_turns", "max_turns", "summary", "completed_at"}
+        updates: list[str] = []
+        params: list[Any] = []
+        for k, v in fields.items():
+            if k not in allowed:
+                continue
+            updates.append(f"{k} = ?")
+            params.append(v)
+        if not updates:
+            return self.get_mission(mission_id)
+        updates.append("updated_at = ?")
+        params.append(time.time())
+        params.append(mission_id)
+        with self._connect() as conn:
+            conn.execute(f"UPDATE missions SET {', '.join(updates)} WHERE id = ?", params)
+        return self.get_mission(mission_id)
+
+    def add_mission_task(
+        self,
+        *,
+        mission_id: str,
+        role: str,
+        title: str,
+        prompt: str,
+        complexity: str = "medium",
+        target: str = "auto",
+        depends_on: list[str] | None = None,
+        use_worktree: bool = True,
+    ) -> dict[str, Any]:
+        now = time.time()
+        task_id = f"tsk_{uuid.uuid4().hex[:8]}"
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO mission_tasks "
+                "(id, mission_id, role, title, prompt, complexity, target, resolved_target, "
+                "model_id, depends_on_json, use_worktree, opencode_session_id, worktree_dir, "
+                "branch_name, status, result_summary, changed_files_json, error, "
+                "created_at, updated_at, completed_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, '', '', '', 'queued', '', '[]', '', ?, ?, NULL)",
+                (
+                    task_id,
+                    mission_id,
+                    role.strip(),
+                    title.strip(),
+                    prompt.strip(),
+                    complexity,
+                    target,
+                    json.dumps(depends_on or []),
+                    1 if use_worktree else 0,
+                    now,
+                    now,
+                ),
+            )
+            conn.execute("UPDATE missions SET updated_at = ? WHERE id = ?", (now, mission_id))
+        return self.get_mission_task(task_id)  # type: ignore[return-value]
+
+    def get_mission_task(self, task_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM mission_tasks WHERE id = ?", (task_id,)).fetchone()
+            return self._decode_mission_task(row) if row else None
+
+    def get_mission_task_by_session(self, opencode_session_id: str) -> dict[str, Any] | None:
+        if not opencode_session_id:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM mission_tasks WHERE opencode_session_id = ?",
+                (opencode_session_id,),
+            ).fetchone()
+            return self._decode_mission_task(row) if row else None
+
+    def list_active_mission_tasks(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM mission_tasks WHERE status IN ('running', 'waiting_permission') "
+                "ORDER BY created_at ASC",
+            ).fetchall()
+            return [self._decode_mission_task(r) for r in rows]
+
+    def update_mission_task(self, task_id: str, **fields: Any) -> dict[str, Any] | None:
+        allowed = {
+            "prompt",
+            "complexity",
+            "target",
+            "resolved_target",
+            "model_id",
+            "opencode_session_id",
+            "worktree_dir",
+            "branch_name",
+            "status",
+            "result_summary",
+            "error",
+            "completed_at",
+        }
+        updates: list[str] = []
+        params: list[Any] = []
+        for k, v in fields.items():
+            if k == "changed_files":
+                updates.append("changed_files_json = ?")
+                params.append(json.dumps(list(v or [])))
+                continue
+            if k not in allowed:
+                continue
+            updates.append(f"{k} = ?")
+            params.append(v)
+        if not updates:
+            return self.get_mission_task(task_id)
+        now = time.time()
+        updates.append("updated_at = ?")
+        params.append(now)
+        params.append(task_id)
+        with self._connect() as conn:
+            conn.execute(f"UPDATE mission_tasks SET {', '.join(updates)} WHERE id = ?", params)
+            row = conn.execute(
+                "SELECT mission_id FROM mission_tasks WHERE id = ?", (task_id,),
+            ).fetchone()
+            if row:
+                conn.execute("UPDATE missions SET updated_at = ? WHERE id = ?", (now, row["mission_id"]))
+        return self.get_mission_task(task_id)
+
+    def add_mission_note(self, mission_id: str, author: str, content: str) -> dict[str, Any]:
+        now = time.time()
+        note_id = f"nte_{uuid.uuid4().hex[:8]}"
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO mission_notes (id, mission_id, author, content, created_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (note_id, mission_id, author.strip() or "jarvis", content.strip(), now),
+            )
+            conn.execute("UPDATE missions SET updated_at = ? WHERE id = ?", (now, mission_id))
+        return {
+            "id": note_id,
+            "mission_id": mission_id,
+            "author": author.strip() or "jarvis",
+            "content": content.strip(),
+            "created_at": now,
+        }

@@ -47,6 +47,14 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
                         "type": "string",
                         "description": "Optional short human-readable title for the session.",
                     },
+                    "worktree": {
+                        "type": "boolean",
+                        "description": (
+                            "If true, create an isolated git worktree + branch (jarvis/<slug>) for this "
+                            "agent. Always set true when launching multiple concurrent agents on the "
+                            "same git repository so they never overwrite each other's files or tests."
+                        ),
+                    },
                 },
                 "required": ["project", "task"],
             },
@@ -148,6 +156,253 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
                     "decision": {"type": "string", "enum": ["reject"]},
                 },
                 "required": ["permission_id", "decision"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "inspect_worktree_diff",
+            "description": (
+                "Inspect an isolated coding session's git worktree: commits, uncommitted files, "
+                "diff stat, preview, and zero-side-effect merge conflict check (git merge-tree)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "OpenCode session ID."},
+                    "project": {
+                        "type": "string",
+                        "description": "Optional project hint if session_id is omitted.",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "merge_coding_worktree",
+            "description": (
+                "Merge an isolated coding session's git worktree branch back into the repo's main "
+                "working copy. Allowed automatically only when orchestrator_mode is 'autonomous'; "
+                "in 'supervised' mode, returns the conflict check and directs the user to click "
+                "Merge in the HUD."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "commit_uncommitted": {
+                        "type": "boolean",
+                        "description": (
+                            "Stage and commit uncommitted worktree edits on the agent branch first."
+                        ),
+                    },
+                    "commit_message": {"type": "string"},
+                    "cleanup": {
+                        "type": "boolean",
+                        "description": "Remove the worktree directory and branch after a clean merge.",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "cleanup_coding_worktree",
+            "description": (
+                "Remove an isolated coding session's worktree directory (and optionally its branch)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "delete_branch": {"type": "boolean", "description": "Also delete the jarvis/* branch."},
+                    "force": {"type": "boolean", "description": "Force removal even with uncommitted edits."},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_mission",
+            "description": (
+                "Launch a coordinated mini-swarm mission of coding agents across your compute fleet "
+                "(SYCL1, VICTUS, HP). Tasks run in isolated git worktrees by default, respect DAG "
+                "dependencies (depends_on), enforce 1 active worker per machine, and route by "
+                "complexity ('high' -> smartest Tier 1 nodes, 'low' -> helper nodes first)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "project": {
+                        "type": "string",
+                        "description": "Project folder name under projects_root (e.g. 'LAI').",
+                    },
+                    "goal": {
+                        "type": "string",
+                        "description": "Overall engineering goal shared by the mini-swarm.",
+                    },
+                    "title": {"type": "string", "description": "Optional short title for the mission."},
+                    "mode": {
+                        "type": "string",
+                        "enum": ["supervised", "autonomous"],
+                        "description": (
+                            "Optional override ('supervised' requires user merge approval; "
+                            "'autonomous' permits clean auto-merges). Defaults to settings.orchestrator_mode."
+                        ),
+                    },
+                    "initial_note": {
+                        "type": "string",
+                        "description": "Optional shared interface/contract note visible to all workers.",
+                    },
+                    "tasks": {
+                        "type": "array",
+                        "description": "Subtasks forming a DAG.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "role": {
+                                    "type": "string",
+                                    "description": "Unique short role slug (e.g. 'backend', 'ui', 'tests').",
+                                },
+                                "title": {"type": "string"},
+                                "prompt": {
+                                    "type": "string",
+                                    "description": "Clear instructions for this worker.",
+                                },
+                                "complexity": {
+                                    "type": "string",
+                                    "enum": ["high", "medium", "low"],
+                                    "description": (
+                                        "'high' routes to smartest Tier 1 nodes (SYCL1/VICTUS); "
+                                        "'low' prefers helper nodes (HP) first."
+                                    ),
+                                },
+                                "target": {
+                                    "type": "string",
+                                    "description": (
+                                        "Optional machine override ('SYCL1', 'VICTUS', 'HP', or 'auto')."
+                                    ),
+                                },
+                                "depends_on": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                    "description": "Optional list of upstream task role slugs to wait for.",
+                                },
+                                "worktree": {
+                                    "type": "boolean",
+                                    "description": "Isolate in a git worktree (default true).",
+                                },
+                            },
+                            "required": ["role", "prompt"],
+                        },
+                    },
+                },
+                "required": ["project", "goal", "tasks"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_mission_status",
+            "description": (
+                "Inspect a multi-agent mission's live task states, fleet availability, shared notes, "
+                "and git merge-tree conflict checks. Omit mission_id for the most recent mission."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "mission_id": {"type": "string"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_mission",
+            "description": (
+                "Dynamically coordinate an existing mission: add follow-up DAG tasks, steer an active "
+                "worker with new context, retry a failed task on another machine, post a shared note, "
+                "or update mission status/summary."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "mission_id": {"type": "string"},
+                    "post_note": {
+                        "type": "string",
+                        "description": "Append a shared note for downstream tasks.",
+                    },
+                    "add_tasks": {
+                        "type": "array",
+                        "items": {"type": "object"},
+                        "description": "Optional new tasks to append to the DAG and dispatch.",
+                    },
+                    "steer_task": {
+                        "type": "object",
+                        "properties": {
+                            "role": {"type": "string"},
+                            "prompt": {"type": "string"},
+                            "target": {"type": "string"},
+                        },
+                        "required": ["role", "prompt"],
+                    },
+                    "retry_task": {
+                        "type": "object",
+                        "properties": {
+                            "role": {"type": "string"},
+                            "target": {"type": "string"},
+                            "complexity": {"type": "string", "enum": ["high", "medium", "low"]},
+                            "prompt": {"type": "string"},
+                        },
+                        "required": ["role"],
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": ["running", "reviewing", "awaiting_user", "completed", "failed", "aborted"],
+                    },
+                    "summary": {"type": "string"},
+                },
+                "required": ["mission_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "merge_mission",
+            "description": (
+                "Merge all completed worktree branches of a mission into the repo. Allowed directly "
+                "only in 'autonomous' mode; in 'supervised' mode returns conflict checks for user approval."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "mission_id": {"type": "string"},
+                    "commit_uncommitted": {"type": "boolean"},
+                    "cleanup": {"type": "boolean"},
+                },
+                "required": ["mission_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "abort_mission",
+            "description": "Abort all running workers and cancel queued tasks in a mission.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "mission_id": {"type": "string"},
+                },
+                "required": ["mission_id"],
             },
         },
     },

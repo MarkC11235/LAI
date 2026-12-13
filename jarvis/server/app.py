@@ -24,11 +24,14 @@ from jarvis.server.config import ServerConfig, load_config
 from jarvis.server.db import JarvisDB
 from jarvis.server.media import MediaError, MediaManager
 from jarvis.server.metrics import collect_swap_activity
+from jarvis.server.missions import MissionError, MissionManager
 from jarvis.server.opencode import OpenCodeClient, OpenCodeError
+from jarvis.server.orchestrator import MissionOrchestrator
 from jarvis.server.telemetry import TelemetryCollector, resolve_coding_model, resolve_unload_target
-from jarvis.server.tools import ToolRuntime
+from jarvis.server.tools import ToolRuntime, coding
 from jarvis.server.voice import synthesize_speech, transcribe_audio
 from jarvis.server.watcher import CodingSessionWatcher
+from jarvis.server.worktrees import WorktreeError
 from lai import paths, stack
 from lai.proxy import Proxy
 
@@ -134,6 +137,38 @@ class CreateCodingSessionRequest(BaseModel):
     target: str | None = None
     title: str | None = None
     thread_id: str | None = None
+    worktree: bool = False
+
+
+class MergeWorktreeRequest(BaseModel):
+    commit_uncommitted: bool = False
+    commit_message: str | None = None
+    cleanup: bool = True
+
+
+class CleanupWorktreeRequest(BaseModel):
+    delete_branch: bool = False
+    force: bool = False
+
+
+class CreateMissionRequest(BaseModel):
+    project: str
+    goal: str
+    tasks: list[dict[str, Any]]
+    title: str | None = None
+    mode: str | None = None
+    initial_note: str | None = None
+    thread_id: str | None = None
+
+
+class MissionNoteRequest(BaseModel):
+    content: str
+    author: str = "user"
+
+
+class MergeMissionRequest(BaseModel):
+    commit_uncommitted: bool = True
+    cleanup: bool = True
 
 
 class CodingMessageRequest(BaseModel):
@@ -224,6 +259,13 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         telemetry=telemetry,
         publish=hub.publish,
     )
+    missions = MissionManager(
+        db=db,
+        opencode=opencode,
+        telemetry=telemetry,
+        on_session_dispatched=watcher.mark_dispatched,
+        publish=hub.publish,
+    )
     tools_runtime = ToolRuntime(
         cfg,
         db,
@@ -232,7 +274,16 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         on_session_dispatched=watcher.mark_dispatched,
         publish=hub.publish,
         media=media,
+        missions=missions,
     )
+    orchestrator = MissionOrchestrator(
+        config=cfg,
+        db=db,
+        missions=missions,
+        tools=tools_runtime,
+        publish=hub.publish,
+    )
+    watcher.orchestrator = orchestrator
     access_token = _load_or_create_secret(cfg.secret_file)
 
     _refresh_task: asyncio.Task[None] | None = None
@@ -294,6 +345,8 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.state.tools = tools_runtime
     app.state.watcher = watcher
     app.state.media = media
+    app.state.missions = missions
+    app.state.orchestrator = orchestrator
     app.state.hub = hub
     app.state.access_token = access_token
 
@@ -745,6 +798,13 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                 "id": sid,
                 "title": t["title"],
                 "project_dir": t["project_dir"],
+                "repo_dir": t.get("repo_dir") or "",
+                "worktree_dir": t.get("worktree_dir") or "",
+                "branch_name": t.get("branch_name") or "",
+                "base_commit": t.get("base_commit") or "",
+                "target": t.get("target") or "",
+                "mission_id": t.get("mission_id") or "",
+                "role": t.get("role") or "",
                 "model_id": t["model_id"],
                 "thread_id": t["thread_id"],
                 "updated_at": t["updated_at"],
@@ -787,6 +847,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                 "model": body.model_id,
                 "target": body.target,
                 "title": body.title,
+                "worktree": body.worktree,
             },
             thread_id=body.thread_id,
         )
@@ -870,6 +931,113 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             )
         except (OpenCodeError, httpx.HTTPError) as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.get("/api/coding/sessions/{session_id}/worktree")
+    async def coding_get_worktree(session_id: str) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(
+                coding.inspect_worktree_diff, db, {"session_id": session_id},
+            )
+        except (WorktreeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/coding/sessions/{session_id}/worktree/merge")
+    async def coding_merge_worktree(session_id: str, body: MergeWorktreeRequest) -> dict[str, Any]:
+        try:
+            res = await asyncio.to_thread(
+                coding.merge_coding_worktree,
+                db,
+                {
+                    "session_id": session_id,
+                    "commit_uncommitted": body.commit_uncommitted,
+                    "commit_message": body.commit_message,
+                    "cleanup": body.cleanup,
+                },
+                allow_supervised=True,
+            )
+            return res
+        except (WorktreeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/coding/sessions/{session_id}/worktree/cleanup")
+    async def coding_cleanup_worktree(session_id: str, body: CleanupWorktreeRequest) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(
+                coding.cleanup_coding_worktree,
+                db,
+                {
+                    "session_id": session_id,
+                    "delete_branch": body.delete_branch,
+                    "force": body.force,
+                },
+            )
+        except (WorktreeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # --- Multi-Agent Missions (Mini-Swarms) -----------------------------------
+
+    @app.get("/api/missions")
+    async def api_list_missions(status: str | None = None, limit: int = 30) -> list[dict[str, Any]]:
+        return db.list_missions(status=status, limit=max(1, min(limit, 100)))
+
+    @app.post("/api/missions")
+    async def api_create_mission(body: CreateMissionRequest) -> dict[str, Any]:
+        try:
+            return await missions.create_mission(
+                project=body.project,
+                goal=body.goal,
+                tasks=body.tasks,
+                title=body.title,
+                mode=body.mode,
+                initial_note=body.initial_note,
+                thread_id=body.thread_id,
+            )
+        except (MissionError, OpenCodeError, WorktreeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/missions/{mission_id}")
+    async def api_get_mission(mission_id: str) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(missions.get_mission_status, mission_id)
+        except MissionError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/missions/{mission_id}/dispatch")
+    async def api_dispatch_mission(mission_id: str) -> dict[str, Any]:
+        dispatched = await missions.dispatch_ready(mission_id)
+        return {"ok": True, "dispatched": dispatched}
+
+    @app.post("/api/missions/{mission_id}/notes")
+    async def api_add_mission_note(mission_id: str, body: MissionNoteRequest) -> dict[str, Any]:
+        if not db.get_mission(mission_id):
+            raise HTTPException(status_code=404, detail="Mission not found")
+        if not body.content.strip():
+            raise HTTPException(status_code=400, detail="content cannot be empty")
+        note = db.add_mission_note(mission_id, body.author, body.content)
+        mission = db.get_mission(mission_id)
+        if mission:
+            hub.publish("mission_updated", {"mission": mission})
+        return note
+
+    @app.post("/api/missions/{mission_id}/merge")
+    async def api_merge_mission(mission_id: str, body: MergeMissionRequest) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(
+                missions.merge_mission,
+                mission_id,
+                commit_uncommitted=body.commit_uncommitted,
+                cleanup=body.cleanup,
+                allow_supervised=True,
+            )
+        except (MissionError, WorktreeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/missions/{mission_id}/abort")
+    async def api_abort_mission(mission_id: str) -> dict[str, Any]:
+        try:
+            return await missions.abort_mission(mission_id)
+        except MissionError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.get("/api/coding/events")
     async def coding_events(directory: str | None = None) -> StreamingResponse:

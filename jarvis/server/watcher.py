@@ -114,6 +114,7 @@ class CodingSessionWatcher:
         self.opencode = opencode
         self.telemetry = telemetry
         self.publish = publish
+        self.orchestrator: Any | None = None
         self._active: dict[str, WatchedSession] = {}
         self._notified_permissions: set[str] = set()
 
@@ -149,6 +150,16 @@ class CodingSessionWatcher:
             await asyncio.sleep(interval)
 
     async def poll_once(self) -> None:
+        # Auto-dispatch any queued mission tasks whose target/peer just came online or freed up
+        if self.orchestrator is not None:
+            active_missions = self.db.list_missions(status="running", limit=10)
+            if any(
+                t["status"] == "queued"
+                for m in active_missions
+                for t in (m.get("tasks") or [])
+            ):
+                await self.orchestrator.missions.dispatch_ready()
+
         now_wall = time.time()
         tracked = self.db.list_coding_sessions(limit=25)
         recent = [r for r in tracked if (now_wall - float(r.get("updated_at") or 0)) <= _RECENT_WINDOW_S]
@@ -185,6 +196,8 @@ class CodingSessionWatcher:
         for sid, raw_st in statuses.items():
             st_type = raw_st.get("type") if isinstance(raw_st, dict) else str(raw_st)
             if st_type not in (None, "idle"):
+                if self.orchestrator is not None:
+                    self.orchestrator.on_session_resumed(sid)
                 if sid in self._active:
                     self._active[sid].saw_busy = True
                 else:
@@ -298,15 +311,28 @@ class CodingSessionWatcher:
             return None
 
     async def _emit_completion(self, ws: WatchedSession, detail: dict[str, Any]) -> None:
-        settings = self.db.get_settings()
-        notify_mode = str(settings.get("agent_notify_mode") or "vocal")
-        project_name = Path(ws.project_dir).name if ws.project_dir else "your project"
         changed_files = [
             str(d.get("file") or d.get("path") or "")
             for d in (detail.get("diffs") or [])
             if d.get("file") or d.get("path")
         ]
         last_text, tool_errors = _extract_last_assistant(detail.get("messages") or [])
+
+        # If this session belongs to a multi-agent mission, let the orchestrator unlock
+        # dependent DAG tasks and coordinate the swarm debrief instead of spamming solo debriefs.
+        if self.orchestrator is not None:
+            handled = await self.orchestrator.on_session_completed(
+                ws.session_id,
+                last_text=last_text,
+                changed_files=changed_files,
+                tool_errors=tool_errors,
+            )
+            if handled:
+                return
+
+        settings = self.db.get_settings()
+        notify_mode = str(settings.get("agent_notify_mode") or "vocal")
+        project_name = Path(ws.project_dir).name if ws.project_dir else "your project"
 
         summary = await self._summarize_with_warm_model(
             project_name=project_name,
@@ -357,7 +383,20 @@ class CodingSessionWatcher:
         pdir = (ws.project_dir if ws else "") or str((rec or {}).get("project_dir") or "")
         project_name = Path(pdir).name if pdir else "the active coding session"
         desc = str(perm.get("title") or perm.get("permission") or perm.get("id") or "an action").strip()
-        summary = f"Sir, the coding agent on {project_name} is waiting for permission to run: {desc}."
+        mission_ctx = (
+            self.orchestrator.on_session_permission(session_id)
+            if self.orchestrator is not None
+            else None
+        )
+        if mission_ctx:
+            m_rec, t_rec = mission_ctx
+            tgt = t_rec.get("resolved_target") or t_rec.get("target") or ""
+            summary = (
+                f"Sir, mission '{m_rec['title']}' worker '{t_rec['role']}'"
+                f"{f' on {tgt}' if tgt else ''} is waiting for permission to run: {desc}."
+            )
+        else:
+            summary = f"Sir, the coding agent on {project_name} is waiting for permission to run: {desc}."
 
         preferred_tid = (ws.thread_id if ws else None) or (rec.get("thread_id") if rec else None)
         thread_id = self._resolve_target_thread(preferred_tid)

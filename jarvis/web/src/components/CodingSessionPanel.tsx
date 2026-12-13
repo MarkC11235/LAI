@@ -8,6 +8,8 @@ import {
   Cpu,
   FileCode2,
   FolderGit2,
+  GitBranch,
+  GitMerge,
   Plus,
   RefreshCw,
   Search,
@@ -15,12 +17,14 @@ import {
   ShieldAlert,
   Square,
   Terminal,
+  Trash2,
   Wrench,
   X,
 } from "lucide-react";
 import { api } from "../api";
 import { renderSafeMarkdown } from "../utils/markdown";
 import { findModelTarget, groupModelsByTarget, resolveEffectiveTargetModels } from "../utils/targets";
+import { MissionBoard } from "./MissionBoard";
 import type {
   CodingPermission,
   CodingSessionDetail,
@@ -28,12 +32,14 @@ import type {
   JarvisSettings,
   ProjectEntry,
   RegistryModel,
+  WorktreeInfo,
 } from "../types";
 
 interface CodingSessionPanelProps {
   settings: JarvisSettings;
   models: RegistryModel[];
   initialSessionId?: string | null;
+  missionSyncVersion?: number;
   onNotify: (text: string, kind?: "info" | "ok" | "error") => void;
 }
 
@@ -180,6 +186,7 @@ export function CodingSessionPanel({
   settings,
   models,
   initialSessionId,
+  missionSyncVersion = 0,
   onNotify,
 }: CodingSessionPanelProps) {
   const [opencodeUp, setOpencodeUp] = useState(false);
@@ -197,7 +204,12 @@ export function CodingSessionPanel({
   const [taskInput, setTaskInput] = useState("");
   const [selectedTarget, setSelectedTarget] = useState<string>("");
   const [codingModel, setCodingModel] = useState(settings.default_coding_model);
+  const [useWorktree, setUseWorktree] = useState(false);
   const [creating, setCreating] = useState(false);
+
+  // Worktree inspection & merge controls for isolated sessions
+  const [worktreeInfo, setWorktreeInfo] = useState<WorktreeInfo | null>(null);
+  const [wtBusy, setWtBusy] = useState(false);
 
   const targetGroups = useMemo(() => groupModelsByTarget(models), [models]);
   const effectiveTargets = useMemo(
@@ -336,6 +348,7 @@ export function CodingSessionPanel({
         task: taskInput.trim(),
         model_id: codingModel,
         target: selectedTarget || undefined,
+        worktree: useWorktree,
       });
       const sid = String(res.session_id || "");
       setTaskInput("");
@@ -428,6 +441,61 @@ export function CodingSessionPanel({
   }, [sessions, sessionFilter]);
 
   const selectedSummary = sessions.find((s) => s.id === selectedId) ?? null;
+
+  const refreshWorktree = useCallback(async (id: string) => {
+    try {
+      const info = await api.codingWorktree(id);
+      if (selectedIdRef.current === id) setWorktreeInfo(info);
+    } catch {
+      if (selectedIdRef.current === id) setWorktreeInfo(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (selectedSummary?.branch_name && selectedId) {
+      void refreshWorktree(selectedId);
+    } else {
+      setWorktreeInfo(null);
+    }
+  }, [selectedId, selectedSummary?.branch_name, refreshWorktree]);
+
+  const handleMergeWorktree = async (commitUncommitted: boolean) => {
+    if (!selectedId) return;
+    setWtBusy(true);
+    try {
+      const res = await api.mergeCodingWorktree(selectedId, {
+        commit_uncommitted: commitUncommitted,
+        cleanup: true,
+      });
+      onNotify(
+        res.merged_commit
+          ? `Merged branch -> ${res.merged_commit}${res.cleaned_up ? " (worktree cleaned)" : ""}`
+          : "Branch merged",
+        "ok",
+      );
+      await refreshWorktree(selectedId);
+      await refreshList();
+    } catch (err) {
+      onNotify(`Merge failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    } finally {
+      setWtBusy(false);
+    }
+  };
+
+  const handleCleanupWorktree = async () => {
+    if (!selectedId) return;
+    setWtBusy(true);
+    try {
+      await api.cleanupCodingWorktree(selectedId, { delete_branch: true, force: true });
+      onNotify("Worktree removed", "ok");
+      await refreshWorktree(selectedId);
+      await refreshList();
+    } catch (err) {
+      onNotify(`Cleanup failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    } finally {
+      setWtBusy(false);
+    }
+  };
 
   return (
     <div className="coding-layout">
@@ -584,6 +652,25 @@ export function CodingSessionPanel({
                   ))}
                 </select>
               </div>
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 6,
+                  fontSize: 11,
+                  color: "var(--text-muted)",
+                  cursor: "pointer",
+                }}
+                title="Creates a separate git worktree + branch so multiple agents can edit this repo concurrently"
+              >
+                <input
+                  type="checkbox"
+                  checked={useWorktree}
+                  onChange={(e) => setUseWorktree(e.target.checked)}
+                />
+                <GitBranch size={11} />
+                <span>Isolate in git worktree (safe for parallel agents)</span>
+              </label>
               <textarea
                 className="textarea"
                 rows={3}
@@ -679,8 +766,14 @@ export function CodingSessionPanel({
                   <div className="coding-session-meta">
                     <span className="coding-meta-chip">
                       <FolderGit2 size={10} />
-                      {repoName(s.project_dir || s.id)}
+                      {repoName(s.repo_dir || s.project_dir || s.id)}
                     </span>
+                    {s.branch_name && (
+                      <span className="coding-meta-chip" style={{ color: "var(--emerald)" }} title={s.branch_name}>
+                        <GitBranch size={10} />
+                        {s.branch_name.replace(/^jarvis\//, "")}
+                      </span>
+                    )}
                     {s.model_id && (
                       <span className="coding-meta-chip muted">
                         <Cpu size={10} />
@@ -714,8 +807,22 @@ export function CodingSessionPanel({
         </div>
       </aside>
 
-      {/* Right: Pinned Header + Auto-Scrolling Transcript + Pinned Composer */}
+      {/* Right: Swarm Mission Control + Pinned Header + Auto-Scrolling Transcript + Pinned Composer */}
       <div className="coding-detail">
+        <div style={{ flexShrink: 0, padding: "10px 12px 0" }}>
+          <MissionBoard
+            settings={settings}
+            models={models}
+            projects={projects}
+            selectedSessionId={selectedId}
+            syncVersion={missionSyncVersion}
+            onSelectSession={(sid) => {
+              setSelectedId(sid);
+              void refreshList();
+            }}
+            onNotify={onNotify}
+          />
+        </div>
         {selectedId && detail ? (
           <>
             {/* Pinned Session Header */}
@@ -735,7 +842,7 @@ export function CodingSessionPanel({
                     {String(detail.session?.title || selectedSummary?.title || selectedId)}
                   </div>
                   <div style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-muted)" }}>
-                    {repoName(selectedSummary?.project_dir || String(detail.session?.directory || ""))} ·{" "}
+                    {repoName(selectedSummary?.repo_dir || selectedSummary?.project_dir || String(detail.session?.directory || ""))} ·{" "}
                     {selectedSummary?.model_id || settings.default_coding_model} · {selectedId}
                   </div>
                 </div>
@@ -756,6 +863,79 @@ export function CodingSessionPanel({
                   </button>
                 </div>
               </div>
+
+              {/* Isolated Git Worktree Controls */}
+              {selectedSummary?.branch_name && (
+                <div
+                  className="hud-card"
+                  style={{
+                    padding: "8px 12px",
+                    display: "flex",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 8,
+                    borderColor: worktreeInfo?.merge_check?.clean === false
+                      ? "rgba(255,77,94,0.55)"
+                      : "rgba(46,229,157,0.35)",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", minWidth: 0 }}>
+                    <span className="pill emerald" style={{ fontSize: 10 }}>
+                      <GitBranch size={10} /> {selectedSummary.branch_name}
+                    </span>
+                    {worktreeInfo && (
+                      <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-muted)" }}>
+                        {worktreeInfo.commits.length} commit(s)
+                        {worktreeInfo.uncommitted_files.length > 0
+                          ? ` · ${worktreeInfo.uncommitted_files.length} uncommitted`
+                          : ""}
+                        {worktreeInfo.merge_check.clean
+                          ? " · Clean merge"
+                          : ` · Conflicts: ${worktreeInfo.merge_check.conflicts.slice(0, 3).join(", ")}`}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      onClick={() => selectedId && void refreshWorktree(selectedId)}
+                      disabled={wtBusy}
+                    >
+                      <RefreshCw size={11} /> Check
+                    </button>
+                    {worktreeInfo?.branch_exists && worktreeInfo.has_changes && (
+                      <button
+                        type="button"
+                        className="btn primary sm"
+                        onClick={() => void handleMergeWorktree(worktreeInfo.uncommitted_files.length > 0)}
+                        disabled={wtBusy || !worktreeInfo.main_repo_clean || !worktreeInfo.merge_check.clean}
+                        title={
+                          !worktreeInfo.main_repo_clean
+                            ? "Main repo has uncommitted changes — commit or stash before merging"
+                            : !worktreeInfo.merge_check.clean
+                              ? "Merge conflicts detected"
+                              : "Merge branch into main repo and clean up worktree"
+                        }
+                      >
+                        <GitMerge size={11} /> {wtBusy ? "Merging..." : "Merge & Clean"}
+                      </button>
+                    )}
+                    {worktreeInfo?.exists && (
+                      <button
+                        type="button"
+                        className="btn danger sm"
+                        onClick={() => void handleCleanupWorktree()}
+                        disabled={wtBusy}
+                        title="Discard worktree directory and jarvis/* branch"
+                      >
+                        <Trash2 size={11} /> Discard
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Session-level pending permissions */}
               {detail.permissions.length > 0 && (

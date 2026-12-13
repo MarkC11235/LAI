@@ -211,6 +211,7 @@ class TelemetryCollector:
         self._cpu_prev: tuple[int, int] | None = None
         self._cached_services: list[dict[str, Any]] = []
         self._cached_peers: list[dict[str, Any]] = []
+        self._peer_fail_counts: dict[str, int] = {}
         self._cached_tailscale_dns: str | None = None
         self._services_lock = threading.Lock()
 
@@ -452,11 +453,12 @@ class TelemetryCollector:
     def _probe_peer(pm: Any) -> tuple[dict[str, Any], dict[str, Any]]:
         peer_url = pm.peer.url.rstrip("/")
         peer_proxy = Proxy(peer_url)
-        peer_up = peer_proxy.healthy(timeout=1.0)
+        # Background thread only — 3s accommodates Wi-Fi power-save + fresh TLS 1.3 handshake
+        peer_up = peer_proxy.healthy(timeout=3.0)
         peer_loaded: list[str] = []
         bare_loaded: list[str] = []
         if peer_up:
-            for item in parse_running(peer_proxy.running(timeout=1.5)):
+            for item in parse_running(peer_proxy.running(timeout=3.0)):
                 bare = str(item.get("model") or "")
                 if bare:
                     bare_loaded.append(bare)
@@ -550,8 +552,24 @@ class TelemetryCollector:
                     }
                     for r in rows
                 ]
+                prev_by_key = {p["key"]: p for p in self._cached_peers}
                 peer_states: list[dict[str, Any]] = []
                 for peer_state, service_row in peer_results:
+                    key = peer_state["key"]
+                    if peer_state["up"]:
+                        self._peer_fail_counts[key] = 0
+                    else:
+                        fails = self._peer_fail_counts.get(key, 0) + 1
+                        self._peer_fail_counts[key] = fails
+                        prev = prev_by_key.get(key)
+                        # Tolerate a single transient Wi-Fi/TLS timeout when previously online
+                        if prev and prev.get("up") and fails < 2:
+                            peer_state = dict(prev)
+                            service_row = {
+                                **service_row,
+                                "up": True,
+                                "detail": f"{peer_state['label']} · idle",
+                            }
                     peer_states.append(peer_state)
                     services_list.append(service_row)
                 if services_list:

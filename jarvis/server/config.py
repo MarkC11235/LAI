@@ -35,9 +35,10 @@ Capabilities:
 - You can open, inspect, steer, reject permission requests for, and abort live OpenCode coding
   sessions, read project files and git diffs directly for follow-up questions, plus browse
   (Playwright) and run Deep Research (LDR) when MCP tools are active. When the user specifies
-  a machine or GPU slot (e.g. "on HP", "on SYCL1", "on SYCL0"), pass that as `target` to
-  open_coding_session or send_to_coding_session so the assigned model for that machine runs
-  concurrently with other machines.
+  a machine or GPU slot (e.g. "on HP", "on SYCL1", "on VICTUS"), pass that as `target`. For
+  multi-part work or mini-swarms, use `create_mission` to fan out isolated git-worktree tasks
+  with `complexity` ("high"/"medium"/"low") and `depends_on` so hard tasks route to the
+  strongest nodes while helper nodes handle lighter work concurrently.
 - You can generate local images (generate_image) and videos (generate_video) on SYCL1 via
   sd-server while remaining resident on SYCL0, and check or list creations (check_media_job,
   list_media_jobs). Image generation completes inline; video jobs run in the background and
@@ -64,6 +65,8 @@ DEFAULT_USER_SETTINGS: dict[str, object] = {
     "sfx_enabled": True,
     "auto_open_coding_tab": True,
     "agent_notify_mode": "vocal",  # "vocal" (chat + voice + chime) | "quiet" (chat + toast only)
+    "orchestrator_mode": "supervised",  # "supervised" (human approves merges) | "autonomous"
+    "target_tiers": {},  # Optional tier overrides, e.g. {"SYCL1": 1, "VICTUS": 1, "HP": 2}
     "system_prompt": DEFAULT_SYSTEM_PROMPT,
 }
 

@@ -7,12 +7,16 @@ import type {
   JarvisSettings,
   MediaJob,
   MediaKind,
+  Mission,
+  MissionNote,
+  MissionStatusResponse,
   ProjectEntry,
   RegistryModel,
   SwapActivityResponse,
   TelemetrySnapshot,
   Thread,
   TodoItem,
+  WorktreeInfo,
 } from "./types";
 
 let bearerToken: string | null = null;
@@ -130,10 +134,76 @@ export const api = {
     target?: string;
     title?: string;
     thread_id?: string;
+    worktree?: boolean;
   }) =>
     req<Record<string, unknown>>("/api/coding/sessions", {
       method: "POST",
       body: JSON.stringify(body),
+    }),
+  codingWorktree: (id: string) =>
+    req<WorktreeInfo>(`/api/coding/sessions/${encodeURIComponent(id)}/worktree`),
+  mergeCodingWorktree: (
+    id: string,
+    body: { commit_uncommitted?: boolean; commit_message?: string; cleanup?: boolean } = {},
+  ) =>
+    req<{ ok: boolean; merged_commit?: string; cleaned_up?: boolean }>(
+      `/api/coding/sessions/${encodeURIComponent(id)}/worktree/merge`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  cleanupCodingWorktree: (
+    id: string,
+    body: { delete_branch?: boolean; force?: boolean } = {},
+  ) =>
+    req<{ ok: boolean; removed_dir?: boolean; deleted_branch?: boolean }>(
+      `/api/coding/sessions/${encodeURIComponent(id)}/worktree/cleanup`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+
+  // Multi-agent Missions (Mini-Swarms)
+  listMissions: (status?: string, limit = 30) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (status) qs.set("status", status);
+    return req<Mission[]>(`/api/missions?${qs.toString()}`);
+  },
+  getMission: (id: string) =>
+    req<MissionStatusResponse>(`/api/missions/${encodeURIComponent(id)}`),
+  createMission: (body: {
+    project: string;
+    goal: string;
+    title?: string;
+    mode?: "supervised" | "autonomous";
+    initial_note?: string;
+    tasks: Array<{
+      role: string;
+      title?: string;
+      prompt: string;
+      complexity?: "high" | "medium" | "low";
+      target?: string;
+      depends_on?: string[];
+      worktree?: boolean;
+    }>;
+  }) =>
+    req<{ ok: boolean; mission: Mission; dispatched: unknown[] }>("/api/missions", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  dispatchMission: (id: string) =>
+    req<{ ok: boolean; dispatched: unknown[] }>(`/api/missions/${encodeURIComponent(id)}/dispatch`, {
+      method: "POST",
+    }),
+  addMissionNote: (id: string, content: string, author = "user") =>
+    req<MissionNote>(`/api/missions/${encodeURIComponent(id)}/notes`, {
+      method: "POST",
+      body: JSON.stringify({ content, author }),
+    }),
+  mergeMission: (id: string, body: { commit_uncommitted?: boolean; cleanup?: boolean } = {}) =>
+    req<{ ok: boolean; merged?: unknown[]; mission?: Mission; error?: string }>(
+      `/api/missions/${encodeURIComponent(id)}/merge`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+  abortMission: (id: string) =>
+    req<{ ok: boolean; mission: Mission }>(`/api/missions/${encodeURIComponent(id)}/abort`, {
+      method: "POST",
     }),
   codingSessionDetail: (id: string) =>
     req<CodingSessionDetail>(`/api/coding/sessions/${encodeURIComponent(id)}`),
@@ -259,6 +329,9 @@ export function openEventStream(path: string, onEvent: (event: string, data: unk
     "coding_session_opened",
     "coding_session_completed",
     "coding_permission_needed",
+    "mission_created",
+    "mission_updated",
+    "mission_completed",
     "calendar_updated",
     "todos_updated",
     "media_job_updated",

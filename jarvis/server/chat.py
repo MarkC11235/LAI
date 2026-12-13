@@ -30,6 +30,7 @@ def _build_api_messages(
     model_supports_vision: bool,
     *,
     target_summary: str = "",
+    mission_summary: str = "",
 ) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     seen_sessions: dict[str, str] = {}
@@ -71,6 +72,8 @@ def _build_api_messages(
         ctx_parts = [f"current local date/time: {now_local.strftime('%A, %Y-%m-%d %H:%M %Z')}"]
         if target_summary:
             ctx_parts.append(f"coding targets (target=assigned model): {target_summary}")
+        if mission_summary:
+            ctx_parts.append(f"active missions: {mission_summary}")
         if seen_sessions:
             recent = list(seen_sessions.items())[-3:]
             summary = ", ".join(f"{sid} ({proj})" if proj else sid for sid, proj in recent)
@@ -150,11 +153,21 @@ async def stream_chat_turn(
     for tgt, mid in target_models.items():
         lbl = peer_labels.get(tgt)
         target_parts.append(f"{tgt} ({lbl})={mid}" if lbl else f"{tgt}={mid}")
+    active_missions = [
+        m for m in db.list_missions(limit=10)
+        if m.get("status") in ("running", "reviewing", "awaiting_user")
+    ]
+    mission_parts = []
+    for m in active_missions[:4]:
+        tasks = m.get("tasks") or []
+        done = sum(1 for t in tasks if t["status"] == "done")
+        mission_parts.append(f"{m['id']} ({m['project']}, {m['status']}, {done}/{len(tasks)} done)")
     api_messages = _build_api_messages(
         str(settings["system_prompt"]),
         history,
         supports_vision,
         target_summary=", ".join(target_parts),
+        mission_summary="; ".join(mission_parts),
     )
     # Keep the system prefix immutable so llama-server's KV cache stays hot across typed & spoken turns
     if spoken and api_messages and api_messages[-1]["role"] == "user":

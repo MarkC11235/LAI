@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -9,9 +10,11 @@ from typing import Any
 
 import httpx
 
+from jarvis.server import worktrees
 from jarvis.server.db import JarvisDB
 from jarvis.server.opencode import OpenCodeClient, OpenCodeError
 from jarvis.server.telemetry import resolve_coding_model, resolve_target_key
+from jarvis.server.worktrees import WorktreeError
 
 
 def resolve_coding_session(
@@ -64,9 +67,10 @@ async def open_coding_session(
     registry_models: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     settings = db.get_settings()
-    project_dir = opencode.resolve_project_dir(
+    projects_root = Path(str(settings["projects_root"])).expanduser()
+    repo_dir = opencode.resolve_project_dir(
         str(args.get("project", "")),
-        str(settings["projects_root"]),
+        str(projects_root),
     )
     task = str(args.get("task", "")).strip()
     if not task:
@@ -81,25 +85,56 @@ async def open_coding_session(
         target=raw_target,
     )
     title = str(args.get("title") or task[:64])
+    use_worktree = bool(args.get("worktree"))
+    role = str(args.get("role") or "").strip()
+    mission_id = str(args.get("mission_id") or "").strip()
 
-    await opencode.ensure_running()
-    created = await opencode.create_session(project_dir, title=title)
-    sid = str(created.get("id") or "")
-    if not sid:
-        raise OpenCodeError("OpenCode returned a session without an id")
+    wt_info: dict[str, str] | None = None
+    session_dir = repo_dir
+    if use_worktree:
+        slug_src = role or str(args.get("branch_slug") or title)
+        wt_info = worktrees.create_worktree(Path(repo_dir), projects_root, slug_src)
+        session_dir = wt_info["worktree_dir"]
 
-    await opencode.send_prompt(sid, task, directory=project_dir, model_id=model_id, async_mode=True)
+    try:
+        await opencode.ensure_running()
+        created = await opencode.create_session(session_dir, title=title)
+        sid = str(created.get("id") or "")
+        if not sid:
+            raise OpenCodeError("OpenCode returned a session without an id")
+
+        await opencode.send_prompt(sid, task, directory=session_dir, model_id=model_id, async_mode=True)
+    except Exception:
+        if wt_info:
+            with contextlib.suppress(WorktreeError):
+                worktrees.remove_worktree(
+                    Path(wt_info["repo_dir"]),
+                    Path(wt_info["worktree_dir"]),
+                    projects_root,
+                    wt_info["branch_name"],
+                    delete_branch=True,
+                    force=True,
+                )
+        raise
+
     record = db.upsert_coding_session(
         opencode_session_id=sid,
         title=created.get("title") or title,
-        project_dir=project_dir,
+        project_dir=session_dir,
         model_id=model_id,
         thread_id=thread_id,
+        repo_dir=wt_info["repo_dir"] if wt_info else repo_dir,
+        worktree_dir=wt_info["worktree_dir"] if wt_info else "",
+        branch_name=wt_info["branch_name"] if wt_info else "",
+        base_commit=wt_info["base_commit"] if wt_info else "",
+        target=resolved_target or "",
+        mission_id=mission_id,
+        role=role,
     )
     if on_dispatched:
         on_dispatched(
             session_id=sid,
-            project_dir=project_dir,
+            project_dir=session_dir,
             thread_id=thread_id,
             title=record["title"],
             model_id=model_id,
@@ -109,7 +144,10 @@ async def open_coding_session(
         "ok": True,
         "session_id": sid,
         "title": record["title"],
-        "project_dir": project_dir,
+        "project_dir": session_dir,
+        "repo_dir": record["repo_dir"],
+        "worktree_dir": record["worktree_dir"] or None,
+        "branch_name": record["branch_name"] or None,
         "model_id": model_id,
         "target": resolved_target,
         "local_url": opencode.external_session_url(sid, use_tailscale=False),
@@ -358,3 +396,99 @@ async def respond_coding_permission(
     pid = str(args["permission_id"])
     await opencode.ensure_running()
     return await opencode.reply_permission(sid, pid, decision, directory=directory)
+
+
+def _require_worktree_session(
+    db: JarvisDB,
+    args: dict[str, Any],
+    *,
+    thread_id: str | None = None,
+) -> dict[str, Any]:
+    sid, _dir, tracked = resolve_coding_session(db, args, thread_id=thread_id)
+    if not tracked or not tracked.get("worktree_dir") or not tracked.get("branch_name"):
+        raise WorktreeError(
+            f"Coding session '{sid}' is not running in an isolated git worktree."
+        )
+    return tracked
+
+
+def inspect_worktree_diff(
+    db: JarvisDB,
+    args: dict[str, Any],
+    *,
+    thread_id: str | None = None,
+) -> dict[str, Any]:
+    tracked = _require_worktree_session(db, args, thread_id=thread_id)
+    info = worktrees.inspect_worktree(
+        Path(tracked["repo_dir"]),
+        Path(tracked["worktree_dir"]),
+        str(tracked["branch_name"]),
+        str(tracked.get("base_commit") or ""),
+    )
+    return {
+        "session_id": tracked["opencode_session_id"],
+        "title": tracked["title"],
+        "target": tracked.get("target") or None,
+        **info,
+    }
+
+
+def merge_coding_worktree(
+    db: JarvisDB,
+    args: dict[str, Any],
+    *,
+    thread_id: str | None = None,
+    allow_supervised: bool = False,
+) -> dict[str, Any]:
+    tracked = _require_worktree_session(db, args, thread_id=thread_id)
+    settings = db.get_settings()
+    mode = str(settings.get("orchestrator_mode") or "supervised")
+    if not allow_supervised and mode != "autonomous":
+        dry = worktrees.inspect_worktree(
+            Path(tracked["repo_dir"]),
+            Path(tracked["worktree_dir"]),
+            str(tracked["branch_name"]),
+            str(tracked.get("base_commit") or ""),
+        )
+        return {
+            "ok": False,
+            "requires_approval": True,
+            "orchestrator_mode": mode,
+            "branch_name": tracked["branch_name"],
+            "merge_check": dry["merge_check"],
+            "error": (
+                "Orchestrator mode is 'supervised', so merging worktree branches requires the user "
+                "to click Merge in the HUD (or switch orchestrator_mode to 'autonomous' in Settings)."
+            ),
+        }
+    projects_root = Path(str(settings["projects_root"])).expanduser()
+    res = worktrees.merge_worktree(
+        Path(tracked["repo_dir"]),
+        Path(tracked["worktree_dir"]),
+        projects_root,
+        str(tracked["branch_name"]),
+        commit_uncommitted=bool(args.get("commit_uncommitted", False)),
+        commit_message=str(args.get("commit_message") or "").strip() or None,
+        cleanup=bool(args.get("cleanup", False)),
+    )
+    return {"session_id": tracked["opencode_session_id"], **res}
+
+
+def cleanup_coding_worktree(
+    db: JarvisDB,
+    args: dict[str, Any],
+    *,
+    thread_id: str | None = None,
+) -> dict[str, Any]:
+    tracked = _require_worktree_session(db, args, thread_id=thread_id)
+    settings = db.get_settings()
+    projects_root = Path(str(settings["projects_root"])).expanduser()
+    res = worktrees.remove_worktree(
+        Path(tracked["repo_dir"]),
+        Path(tracked["worktree_dir"]),
+        projects_root,
+        str(tracked["branch_name"]),
+        delete_branch=bool(args.get("delete_branch", False)),
+        force=bool(args.get("force", False)),
+    )
+    return {"session_id": tracked["opencode_session_id"], **res}

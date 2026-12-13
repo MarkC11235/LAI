@@ -12,6 +12,7 @@ import httpx
 from jarvis.server.config import ServerConfig
 from jarvis.server.db import JarvisDB
 from jarvis.server.media import MediaManager
+from jarvis.server.missions import MissionError, MissionManager
 from jarvis.server.opencode import OpenCodeClient, OpenCodeError
 from jarvis.server.telemetry import TelemetryCollector, resolve_unload_target
 from jarvis.server.tools import coding, mcpo, planner, project, web
@@ -19,6 +20,7 @@ from jarvis.server.tools import media as media_tools
 from jarvis.server.tools.mcpo import McpoEndpoint, deref_schema, extract_request_schema
 from jarvis.server.tools.schemas import BUILTIN_SCHEMAS
 from jarvis.server.tools.web import assert_public_url
+from jarvis.server.worktrees import WorktreeError
 from lai.proxy import Proxy
 
 __all__ = [
@@ -41,6 +43,7 @@ class ToolRuntime:
         on_session_dispatched: Callable[..., Any] | None = None,
         publish: Callable[[str, dict[str, Any]], None] | None = None,
         media: MediaManager | None = None,
+        missions: MissionManager | None = None,
     ) -> None:
         self.config = config
         self.db = db
@@ -49,6 +52,7 @@ class ToolRuntime:
         self.on_session_dispatched = on_session_dispatched
         self.publish = publish
         self.media = media
+        self.missions = missions
         self._mcpo_map: dict[str, McpoEndpoint] = {}
         self._mcpo_cache_schemas: list[dict[str, Any]] = []
         self._mcpo_cache_until: float = 0.0
@@ -132,6 +136,66 @@ class ToolRuntime:
                 return await coding.respond_coding_permission(
                     self.db, self.opencode, arguments, thread_id=thread_id,
                 )
+            if name == "inspect_worktree_diff":
+                return await asyncio.to_thread(
+                    coding.inspect_worktree_diff, self.db, arguments, thread_id=thread_id,
+                )
+            if name == "merge_coding_worktree":
+                return await asyncio.to_thread(
+                    coding.merge_coding_worktree,
+                    self.db,
+                    arguments,
+                    thread_id=thread_id,
+                    allow_supervised=False,
+                )
+            if name == "cleanup_coding_worktree":
+                return await asyncio.to_thread(
+                    coding.cleanup_coding_worktree, self.db, arguments, thread_id=thread_id,
+                )
+            if name == "create_mission":
+                if not self.missions:
+                    return {"error": "Mission manager is not initialized"}
+                return await self.missions.create_mission(
+                    project=str(arguments.get("project", "")),
+                    goal=str(arguments.get("goal", "")),
+                    tasks=list(arguments.get("tasks") or []),
+                    title=arguments.get("title"),
+                    mode=arguments.get("mode"),
+                    initial_note=arguments.get("initial_note"),
+                    thread_id=thread_id,
+                )
+            if name == "get_mission_status":
+                if not self.missions:
+                    return {"error": "Mission manager is not initialized"}
+                return await asyncio.to_thread(
+                    self.missions.get_mission_status, arguments.get("mission_id"),
+                )
+            if name == "update_mission":
+                if not self.missions:
+                    return {"error": "Mission manager is not initialized"}
+                return await self.missions.update_mission(
+                    str(arguments["mission_id"]),
+                    add_tasks=arguments.get("add_tasks"),
+                    steer_task=arguments.get("steer_task"),
+                    retry_task=arguments.get("retry_task"),
+                    post_note=arguments.get("post_note"),
+                    status=arguments.get("status"),
+                    summary=arguments.get("summary"),
+                )
+            if name == "merge_mission":
+                if not self.missions:
+                    return {"error": "Mission manager is not initialized"}
+                return await asyncio.to_thread(
+                    self.missions.merge_mission,
+                    str(arguments["mission_id"]),
+                    commit_uncommitted=bool(arguments.get("commit_uncommitted", True)),
+                    cleanup=bool(arguments.get("cleanup", True)),
+                    allow_supervised=False,
+                )
+            if name == "abort_mission":
+                if not self.missions:
+                    return {"error": "Mission manager is not initialized"}
+                return await self.missions.abort_mission(str(arguments["mission_id"]))
             if name == "list_projects":
                 settings = self.db.get_settings()
                 return {
@@ -185,7 +249,7 @@ class ToolRuntime:
             if name in self._mcpo_map:
                 return await mcpo.execute_mcpo(self.config.mcpo_url, self._mcpo_map[name], arguments)
             return {"error": f"Unknown tool: {name}"}
-        except (OpenCodeError, httpx.HTTPError, ValueError, OSError) as exc:
+        except (OpenCodeError, WorktreeError, MissionError, httpx.HTTPError, ValueError, OSError) as exc:
             return {"error": str(exc)}
 
     async def _tool_load_model(self, args: dict[str, Any]) -> dict[str, Any]:

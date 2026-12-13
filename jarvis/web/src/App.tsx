@@ -82,6 +82,7 @@ export function App() {
   const [focusedCodingSessionId, setFocusedCodingSessionId] = useState<string | null>(null);
   const [plannerSyncVersion, setPlannerSyncVersion] = useState(0);
   const [mediaSyncVersion, setMediaSyncVersion] = useState(0);
+  const [missionSyncVersion, setMissionSyncVersion] = useState(0);
 
   // Data
   const [settings, setSettings] = useState<JarvisSettings>(DEFAULT_SETTINGS);
@@ -290,6 +291,24 @@ export function App() {
           setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
           if (msg.role === "assistant" && msg.meta?.prompt_tokens) {
             setLastMetrics(msg.meta);
+          }
+        }
+      } else if (ev === "mission_created" || ev === "mission_updated") {
+        setMissionSyncVersion((v) => v + 1);
+      } else if (ev === "mission_completed") {
+        setMissionSyncVersion((v) => v + 1);
+        const title = payload.title ? String(payload.title) : "Mission";
+        const summary = payload.summary ? String(payload.summary) : "";
+        const hasErrors = Boolean(payload.has_errors);
+        const mode = settingsRef.current.agent_notify_mode ?? (payload.notify_mode === "quiet" ? "quiet" : "vocal");
+        notify(
+          hasErrors ? `Mission finished with issues: ${title}` : `Mission ready: ${title}`,
+          hasErrors ? "error" : "ok",
+        );
+        if (mode === "vocal") {
+          voiceRef.current?.playSfx(hasErrors ? "tool" : "ready");
+          if (summary && !isStreamingRef.current) {
+            voiceRef.current?.speakText(summary);
           }
         }
       } else if (ev === "coding_session_completed" || ev === "coding_permission_needed") {
@@ -953,6 +972,7 @@ export function App() {
               settings={settings}
               models={models.filter((m) => m.engine !== "sd.cpp" && m.modality !== "image" && m.modality !== "video")}
               initialSessionId={focusedCodingSessionId}
+              missionSyncVersion={missionSyncVersion}
               onNotify={notify}
             />
           )}

@@ -1,7 +1,13 @@
 import { useMemo, useState } from "react";
 import { X } from "lucide-react";
 import { groupModelsByTarget, resolveEffectiveTargetModels } from "../utils/targets";
-import type { AgentNotifyMode, JarvisSettings, RegistryModel, VoiceMode } from "../types";
+import type {
+  AgentNotifyMode,
+  JarvisSettings,
+  OrchestratorMode,
+  RegistryModel,
+  VoiceMode,
+} from "../types";
 
 interface SettingsModalProps {
   settings: JarvisSettings;
@@ -254,6 +260,24 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
                 <option value="quiet">Quiet — Post debrief in chat &amp; HUD toast only</option>
               </select>
             </div>
+          </div>
+
+          <div>
+            <label className="hud-label" style={{ marginBottom: 4 }}>
+              Multi-Agent Orchestrator Mode
+            </label>
+            <select
+              className="select"
+              value={form.orchestrator_mode ?? "supervised"}
+              onChange={(e) => setForm({ ...form, orchestrator_mode: e.target.value as OrchestratorMode })}
+            >
+              <option value="supervised">
+                Supervised (Locked Down) — J.A.R.V.I.S. checks conflicts &amp; debriefs; you approve merges
+              </option>
+              <option value="autonomous">
+                Autonomous — J.A.R.V.I.S. auto-merges clean worktree branches &amp; runs verification
+              </option>
+            </select>
           </div>
 
           <div style={{ display: "flex", gap: 16, flexWrap: "wrap", fontSize: 12 }}>

@@ -177,7 +177,47 @@ LFM25_MOE = Model(
     ),
 )
 
+# ===========================================================================
+# Qwen4-35B-A3B (MoE, arch qwen4exp, 3B active), UD-IQ2_XXS, RTX 2060S + CPU
+# ===========================================================================
+# Shard 1 (~11.9 GB) splits across 7.5 GB VRAM + ~10 GiB available RAM; shard 2
+# (~11.5 GB engram) stays mmap'd on NVMe (qwen4exp constraint). Needs b12973+.
+QWEN4_THINKING_SAMPLER = {
+    "temp": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repeat_penalty": 1.0,
+}
+
+QWEN4_35B = Model(
+    id="qwen4-35b",
+    name="Qwen4-35B-A3B UD-IQ2_XXS · CUDA0 · experts in RAM",
+    arch="qwen4exp",
+    weights="Qwen4-35B-A3B/UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf",
+    context=32768,
+    max_output=16384,
+    vram_gb=6.5,  # estimate; confirm with nvidia-smi under 32k load
+    device="CUDA0",
+    cpu_moe_layers=28,  # 28/40 expert layers in RAM (~7.5 GB), 12 on RTX 2060S; tune after nvidia-smi
+    kv_type=None,       # f16 required by qwen4exp (only 10/40 layers have KV)
+    load_mode=None,     # mmap required by qwen4exp so the engram stays on NVMe
+    ubatch=512,
+    batch=2048,
+    ttl=3600,
+    reasoning_field="reasoning_content",
+    sampler=QWEN4_THINKING_SAMPLER,
+    request_params={"chat_template_kwargs": {"reasoning_effort": "high"}},
+    extra_args=["-t", "8"],  # Ryzen 7 5700G: 8 physical cores
+    notes=(
+        "Experimental 2-bit quant for 14 GiB RAM + 8 GB VRAM. Needs llama.cpp CUDA b12973+. "
+        "Confirm tool-call JSON accuracy and VRAM/RAM headroom via `lai smoke`."
+    ),
+)
+
 MODELS: list[Model] = [
+    QWEN4_35B,
     QWEN35_9B,
     LFM25_MOE,
 ]

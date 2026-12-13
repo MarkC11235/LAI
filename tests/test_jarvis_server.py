@@ -1033,5 +1033,674 @@ def test_telemetry_snapshot_probes_peers_via_proxy(monkeypatch):
     assert hp_peer["up"] is True
     assert hp_peer["loaded_models"] == ["hp/qwen35-9b"]
 
+    # A single transient peer timeout should not flap an online peer to offline; 2 consecutive should
+    def failing_hp_request(self, path: str, *, method: str = "GET", body=None, timeout: float = 30):
+        if "mark-hp" in self.base_url:
+            return Response(0, "timed out")
+        return orig_fake(self, path, method=method, body=body, timeout=timeout)
+
+    monkeypatch.setattr(Proxy, "request", failing_hp_request)
+    snap_blip = collector.snapshot(include_services=True)
+    assert next(p for p in snap_blip["peers"] if p["key"] == "hp")["up"] is True
+    snap_down = collector.snapshot(include_services=True)
+    assert next(p for p in snap_down["peers"] if p["key"] == "hp")["up"] is False
+
+
+def test_git_worktree_isolation_conflict_detection_and_modes(tmp_path: Path):
+    import asyncio
+    import subprocess
+
+    from jarvis.server import worktrees
+    from jarvis.server.tools import coding
+    from jarvis.server.worktrees import WorktreeError
+
+    projects_root = tmp_path / "projects"
+    repo = projects_root / "demo"
+    repo.mkdir(parents=True)
+
+    def git(*args: str, cwd: Path = repo) -> None:
+        proc = subprocess.run(
+            ["git", "-C", str(cwd), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"git {args} failed: {proc.stderr}"
+
+    git("init")
+    git("config", "user.name", "Test User")
+    git("config", "user.email", "test@example.com")
+    (repo / "shared.txt").write_text("line1\n")
+    git("add", "-A")
+    git("commit", "-m", "initial")
+
+    # Safety check: unmanaged path is refused
+    with pytest.raises(WorktreeError, match="unmanaged"):
+        worktrees.remove_worktree(repo, repo, projects_root)
+
+    # Launch two isolated worktree coding sessions on the SAME repo
+    db = JarvisDB(tmp_path / "jarvis.db")
+    db.update_settings({
+        "projects_root": str(projects_root),
+        "default_coding_model": "qwen4-35b-c1",
+        "orchestrator_mode": "supervised",
+    })
+
+    class FakeOpenCode:
+        def __init__(self) -> None:
+            self.created: list[tuple[str, str]] = []
+
+        @staticmethod
+        def resolve_project_dir(project: str, root: str) -> str:
+            return str(Path(root) / project)
+
+        async def ensure_running(self) -> bool:
+            return True
+
+        async def create_session(self, directory: str, title: str | None = None) -> dict:
+            sid = f"ses_{len(self.created) + 1}"
+            self.created.append((sid, directory))
+            return {"id": sid, "title": title or sid}
+
+        async def send_prompt(self, sid: str, prompt: str, *, directory=None, model_id=None, async_mode=True):
+            return {"accepted": True}
+
+        @staticmethod
+        def external_session_url(sid: str, *, use_tailscale: bool = False) -> str:
+            return f"http://127.0.0.1:4096/session/{sid}"
+
+    oc = FakeOpenCode()
+    s1 = asyncio.run(coding.open_coding_session(
+        db, oc, {"project": "demo", "task": "add alpha", "worktree": True},
+    ))
+    s2 = asyncio.run(coding.open_coding_session(
+        db, oc, {"project": "demo", "task": "add beta", "worktree": True},
+    ))
+    wt1 = Path(s1["worktree_dir"])
+    wt2 = Path(s2["worktree_dir"])
+    assert wt1 != wt2 and wt1.is_dir() and wt2.is_dir()
+    assert s1["branch_name"].startswith("jarvis/")
+    assert s2["branch_name"].startswith("jarvis/")
+
+    # Worker 1 edits alpha.txt; Worker 2 edits shared.txt
+    (wt1 / "alpha.txt").write_text("hello alpha\n")
+    git("add", "-A", cwd=wt1)
+    git("commit", "-m", "worker 1 alpha", cwd=wt1)
+
+    (wt2 / "shared.txt").write_text("worker 2 version\n")
+    git("add", "-A", cwd=wt2)
+    git("commit", "-m", "worker 2 shared", cwd=wt2)
+
+    # Inspect diff + conflict check on worker 1
+    info1 = coding.inspect_worktree_diff(db, {"session_id": s1["session_id"]})
+    assert info1["merge_check"]["clean"] is True
+    assert len(info1["commits"]) == 1
+
+    # Supervised mode blocks autonomous tool merge, returning requires_approval=True
+    blocked = coding.merge_coding_worktree(db, {"session_id": s1["session_id"]}, allow_supervised=False)
+    assert blocked["ok"] is False
+    assert blocked["requires_approval"] is True
+
+    # Autonomous mode allows merging worker 1 cleanly + cleaning up
+    db.update_settings({"orchestrator_mode": "autonomous"})
+    merged1 = coding.merge_coding_worktree(
+        db, {"session_id": s1["session_id"], "cleanup": True}, allow_supervised=False,
+    )
+    assert merged1["ok"] is True
+    assert merged1["cleaned_up"] is True
+    assert (repo / "alpha.txt").read_text() == "hello alpha\n"
+    assert not wt1.exists()
+
+    # Now introduce a real conflict on main repo's shared.txt before merging worker 2
+    (repo / "shared.txt").write_text("main conflicting version\n")
+    git("add", "-A")
+    git("commit", "-m", "main edit")
+
+    info2 = coding.inspect_worktree_diff(db, {"session_id": s2["session_id"]})
+    assert info2["merge_check"]["clean"] is False
+    assert any("shared.txt" in c for c in info2["merge_check"]["conflicts"])
+
+    with pytest.raises(WorktreeError, match="Merge conflicts"):
+        coding.merge_coding_worktree(db, {"session_id": s2["session_id"]}, allow_supervised=True)
+
+    # Cleanup worker 2 cleanly
+    cleaned = coding.cleanup_coding_worktree(
+        db, {"session_id": s2["session_id"], "delete_branch": True, "force": True},
+    )
+    assert cleaned["ok"] is True
+    assert cleaned["removed_dir"] is True
+    assert cleaned["deleted_branch"] is True
+    assert not wt2.exists()
+
+
+def test_mission_dag_scheduler_and_lifecycle(tmp_path: Path):
+    import asyncio
+    import subprocess
+
+    from jarvis.server.missions import (
+        MissionError,
+        MissionManager,
+        infer_target_tier,
+        select_target_for_task,
+        validate_task_dag,
+    )
+
+    # 1. DAG validation: cycles, unknown deps, duplicate roles
+    with pytest.raises(MissionError, match="cycle"):
+        validate_task_dag([
+            {"role": "a", "prompt": "do a", "depends_on": ["b"]},
+            {"role": "b", "prompt": "do b", "depends_on": ["a"]},
+        ])
+    with pytest.raises(MissionError, match="unknown role"):
+        validate_task_dag([{"role": "a", "prompt": "do a", "depends_on": ["ghost"]}])
+    with pytest.raises(MissionError, match="Duplicate"):
+        validate_task_dag([
+            {"role": "a", "prompt": "1"},
+            {"role": "a", "prompt": "2"},
+        ])
+
+    # 2. Capability tier inference & complexity-aware fleet routing
+    fleet_models = [
+        {"id": "qwen4-35b-c0-low", "name": "Qwen4-35B Q4_K_XL · SYCL0", "engine": "llama.cpp",
+         "modality": "text", "device": "SYCL0", "vram_gb": 29},
+        {"id": "qwen4-35b-c1", "name": "Qwen4-35B Q4_K_XL · SYCL1", "engine": "llama.cpp",
+         "modality": "text", "device": "SYCL1", "vram_gb": 29},
+        {"id": "victus/qwen4-35b", "name": "Qwen4-35B Q4_K_XL · mark-Victus", "engine": "llama.cpp",
+         "modality": "text", "device": "VICTUS", "peer": "victus", "vram_gb": 5.0},
+        {"id": "hp/qwen4-35b", "name": "Qwen4-35B UD-IQ2_XXS · mark-HP", "engine": "llama.cpp",
+         "modality": "text", "device": "HP", "peer": "hp", "vram_gb": 6.5},
+    ]
+    eff = {
+        "SYCL0": "qwen4-35b-c0-low",
+        "SYCL1": "qwen4-35b-c1",
+        "VICTUS": "victus/qwen4-35b",
+        "HP": "hp/qwen4-35b",
+    }
+    by_id = {m["id"]: m for m in fleet_models}
+    assert infer_target_tier("SYCL1", by_id["qwen4-35b-c1"]) == 1
+    assert infer_target_tier("VICTUS", by_id["victus/qwen4-35b"]) == 1
+    assert infer_target_tier("HP", by_id["hp/qwen4-35b"]) == 2  # 2-bit quant -> helper tier
+
+    online = {"VICTUS": True, "HP": True}
+    # High complexity prefers SYCL1, then VICTUS, then queues instead of downgrading to Tier 2 HP
+    assert select_target_for_task(
+        "high", "auto", effective_targets=eff, models=fleet_models, online_peers=online, busy_targets=set(),
+    ) == "SYCL1"
+    assert select_target_for_task(
+        "high", "auto", effective_targets=eff, models=fleet_models,
+        online_peers=online, busy_targets={"SYCL1"},
+    ) == "VICTUS"
+    assert select_target_for_task(
+        "high", "auto", effective_targets=eff, models=fleet_models, online_peers=online,
+        busy_targets={"SYCL1", "VICTUS"},
+    ) is None
+
+    # Low complexity prefers HP first so Tier 1 stays free; overflows to VICTUS if HP is offline
+    assert select_target_for_task(
+        "low", "auto", effective_targets=eff, models=fleet_models, online_peers=online, busy_targets=set(),
+    ) == "HP"
+    assert select_target_for_task(
+        "low", "auto", effective_targets=eff, models=fleet_models,
+        online_peers={"VICTUS": True, "HP": False}, busy_targets=set(),
+    ) == "VICTUS"
+
+    # 3. End-to-end MissionManager with real git worktrees, DAG unlocking, and merge modes
+    projects_root = tmp_path / "projects"
+    repo = projects_root / "swarmdemo"
+    repo.mkdir(parents=True)
+
+    def git(*args: str, cwd: Path = repo) -> None:
+        proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, f"git {args} failed: {proc.stderr}"
+
+    git("init")
+    git("config", "user.name", "Test User")
+    git("config", "user.email", "test@example.com")
+    (repo / "README.md").write_text("# demo\n")
+    git("add", "-A")
+    git("commit", "-m", "init")
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    db.update_settings({
+        "projects_root": str(projects_root),
+        "default_coding_model": "qwen4-35b-c1",
+        "orchestrator_mode": "supervised",
+    })
+
+    class FakeTelemetry:
+        def load_registry_models(self):
+            return {"SYCL0": 31.0, "SYCL1": 32.0}, fleet_models
+
+        def snapshot(self, include_services: bool = False):
+            return {
+                "swap_up": True,
+                "loaded_models": [],
+                "peers": [
+                    {"key": "victus", "id": "VICTUS", "label": "mark-Victus", "up": True},
+                    {"key": "hp", "id": "HP", "label": "mark-HP", "up": True},
+                ],
+            }
+
+    class FakeOpenCode:
+        def __init__(self) -> None:
+            self.dispatches: list[dict] = []
+
+        @staticmethod
+        def resolve_project_dir(project: str, root: str) -> str:
+            p = Path(project)
+            return str(p) if p.is_absolute() else str(Path(root) / project)
+
+        async def ensure_running(self) -> bool:
+            return True
+
+        async def create_session(self, directory: str, title: str | None = None) -> dict:
+            return {"id": f"ses_{len(self.dispatches) + 1}", "title": title or "s"}
+
+        async def send_prompt(self, sid: str, prompt: str, *, directory=None, model_id=None, async_mode=True):
+            self.dispatches.append({"sid": sid, "dir": directory, "model": model_id, "prompt": prompt})
+            return {"accepted": True}
+
+        @staticmethod
+        def external_session_url(sid: str, *, use_tailscale: bool = False) -> str:
+            return f"http://127.0.0.1:4096/session/{sid}"
+
+    oc = FakeOpenCode()
+    mgr = MissionManager(db=db, opencode=oc, telemetry=FakeTelemetry())  # type: ignore[arg-type]
+
+    created = asyncio.run(mgr.create_mission(
+        project="swarmdemo",
+        goal="Build feature X with tests and review",
+        initial_note="API contract: expose /api/x",
+        tasks=[
+            {"role": "backend", "title": "Core API", "prompt": "Build backend", "complexity": "high"},
+            {"role": "tests", "title": "Unit tests", "prompt": "Write tests", "complexity": "low"},
+            {
+                "role": "reviewer",
+                "title": "Final check",
+                "prompt": "Review outputs",
+                "complexity": "medium",
+                "depends_on": ["backend", "tests"],
+                "worktree": False,
+            },
+        ],
+    ))
+    mission = created["mission"]
+    by_role = {t["role"]: t for t in mission["tasks"]}
+    assert by_role["backend"]["status"] == "running"
+    assert by_role["backend"]["resolved_target"] == "SYCL1"
+    assert by_role["tests"]["status"] == "running"
+    assert by_role["tests"]["resolved_target"] == "HP"
+    assert by_role["reviewer"]["status"] == "queued"
+
+    # Simulate both workers committing changes on their isolated worktrees and finishing
+    wt_be = Path(by_role["backend"]["worktree_dir"])
+    (wt_be / "api.py").write_text("API = True\n")
+    git("add", "-A", cwd=wt_be)
+    git("commit", "-m", "backend api", cwd=wt_be)
+    db.update_mission_task(
+        by_role["backend"]["id"], status="done", result_summary="Added api.py", changed_files=["api.py"],
+    )
+
+    wt_ts = Path(by_role["tests"]["worktree_dir"])
+    (wt_ts / "test_api.py").write_text("assert True\n")
+    git("add", "-A", cwd=wt_ts)
+    git("commit", "-m", "unit tests", cwd=wt_ts)
+    db.update_mission_task(
+        by_role["tests"]["id"],
+        status="done",
+        result_summary="Added test_api.py",
+        changed_files=["test_api.py"],
+    )
+
+    # Dispatch unlocks reviewer and injects upstream summaries + mission note into prompt
+    dispatched = asyncio.run(mgr.dispatch_ready(mission["id"]))
+    assert len(dispatched) == 1
+    assert dispatched[0]["role"] == "reviewer"
+    rev_prompt = oc.dispatches[-1]["prompt"]
+    assert "Added api.py" in rev_prompt
+    assert "API contract: expose /api/x" in rev_prompt
+
+    # Supervised mode blocks tool merge; allow_supervised (HUD click) merges both cleanly
+    blocked = mgr.merge_mission(mission["id"], allow_supervised=False)
+    assert blocked["ok"] is False and blocked["requires_approval"] is True
+
+    merged = mgr.merge_mission(mission["id"], allow_supervised=True, cleanup=True)
+    assert merged["ok"] is True
+    assert len(merged["merged"]) == 2
+    assert (repo / "api.py").is_file()
+    assert (repo / "test_api.py").is_file()
+    assert not wt_be.exists() and not wt_ts.exists()
+
+
+def test_mission_orchestrator_event_loop_autonomous_merge_and_turn_cap(tmp_path: Path, monkeypatch):
+    import asyncio
+    import json
+    import subprocess
+
+    from jarvis.server.missions import MissionManager
+    from jarvis.server.orchestrator import MissionOrchestrator
+    from jarvis.server.tools import ToolRuntime
+
+    projects_root = tmp_path / "projects"
+    repo = projects_root / "orchdemo"
+    repo.mkdir(parents=True)
+
+    def git(*args: str, cwd: Path = repo) -> None:
+        proc = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, f"git {args} failed: {proc.stderr}"
+
+    git("init")
+    git("config", "user.name", "Test User")
+    git("config", "user.email", "test@example.com")
+    (repo / "README.md").write_text("# orch\n")
+    git("add", "-A")
+    git("commit", "-m", "init")
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    db.update_settings({
+        "projects_root": str(projects_root),
+        "default_model": "qwen4-35b-c0-low",
+        "default_coding_model": "qwen4-35b-c1",
+        "orchestrator_mode": "autonomous",
+    })
+    thread = db.create_thread("Swarm Chat", "qwen4-35b-c0-low")
+
+    fleet_models = [
+        {"id": "qwen4-35b-c0-low", "name": "Qwen4-35B Q4_K_XL · SYCL0", "engine": "llama.cpp",
+         "modality": "text", "device": "SYCL0", "vram_gb": 29},
+        {"id": "qwen4-35b-c1", "name": "Qwen4-35B Q4_K_XL · SYCL1", "engine": "llama.cpp",
+         "modality": "text", "device": "SYCL1", "vram_gb": 29},
+    ]
+
+    class FakeTelemetry:
+        def load_registry_models(self):
+            return {"SYCL0": 31.0, "SYCL1": 32.0}, fleet_models
+
+        def snapshot(self, include_services: bool = False):
+            return {"swap_up": True, "loaded_models": ["qwen4-35b-c0-low"], "peers": []}
+
+    class FakeOpenCode:
+        def __init__(self) -> None:
+            self.n = 0
+
+        @staticmethod
+        def resolve_project_dir(project: str, root: str) -> str:
+            p = Path(project)
+            return str(p) if p.is_absolute() else str(Path(root) / project)
+
+        async def ensure_running(self) -> bool:
+            return True
+
+        async def create_session(self, directory: str, title: str | None = None) -> dict:
+            self.n += 1
+            return {"id": f"ses_o{self.n}", "title": title or "s"}
+
+        async def send_prompt(self, sid: str, prompt: str, *, directory=None, model_id=None, async_mode=True):
+            return {"accepted": True}
+
+        @staticmethod
+        def external_session_url(sid: str, *, use_tailscale: bool = False) -> str:
+            return f"http://127.0.0.1:4096/session/{sid}"
+
+    events: list[tuple[str, dict]] = []
+
+    def publish(ev: str, payload: dict) -> None:
+        events.append((ev, payload))
+
+    cfg = ServerConfig(
+        host="127.0.0.1",
+        port=3100,
+        db_path=tmp_path / "jarvis.db",
+        secret_file=tmp_path / "jarvis.secret",
+        opencode_password_file=tmp_path / "opencode.password",
+        swap_base_url="http://127.0.0.1:9090",
+        speaches_url="http://127.0.0.1:8001",
+        jarvis_tts_url="http://127.0.0.1:8003",
+        chatterbox_url="http://127.0.0.1:8004",
+        mcpo_url="http://127.0.0.1:8002",
+        searxng_url="http://127.0.0.1:8888",
+        opencode_url="http://127.0.0.1:4096",
+        ldr_url="http://127.0.0.1:5000",
+        webui_url="http://127.0.0.1:3000",
+        web_dist_dir=tmp_path / "dist",
+    )
+    oc = FakeOpenCode()
+    tel = FakeTelemetry()
+    mgr = MissionManager(db=db, opencode=oc, telemetry=tel, publish=publish)  # type: ignore[arg-type]
+    tools = ToolRuntime(cfg, db, oc, tel, publish=publish, missions=mgr)  # type: ignore[arg-type]
+    orch = MissionOrchestrator(config=cfg, db=db, missions=mgr, tools=tools, publish=publish)
+
+    # Create a 2-stage autonomous mission: builder -> verifier
+    created = asyncio.run(mgr.create_mission(
+        project="orchdemo",
+        goal="Add module and verify",
+        mode="autonomous",
+        thread_id=thread["id"],
+        tasks=[
+            {"role": "builder", "title": "Build", "prompt": "Create mod.py", "complexity": "high"},
+            {
+                "role": "verifier",
+                "title": "Verify",
+                "prompt": "Check mod.py",
+                "complexity": "low",
+                "depends_on": ["builder"],
+                "worktree": False,
+            },
+        ],
+    ))
+    mission_id = created["mission"]["id"]
+    builder = next(t for t in created["mission"]["tasks"] if t["role"] == "builder")
+    wt = Path(builder["worktree_dir"])
+    (wt / "mod.py").write_text("VALUE = 42\n")
+    git("add", "-A", cwd=wt)
+    git("commit", "-m", "add mod.py", cwd=wt)
+
+    # Mock coordinator LLM: round 1 calls merge_mission, round 2 returns final debrief
+    llm_calls = 0
+
+    class FakeResp:
+        def __init__(self, body: dict) -> None:
+            self.status_code = 200
+            self._body = body
+
+        def json(self) -> dict:
+            return self._body
+
+    async def fake_post(self, url: str, json: dict | None = None, **kwargs):
+        nonlocal llm_calls
+        llm_calls += 1
+        if llm_calls == 1:
+            return FakeResp({
+                "choices": [{
+                    "message": {
+                        "content": "",
+                        "tool_calls": [{
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": "merge_mission",
+                                "arguments": f'{{"mission_id": "{mission_id}", "cleanup": true}}',
+                            },
+                        }],
+                    },
+                }],
+            })
+        return FakeResp({
+            "choices": [{
+                "message": {"content": "Sir, the swarm finished cleanly and mod.py is merged."},
+            }],
+        })
+
+    import httpx
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+
+    # Stage 1 completes -> unlocks verifier WITHOUT waking coordinator LLM yet
+    handled1 = asyncio.run(orch.on_session_completed(
+        builder["opencode_session_id"],
+        last_text="Created mod.py",
+        changed_files=["mod.py"],
+        tool_errors=[],
+    ))
+    assert handled1 is True
+    assert llm_calls == 0
+
+    mid_state = db.get_mission(mission_id)
+    assert mid_state is not None
+    verifier = next(t for t in mid_state["tasks"] if t["role"] == "verifier")
+    assert verifier["status"] == "running"
+
+    # Stage 2 completes -> all tasks terminal -> wakes coordinator -> auto-merges -> posts debrief!
+    handled2 = asyncio.run(orch.on_session_completed(
+        verifier["opencode_session_id"],
+        last_text="All checks passed",
+        changed_files=[],
+        tool_errors=[],
+    ))
+    assert handled2 is True
+    assert llm_calls == 2
+    assert (repo / "mod.py").read_text() == "VALUE = 42\n"
+    assert not wt.exists()
+
+    final_mission = db.get_mission(mission_id)
+    assert final_mission is not None and final_mission["status"] == "completed"
+    msgs = db.list_messages(thread["id"])
+    assert any("mod.py is merged" in m["content"] for m in msgs)
+    assert any(ev == "mission_completed" for ev, _ in events)
+
+    # Verify hard max_turns cap prevents infinite coordinator loops
+    m2 = db.create_mission(
+        title="Capped", goal="Test cap", project="orchdemo", repo_dir=str(repo),
+        mode="supervised", max_turns=1, thread_id=thread["id"],
+    )
+    t2 = db.add_mission_task(
+        mission_id=m2["id"], role="solo", title="Solo", prompt="Work", use_worktree=False,
+    )
+    db.update_mission(m2["id"], coordinator_turns=1)
+    db.update_mission_task(t2["id"], status="running", opencode_session_id="ses_cap")
+    prev_calls = llm_calls
+    asyncio.run(orch.on_session_completed(
+        "ses_cap", last_text="boom", changed_files=[], tool_errors=["syntax error"],
+    ))
+    assert llm_calls == prev_calls  # LLM was NOT invoked past max_turns
+    capped_state = db.get_mission(m2["id"])
+    assert capped_state is not None and capped_state["status"] == "failed"
+    assert json.dumps(db.list_messages(thread["id"])).find("turn limit") != -1
+
+
+def test_watcher_auto_dispatches_queued_mission_tasks_when_peer_recovers(tmp_path: Path):
+    import asyncio
+    import subprocess
+
+    from jarvis.server.missions import MissionManager
+    from jarvis.server.orchestrator import MissionOrchestrator
+    from jarvis.server.tools import ToolRuntime
+    from jarvis.server.watcher import CodingSessionWatcher
+
+    projects_root = tmp_path / "projects"
+    repo = projects_root / "autodisp"
+    repo.mkdir(parents=True)
+    for cmd in (
+        ["git", "-C", str(repo), "init"],
+        ["git", "-C", str(repo), "config", "user.name", "Test"],
+        ["git", "-C", str(repo), "config", "user.email", "t@example.com"],
+    ):
+        subprocess.run(cmd, check=True, capture_output=True)
+    (repo / "README.md").write_text("hi\n")
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    db.update_settings({"projects_root": str(projects_root), "default_coding_model": "qwen4-35b-c1"})
+
+    fleet_models = [
+        {"id": "qwen4-35b-c1", "name": "Qwen4-35B Q4_K_XL · SYCL1", "engine": "llama.cpp",
+         "modality": "text", "device": "SYCL1", "vram_gb": 29},
+        {"id": "victus/qwen4-35b", "name": "Qwen4-35B Q4_K_XL · mark-Victus", "engine": "llama.cpp",
+         "modality": "text", "device": "VICTUS", "peer": "victus", "vram_gb": 5.0},
+    ]
+    victus_online = False
+
+    class FlippingTelemetry:
+        def load_registry_models(self):
+            return {"SYCL1": 32.0}, fleet_models
+
+        def snapshot(self, include_services: bool = False):
+            return {
+                "swap_up": True,
+                "loaded_models": [],
+                "peers": [{"key": "victus", "id": "VICTUS", "label": "mark-Victus", "up": victus_online}],
+            }
+
+    class FakeOpenCode:
+        def __init__(self) -> None:
+            self.n = 0
+
+        @staticmethod
+        def resolve_project_dir(project: str, root: str) -> str:
+            p = Path(project)
+            return str(p) if p.is_absolute() else str(Path(root) / project)
+
+        async def healthy(self) -> bool:
+            return False
+
+        async def ensure_running(self) -> bool:
+            return True
+
+        async def create_session(self, directory: str, title: str | None = None) -> dict:
+            self.n += 1
+            return {"id": f"ses_ad{self.n}", "title": title or "s"}
+
+        async def send_prompt(self, sid: str, prompt: str, *, directory=None, model_id=None, async_mode=True):
+            return {"accepted": True}
+
+        @staticmethod
+        def external_session_url(sid: str, *, use_tailscale: bool = False) -> str:
+            return f"http://127.0.0.1:4096/session/{sid}"
+
+    cfg = ServerConfig(
+        host="127.0.0.1", port=3100, db_path=tmp_path / "jarvis.db",
+        secret_file=tmp_path / "s", opencode_password_file=tmp_path / "p",
+        swap_base_url="http://127.0.0.1:9090", speaches_url="http://127.0.0.1:8001",
+        jarvis_tts_url="http://127.0.0.1:8003", chatterbox_url="http://127.0.0.1:8004",
+        mcpo_url="http://127.0.0.1:8002", searxng_url="http://127.0.0.1:8888",
+        opencode_url="http://127.0.0.1:4096", ldr_url="http://127.0.0.1:5000",
+        webui_url="http://127.0.0.1:3000", web_dist_dir=tmp_path / "dist",
+    )
+    oc = FakeOpenCode()
+    tel = FlippingTelemetry()
+    mgr = MissionManager(db=db, opencode=oc, telemetry=tel)  # type: ignore[arg-type]
+    tools = ToolRuntime(cfg, db, oc, tel, missions=mgr)  # type: ignore[arg-type]
+    orch = MissionOrchestrator(config=cfg, db=db, missions=mgr, tools=tools)
+    watcher = CodingSessionWatcher(
+        config=cfg, db=db, opencode=oc, telemetry=tel, publish=lambda *a: None,  # type: ignore[arg-type]
+    )
+    watcher.orchestrator = orch
+
+    # Victus starts offline -> task 1 runs on SYCL1, task 2 stays queued
+    res = asyncio.run(mgr.create_mission(
+        project="autodisp",
+        goal="Two parallel tasks",
+        tasks=[
+            {"role": "w1", "prompt": "p1", "complexity": "high"},
+            {"role": "w2", "prompt": "p2", "complexity": "high"},
+        ],
+    ))
+    by_role = {t["role"]: t for t in res["mission"]["tasks"]}
+    assert by_role["w1"]["status"] == "running" and by_role["w1"]["resolved_target"] == "SYCL1"
+    assert by_role["w2"]["status"] == "queued"
+
+    # Victus comes back online -> watcher.poll_once() automatically dispatches w2 onto VICTUS!
+    victus_online = True
+    asyncio.run(watcher.poll_once())
+    refreshed = db.get_mission(res["mission"]["id"])
+    assert refreshed is not None
+    by_role2 = {t["role"]: t for t in refreshed["tasks"]}
+    assert by_role2["w2"]["status"] == "running"
+    assert by_role2["w2"]["resolved_target"] == "VICTUS"
+
+
+
+
+
 
 

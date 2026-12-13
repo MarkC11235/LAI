@@ -10,6 +10,8 @@ export type VoiceMode = "ptt" | "toggle";
 
 export type AgentNotifyMode = "vocal" | "quiet";
 
+export type OrchestratorMode = "supervised" | "autonomous";
+
 export type WorkspaceTab = "jarvis" | "coding" | "studio" | "calendar" | "todos" | "systems";
 
 export type MediaKind = "image" | "video";
@@ -88,6 +90,7 @@ export interface JarvisSettings {
   sfx_enabled: boolean;
   auto_open_coding_tab: boolean;
   agent_notify_mode: AgentNotifyMode;
+  orchestrator_mode?: OrchestratorMode;
   system_prompt: string;
 }
 
@@ -221,6 +224,13 @@ export interface CodingSessionSummary {
   id: string;
   title: string;
   project_dir: string;
+  repo_dir?: string;
+  worktree_dir?: string;
+  branch_name?: string;
+  base_commit?: string;
+  target?: string;
+  mission_id?: string;
+  role?: string;
   model_id: string;
   thread_id: string | null;
   updated_at: number;
@@ -228,6 +238,94 @@ export interface CodingSessionSummary {
   tracked: boolean;
   local_url: string;
   tailscale_url: string;
+}
+
+export interface WorktreeInfo {
+  session_id: string;
+  title?: string;
+  target?: string | null;
+  repo_dir: string;
+  worktree_dir: string;
+  branch_name: string;
+  base_commit: string;
+  exists: boolean;
+  branch_exists: boolean;
+  main_repo_clean: boolean;
+  commits: string[];
+  uncommitted_files: string[];
+  has_changes: boolean;
+  diff_stat: string;
+  diff_preview: string;
+  merge_check: { clean: boolean; conflicts: string[] };
+}
+
+export type MissionComplexity = "high" | "medium" | "low";
+export type MissionStatus = "running" | "reviewing" | "awaiting_user" | "completed" | "failed" | "aborted";
+export type MissionTaskStatus = "queued" | "running" | "waiting_permission" | "done" | "failed" | "aborted";
+
+export interface MissionTask {
+  id: string;
+  mission_id: string;
+  role: string;
+  title: string;
+  prompt: string;
+  complexity: MissionComplexity;
+  target: string;
+  resolved_target: string;
+  model_id: string;
+  depends_on: string[];
+  use_worktree: boolean;
+  opencode_session_id: string;
+  worktree_dir: string;
+  branch_name: string;
+  status: MissionTaskStatus;
+  result_summary: string;
+  changed_files: string[];
+  error: string;
+  created_at: number;
+  updated_at: number;
+  completed_at: number | null;
+}
+
+export interface MissionNote {
+  id: string;
+  mission_id: string;
+  author: string;
+  content: string;
+  created_at: number;
+}
+
+export interface Mission {
+  id: string;
+  thread_id: string | null;
+  title: string;
+  goal: string;
+  project: string;
+  repo_dir: string;
+  base_branch: string;
+  base_commit: string;
+  mode: OrchestratorMode;
+  status: MissionStatus;
+  coordinator_turns: number;
+  max_turns: number;
+  summary: string;
+  tasks: MissionTask[];
+  notes: MissionNote[];
+  created_at: number;
+  updated_at: number;
+  completed_at: number | null;
+}
+
+export interface MissionStatusResponse {
+  mission: Mission;
+  worktrees: Record<string, WorktreeInfo>;
+  fleet: Array<{
+    target: string;
+    model_id: string;
+    tier: number;
+    online: boolean;
+    busy: boolean;
+  }>;
 }
 
 export interface CodingPermission {
