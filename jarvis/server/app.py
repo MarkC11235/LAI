@@ -235,6 +235,22 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     )
     access_token = _load_or_create_secret(cfg.secret_file)
 
+    _refresh_task: asyncio.Task[None] | None = None
+
+    def _schedule_telemetry_refresh() -> None:
+        nonlocal _refresh_task
+        if _refresh_task is not None and not _refresh_task.done():
+            return
+
+        async def _run() -> None:
+            try:
+                snap = await asyncio.to_thread(telemetry.snapshot, include_services=True)
+                hub.publish("telemetry", snap)
+            except Exception:
+                pass
+
+        _refresh_task = asyncio.create_task(_run())
+
     async def _telemetry_broadcaster() -> None:
         tick = 0
         while True:
@@ -251,6 +267,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        _schedule_telemetry_refresh()
         telemetry_task = asyncio.create_task(_telemetry_broadcaster())
         watcher_task = asyncio.create_task(watcher.run_forever())
         try:
@@ -258,11 +275,16 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         finally:
             telemetry_task.cancel()
             watcher_task.cancel()
+            if _refresh_task is not None and not _refresh_task.done():
+                _refresh_task.cancel()
             await media.shutdown()
             with suppress(asyncio.CancelledError):
                 await telemetry_task
             with suppress(asyncio.CancelledError):
                 await watcher_task
+            if _refresh_task is not None:
+                with suppress(asyncio.CancelledError):
+                    await _refresh_task
 
     app = FastAPI(title="LAI J.A.R.V.I.S. HUD", version="0.1.0", lifespan=_lifespan)
     app.state.config = cfg
@@ -385,8 +407,13 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         return {"ok": True, "unloaded": model_id or "all"}
 
     @app.get("/api/telemetry")
-    async def get_telemetry() -> dict[str, Any]:
-        return await asyncio.to_thread(telemetry.snapshot, include_services=True)
+    async def get_telemetry(fresh: bool = False) -> dict[str, Any]:
+        if fresh:
+            return await asyncio.to_thread(telemetry.snapshot, include_services=True)
+        snap = await asyncio.to_thread(telemetry.snapshot, include_services=False)
+        if not telemetry.has_cached_services():
+            _schedule_telemetry_refresh()
+        return snap
 
     @app.get("/api/swap/activity")
     async def get_swap_activity(limit: int = 200, model: str | None = None) -> dict[str, Any]:

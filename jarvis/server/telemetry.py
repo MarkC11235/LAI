@@ -11,6 +11,7 @@ import contextlib
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -447,6 +448,44 @@ class TelemetryCollector:
             **temps,
         }
 
+    @staticmethod
+    def _probe_peer(pm: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+        peer_url = pm.peer.url.rstrip("/")
+        peer_proxy = Proxy(peer_url)
+        peer_up = peer_proxy.healthy(timeout=1.0)
+        peer_loaded: list[str] = []
+        bare_loaded: list[str] = []
+        if peer_up:
+            for item in parse_running(peer_proxy.running(timeout=1.5)):
+                bare = str(item.get("model") or "")
+                if bare:
+                    bare_loaded.append(bare)
+                    peer_loaded.append(f"{pm.key}/{bare}")
+        peer_state = {
+            "key": pm.key,
+            "id": pm.key.upper(),
+            "label": pm.label,
+            "url": peer_url,
+            "up": peer_up,
+            "loaded_models": peer_loaded,
+        }
+        service_row = {
+            "name": f"peer:{pm.key}",
+            "url": peer_url,
+            "up": peer_up,
+            "detail": (
+                f"{pm.label} · loaded: {', '.join(bare_loaded)}"
+                if peer_up and bare_loaded
+                else f"{pm.label} · idle"
+                if peer_up
+                else f"{pm.label} · unreachable"
+            ),
+        }
+        return peer_state, service_row
+
+    def has_cached_services(self) -> bool:
+        return bool(self._cached_services)
+
     def snapshot(self, *, include_services: bool = True) -> dict[str, Any]:
         now = time.monotonic()
         cards_cap, models = self.load_registry_models()
@@ -489,10 +528,19 @@ class TelemetryCollector:
                 **hw,
             })
 
-        if include_services or not self._cached_services:
+        if include_services:
             with self._services_lock:
                 reg_peers = registry.load(paths.registry_file()).peers
-                rows = stack.collect_status(proxy, jarvis_port=self.jarvis_port)
+                max_workers = max(2, len(reg_peers) + 2)
+                with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                    rows_fut = pool.submit(stack.collect_status, proxy, jarvis_port=self.jarvis_port)
+                    dns_fut = pool.submit(stack.tailscale_dns_name)
+                    peer_futs = [pool.submit(self._probe_peer, pm) for pm in reg_peers]
+
+                    rows = rows_fut.result()
+                    dns_name = dns_fut.result()
+                    peer_results = [f.result() for f in peer_futs]
+
                 services_list = [
                     {
                         "name": r.name,
@@ -503,42 +551,13 @@ class TelemetryCollector:
                     for r in rows
                 ]
                 peer_states: list[dict[str, Any]] = []
-                for pm in reg_peers:
-                    peer_url = pm.peer.url.rstrip("/")
-                    peer_proxy = Proxy(peer_url)
-                    peer_up = peer_proxy.healthy(timeout=1.5)
-                    peer_loaded: list[str] = []
-                    bare_loaded: list[str] = []
-                    if peer_up:
-                        for item in parse_running(peer_proxy.running(timeout=2.0)):
-                            bare = str(item.get("model") or "")
-                            if bare:
-                                bare_loaded.append(bare)
-                                peer_loaded.append(f"{pm.key}/{bare}")
-                    peer_states.append({
-                        "key": pm.key,
-                        "id": pm.key.upper(),
-                        "label": pm.label,
-                        "url": peer_url,
-                        "up": peer_up,
-                        "loaded_models": peer_loaded,
-                    })
-                    services_list.append({
-                        "name": f"peer:{pm.key}",
-                        "url": peer_url,
-                        "up": peer_up,
-                        "detail": (
-                            f"{pm.label} · loaded: {', '.join(bare_loaded)}"
-                            if peer_up and bare_loaded
-                            else f"{pm.label} · idle"
-                            if peer_up
-                            else f"{pm.label} · unreachable"
-                        ),
-                    })
+                for peer_state, service_row in peer_results:
+                    peer_states.append(peer_state)
+                    services_list.append(service_row)
                 if services_list:
                     self._cached_services = services_list
                 self._cached_peers = peer_states
-                self._cached_tailscale_dns = stack.tailscale_dns_name()
+                self._cached_tailscale_dns = dns_name
 
         all_loaded = list(loaded_ids)
         for peer_info in self._cached_peers:

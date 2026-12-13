@@ -50,10 +50,15 @@ SETTINGS = Settings(
     default_model="qwen4-35b-c1",
     small_model="qwen4-35b-c0-low",  # session titles on SYCL0 so SYCL1 stays unblocked
     peers={
-        # Remote CUDA compute node over private Tailscale Serve HTTPS (docs/compute-nodes-plan.md).
+        # Remote CUDA compute nodes over private Tailscale Serve HTTPS (docs/compute-nodes-plan.md).
         "hp": Peer(
             url="https://mark-hp.tail2503b4.ts.net:9443",
             registry="hosts/mark-HP.py",
+        ),
+        "victus": Peer(
+            url="https://mark-victus.tail2503b4.ts.net:9443",
+            registry="hosts/mark-Victus.py",
+            models=("qwen4-35b", "qwen36-moe", "qwen35-9b"),
         ),
     },
     opencode_extra={

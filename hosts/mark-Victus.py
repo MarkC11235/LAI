@@ -144,10 +144,50 @@ QWEN36_MOE = Model(
     notes="Uses ~13 GiB of system RAM while loaded (experts), freed when it unloads.",
 )
 
+# Qwen4-35B-A3B (MoE, arch qwen4exp, 3B active), UD-Q4_K_XL (24 GB shard 1 + 11 GB
+# IQ4_NL engram in shard 2). Needs llama.cpp CUDA b12973+ (PR #33626).
+# Attention + DeltaNet + f16 KV (~0.65 GB at 32k; only 10/40 layers have KV) + a few
+# expert layers stay on the RTX 4050 (5.6 GB); the rest of the experts run on CPU in
+# the laptop's 30 GiB RAM, and the engram stays mmap'd on NVMe (qwen4exp constraint).
+QWEN4_THINKING_SAMPLER = {
+    "temp": 1.0,
+    "top_p": 0.95,
+    "top_k": 20,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repeat_penalty": 1.0,
+}
+
+QWEN4_35B = Model(
+    id="qwen4-35b",
+    name="Qwen4-35B-A3B Q4_K_XL · CUDA0 · experts in RAM",
+    arch="qwen4exp",
+    weights="Qwen4-35B-A3B/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+    context=32768,
+    max_output=16384,
+    vram_gb=5.0,  # estimate; confirm with nvidia-smi under 32k load
+    device="CUDA0",
+    cpu_moe_layers=38,  # 36 missed the 436 MiB compute buffer; each expert layer is ~553 MiB
+    kv_type=None,       # f16 required by qwen4exp (only 10/40 layers have KV)
+    load_mode=None,     # mmap required by qwen4exp so the 11 GB engram stays on NVMe
+    ubatch=512,
+    batch=2048,
+    ttl=3600,
+    reasoning_field="reasoning_content",
+    sampler=QWEN4_THINKING_SAMPLER,
+    request_params={"chat_template_kwargs": {"reasoning_effort": "high"}},
+    extra_args=["-t", "6"],  # 6 physical cores, measured optimal on this laptop
+    notes=(
+        "Requires llama.cpp CUDA b12973+. Experts of 38/40 layers in host RAM (~21 GB), "
+        "11 GB engram mmap'd on NVMe. Tune cpu_moe_layers after nvidia-smi measurement."
+    ),
+)
+
 
 MODELS: list[Model] = [
+    QWEN4_35B,
+    QWEN36_MOE,
     QWEN35_9B,
     BONSAI_27B,
     QWEN3_TINY,
-    QWEN36_MOE,
 ]

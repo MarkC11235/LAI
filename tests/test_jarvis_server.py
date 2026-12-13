@@ -1012,6 +1012,19 @@ def test_telemetry_snapshot_probes_peers_via_proxy(monkeypatch):
     monkeypatch.setattr(Proxy, "request", fake_request)
 
     collector = TelemetryCollector("http://127.0.0.1:9090")
+    # Fast path (include_services=False) must never block on remote peer HTTP probes
+    fast_calls: list[str] = []
+    orig_fake = fake_request
+
+    def tracking_request(self, path: str, *, method: str = "GET", body=None, timeout: float = 30):
+        fast_calls.append(f"{self.base_url}{path}")
+        return orig_fake(self, path, method=method, body=body, timeout=timeout)
+
+    monkeypatch.setattr(Proxy, "request", tracking_request)
+    fast_snap = collector.snapshot(include_services=False)
+    assert fast_snap["swap_up"] is True
+    assert not any("mark-hp" in url or "mark-victus" in url for url in fast_calls)
+
     snap = collector.snapshot(include_services=True)
     assert snap["swap_up"] is True
     assert "qwen4-35b-c0-low" in snap["loaded_models"]

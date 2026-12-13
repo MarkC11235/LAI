@@ -188,15 +188,18 @@ export function App() {
   useEffect(() => {
     if (!authenticated) return;
     void (async () => {
-      const [s, m, t, snap] = await Promise.all([
+      // Never block initial chat/models/threads paint on remote peer telemetry probes.
+      void api
+        .getTelemetry()
+        .then((snap) => setTelemetry(snap))
+        .catch(() => null);
+      const [s, m, t] = await Promise.all([
         api.getSettings(),
         api.getModels(),
         api.listThreads(),
-        api.getTelemetry().catch(() => null),
       ]);
       setSettings(s);
       setModels(m.models);
-      if (snap) setTelemetry(snap);
       setActiveModelId(s.default_model || m.models[0]?.id || "qwen4-35b-c0-low");
       if (t.length > 0) {
         setThreads(t);
