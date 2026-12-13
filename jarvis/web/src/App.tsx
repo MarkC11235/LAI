@@ -30,8 +30,11 @@ import { useToast } from "./hooks/useToast";
 import type {
   ChatMessage,
   ChatMetrics,
+  CodingPermission,
+  CodingSessionSummary,
   CoreState,
   JarvisSettings,
+  Mission,
   RegistryModel,
   TelemetrySnapshot,
   Thread,
@@ -88,6 +91,9 @@ export function App() {
   const [settings, setSettings] = useState<JarvisSettings>(DEFAULT_SETTINGS);
   const [models, setModels] = useState<RegistryModel[]>([]);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
+  const [liveMissions, setLiveMissions] = useState<Mission[]>([]);
+  const [liveCodingSessions, setLiveCodingSessions] = useState<CodingSessionSummary[]>([]);
+  const [liveCodingPerms, setLiveCodingPerms] = useState<CodingPermission[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -185,9 +191,26 @@ export function App() {
     }
   }, []);
 
+  const syncAgentActivity = useCallback(async () => {
+    try {
+      const [mList, sRes] = await Promise.all([
+        api.listMissions(undefined, 12).catch(() => null),
+        api.codingSessions().catch(() => null),
+      ]);
+      if (mList) setLiveMissions(mList);
+      if (sRes) {
+        setLiveCodingSessions(sRes.sessions);
+        setLiveCodingPerms(sRes.permissions);
+      }
+    } catch {
+      /* transient error */
+    }
+  }, []);
+
   // Load initial state once authenticated + subscribe to live telemetry & cross-device sync
   useEffect(() => {
     if (!authenticated) return;
+    void syncAgentActivity();
     void (async () => {
       // Never block initial chat/models/threads paint on remote peer telemetry probes.
       void api
@@ -295,8 +318,10 @@ export function App() {
         }
       } else if (ev === "mission_created" || ev === "mission_updated") {
         setMissionSyncVersion((v) => v + 1);
+        void syncAgentActivity();
       } else if (ev === "mission_completed") {
         setMissionSyncVersion((v) => v + 1);
+        void syncAgentActivity();
         const title = payload.title ? String(payload.title) : "Mission";
         const summary = payload.summary ? String(payload.summary) : "";
         const hasErrors = Boolean(payload.has_errors);
@@ -311,7 +336,10 @@ export function App() {
             voiceRef.current?.speakText(summary);
           }
         }
+      } else if (ev === "coding_session_opened") {
+        void syncAgentActivity();
       } else if (ev === "coding_session_completed" || ev === "coding_permission_needed") {
+        void syncAgentActivity();
         const sid = payload.session_id ? String(payload.session_id) : "";
         const project = payload.project ? String(payload.project) : "coding session";
         const summary = payload.summary ? String(payload.summary) : "";
@@ -363,7 +391,18 @@ export function App() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onWake);
     };
-  }, [authenticated, syncFromServer, notify]);
+  }, [authenticated, syncFromServer, syncAgentActivity, notify]);
+
+  // Keep the Comms & Voice HUD live agent strip fresh while on the Comms page
+  useEffect(() => {
+    if (!authenticated || activeTab !== "jarvis") return;
+    const hasActive =
+      liveMissions.some((m) => ["running", "reviewing", "awaiting_user"].includes(m.status)) ||
+      liveCodingSessions.some((s) => s.status?.type && s.status.type !== "idle") ||
+      liveCodingPerms.length > 0;
+    const timer = window.setInterval(() => void syncAgentActivity(), hasActive ? 5000 : 15000);
+    return () => clearInterval(timer);
+  }, [authenticated, activeTab, liveMissions, liveCodingSessions, liveCodingPerms.length, syncAgentActivity]);
 
   // Load thread messages whenever thread changes
   useEffect(() => {
@@ -899,6 +938,9 @@ export function App() {
               models={models}
               activeModelId={activeModelId}
               gpus={telemetry?.gpus ?? []}
+              missions={liveMissions}
+              codingSessions={liveCodingSessions}
+              codingPermissions={liveCodingPerms}
               threadsOpen={threadsOpen}
               mobileThreadsOpen={mobileThreadsOpen}
               voiceFocus={voiceFocus}
@@ -962,6 +1004,7 @@ export function App() {
                 setFocusedCodingSessionId(sid);
                 switchTab("coding");
               }}
+              onOpenAgentsTab={() => switchTab("coding")}
               onOpenStudio={() => switchTab("studio")}
               onCloseMobileThreads={() => setMobileThreadsOpen(false)}
             />

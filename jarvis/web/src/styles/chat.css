@@ -93,6 +93,125 @@
   flex-shrink: 0;
 }
 
+/* --- Compact Live Agents & Swarm Status Strip (Comms + Voice HUD) ---------- */
+
+.comms-agents-strip {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: rgba(5, 14, 24, 0.78);
+}
+
+.comms-agents-strip.compact {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border: 1px solid rgba(56, 232, 255, 0.2);
+  border-radius: 9px;
+  background: rgba(5, 14, 24, 0.85);
+  justify-content: center;
+  max-width: 440px;
+}
+
+.comms-swarm-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.comms-swarm-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: transparent;
+  border: none;
+  padding: 2px 4px;
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.comms-swarm-label:hover {
+  color: var(--cyan);
+}
+
+.comms-swarm-count {
+  font-size: 9.5px;
+  color: var(--cyan);
+}
+
+.comms-swarm-workers {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.comms-agent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(56, 232, 255, 0.18);
+  background: rgba(8, 20, 32, 0.85);
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.comms-agent-chip:hover {
+  border-color: var(--border-bright);
+  background: rgba(14, 34, 52, 0.94);
+}
+
+.comms-agent-chip.amber {
+  border-color: rgba(245, 166, 35, 0.45);
+}
+
+.comms-agent-chip.emerald {
+  border-color: rgba(46, 229, 157, 0.4);
+}
+
+.comms-agent-chip.crimson {
+  border-color: rgba(255, 77, 94, 0.6);
+  background: rgba(255, 77, 94, 0.14);
+  color: var(--crimson);
+}
+
+.comms-chip-target {
+  font-weight: 700;
+  color: var(--cyan);
+}
+
+.comms-agent-chip.amber .comms-chip-target {
+  color: var(--amber);
+}
+
+.comms-agent-chip.emerald .comms-chip-target {
+  color: var(--emerald);
+}
+
+.comms-chip-state {
+  font-size: 9px;
+  color: var(--text-dim);
+  text-transform: uppercase;
+}
+
+.comms-agents-open-btn {
+  margin-left: auto;
+  padding: 2px 7px !important;
+  font-size: 10px !important;
+}
+
 .chat-messages {
   flex: 1;
   min-height: 0;

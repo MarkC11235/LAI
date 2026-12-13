@@ -2,12 +2,17 @@ import { useEffect, useMemo, useRef, type PointerEventHandler } from "react";
 import { Bell, BellOff, Mic, MicOff, Plus, X } from "lucide-react";
 import { JarvisCore } from "../core/JarvisCore";
 import { renderSafeMarkdown } from "../utils/markdown";
+import { ActiveAgentsStrip } from "./ActiveAgentsStrip";
 import { ToolHoloCard } from "./ToolCards";
 import type {
   ChatMessage,
+  CodingPermission,
+  CodingSessionSummary,
   CoreState,
   GpuTelemetry,
   JarvisSettings,
+  Mission,
+  RegistryModel,
   ToolCallRecord,
   VoiceMode,
 } from "../types";
@@ -32,6 +37,10 @@ interface VoiceFocusHudProps {
   settings: JarvisSettings;
   activeModelId: string;
   gpus: GpuTelemetry[];
+  models: RegistryModel[];
+  missions: Mission[];
+  codingSessions: CodingSessionSummary[];
+  codingPermissions: CodingPermission[];
   isPtt: boolean;
   micButtonHandlers: MicControlHandlers;
   getAudioLevel: () => number;
@@ -42,6 +51,7 @@ interface VoiceFocusHudProps {
   onToggleAgentNotifyMode: () => void;
   onInterruptSpeech: () => void;
   onInspectCodingSession: (sessionId: string) => void;
+  onOpenAgentsTab: () => void;
 }
 
 export function VoiceFocusHud({
@@ -54,6 +64,10 @@ export function VoiceFocusHud({
   settings,
   activeModelId,
   gpus,
+  models,
+  missions,
+  codingSessions,
+  codingPermissions,
   isPtt,
   micButtonHandlers,
   getAudioLevel,
@@ -64,6 +78,7 @@ export function VoiceFocusHud({
   onToggleAgentNotifyMode,
   onInterruptSpeech,
   onInspectCodingSession,
+  onOpenAgentsTab,
 }: VoiceFocusHudProps) {
   const feedBottomRef = useRef<HTMLDivElement | null>(null);
   const recentVoiceMessages = useMemo(() => messages.slice(-6), [messages]);
@@ -133,6 +148,21 @@ export function VoiceFocusHud({
                     ? "HOLD SPEAK BUTTON OR SPACE TO TALK"
                     : "TAP SPEAK BUTTON OR CORE TO TALK")}
           </div>
+          <ActiveAgentsStrip
+            missions={missions}
+            sessions={codingSessions}
+            permissions={codingPermissions}
+            models={models}
+            compact
+            onInspectSession={(sid) => {
+              onClose();
+              onInspectCodingSession(sid);
+            }}
+            onOpenAgentsTab={() => {
+              onClose();
+              onOpenAgentsTab();
+            }}
+          />
         </div>
 
         <div className="voice-feed">

@@ -17,13 +17,17 @@ import {
 } from "lucide-react";
 import { JarvisCore } from "../core/JarvisCore";
 import { renderSafeMarkdown } from "../utils/markdown";
+import { ActiveAgentsStrip } from "./ActiveAgentsStrip";
 import { ReasoningTraceCard, ToolHoloCard } from "./ToolCards";
 import { VoiceFocusHud, type MicControlHandlers } from "./VoiceFocusHud";
 import type {
   ChatMessage,
+  CodingPermission,
+  CodingSessionSummary,
   CoreState,
   GpuTelemetry,
   JarvisSettings,
+  Mission,
   RegistryModel,
   Thread,
   ToolCallRecord,
@@ -44,6 +48,9 @@ interface ChatViewProps {
   models: RegistryModel[];
   activeModelId: string;
   gpus: GpuTelemetry[];
+  missions: Mission[];
+  codingSessions: CodingSessionSummary[];
+  codingPermissions: CodingPermission[];
   threadsOpen: boolean;
   mobileThreadsOpen: boolean;
   voiceFocus: boolean;
@@ -65,6 +72,7 @@ interface ChatViewProps {
   onToggleTts: () => void;
   onToggleAgentNotifyMode: () => void;
   onInspectCodingSession: (sessionId: string) => void;
+  onOpenAgentsTab: () => void;
   onOpenStudio?: () => void;
   onCloseMobileThreads: () => void;
 }
@@ -83,6 +91,9 @@ export function ChatView({
   models,
   activeModelId,
   gpus,
+  missions,
+  codingSessions,
+  codingPermissions,
   threadsOpen,
   mobileThreadsOpen,
   voiceFocus,
@@ -104,6 +115,7 @@ export function ChatView({
   onToggleTts,
   onToggleAgentNotifyMode,
   onInspectCodingSession,
+  onOpenAgentsTab,
   onOpenStudio,
   onCloseMobileThreads,
 }: ChatViewProps) {
@@ -317,6 +329,16 @@ export function ChatView({
             </button>
           </div>
         </div>
+
+        {/* Live Agents & Swarm Status Strip (only visible when agents/swarms are active) */}
+        <ActiveAgentsStrip
+          missions={missions}
+          sessions={codingSessions}
+          permissions={codingPermissions}
+          models={models}
+          onInspectSession={onInspectCodingSession}
+          onOpenAgentsTab={onOpenAgentsTab}
+        />
 
         {/* Messages */}
         <div className="chat-messages">
@@ -542,6 +564,10 @@ export function ChatView({
           settings={settings}
           activeModelId={activeModelId}
           gpus={gpus}
+          models={models}
+          missions={missions}
+          codingSessions={codingSessions}
+          codingPermissions={codingPermissions}
           isPtt={isPtt}
           micButtonHandlers={micButtonHandlers}
           getAudioLevel={getAudioLevel}
@@ -552,6 +578,7 @@ export function ChatView({
           onToggleAgentNotifyMode={onToggleAgentNotifyMode}
           onInterruptSpeech={onInterruptSpeech}
           onInspectCodingSession={onInspectCodingSession}
+          onOpenAgentsTab={onOpenAgentsTab}
         />
       )}
     </div>
