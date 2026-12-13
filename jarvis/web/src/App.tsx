@@ -747,6 +747,9 @@ export function App() {
     notify,
   ]);
 
+  const getAudioLevel = useCallback(() => voiceRef.current?.getAudioLevel() ?? 0, []);
+  const getSpectrum = useCallback(() => voiceRef.current?.getSpectrum() ?? null, []);
+
   // --- Auth Gate (Phone / Standalone Browser) -------------------------------
   if (!authReady) {
     return (
@@ -938,14 +941,15 @@ export function App() {
               models={models}
               activeModelId={activeModelId}
               gpus={telemetry?.gpus ?? []}
+              peers={telemetry?.peers ?? []}
               missions={liveMissions}
               codingSessions={liveCodingSessions}
               codingPermissions={liveCodingPerms}
               threadsOpen={threadsOpen}
               mobileThreadsOpen={mobileThreadsOpen}
               voiceFocus={voiceFocus}
-              getAudioLevel={() => voiceRef.current?.getAudioLevel() ?? 0}
-              getSpectrum={() => voiceRef.current?.getSpectrum() ?? null}
+              getAudioLevel={getAudioLevel}
+              getSpectrum={getSpectrum}
               onOpenVoiceFocus={() => {
                 setMobileRailOpen(false);
                 setMobileThreadsOpen(false);
@@ -1066,13 +1070,16 @@ export function App() {
             statusLine={statusLine}
             telemetry={telemetry}
             models={models}
+            missions={liveMissions}
+            codingSessions={liveCodingSessions}
+            codingPermissions={liveCodingPerms}
             settings={settings}
             jarvisModelId={activeModelId}
             agentModelId={settings.default_coding_model}
             voiceMode={settings.voice_mode}
             lastMetrics={lastMetrics}
-            getAudioLevel={() => voiceRef.current?.getAudioLevel() ?? 0}
-            getSpectrum={() => voiceRef.current?.getSpectrum() ?? null}
+            getAudioLevel={getAudioLevel}
+            getSpectrum={getSpectrum}
             onStartMic={() => void voiceRef.current?.startListening()}
             onStopMic={() => void voiceRef.current?.stopRecordingAndTranscribe()}
             onToggleMic={() => void voiceRef.current?.toggleListening()}

@@ -15,7 +15,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import { JarvisCore } from "../core/JarvisCore";
+import { buildCoreSwarmNodes, JarvisCore } from "../core/JarvisCore";
 import { renderSafeMarkdown } from "../utils/markdown";
 import { ActiveAgentsStrip } from "./ActiveAgentsStrip";
 import { ReasoningTraceCard, ToolHoloCard } from "./ToolCards";
@@ -28,6 +28,7 @@ import type {
   GpuTelemetry,
   JarvisSettings,
   Mission,
+  PeerTelemetry,
   RegistryModel,
   Thread,
   ToolCallRecord,
@@ -48,6 +49,7 @@ interface ChatViewProps {
   models: RegistryModel[];
   activeModelId: string;
   gpus: GpuTelemetry[];
+  peers?: PeerTelemetry[];
   missions: Mission[];
   codingSessions: CodingSessionSummary[];
   codingPermissions: CodingPermission[];
@@ -91,6 +93,7 @@ export function ChatView({
   models,
   activeModelId,
   gpus,
+  peers = [],
   missions,
   codingSessions,
   codingPermissions,
@@ -160,6 +163,10 @@ export function ChatView({
   };
 
   const isPtt = settings.voice_mode === "ptt";
+  const swarmNodes = useMemo(
+    () => buildCoreSwarmNodes(missions, codingSessions, peers, models, codingPermissions),
+    [missions, codingSessions, peers, models, codingPermissions],
+  );
 
   // Hold Space for Push-to-Talk while inside Voice Focus Mode
   useEffect(() => {
@@ -350,7 +357,8 @@ export function ChatView({
                   getAudioLevel={getAudioLevel}
                   getSpectrum={getSpectrum}
                   gpus={gpus}
-                  size={150}
+                  swarmNodes={swarmNodes}
+                  size={160}
                   {...micButtonHandlers}
                 />
               </div>
@@ -564,6 +572,7 @@ export function ChatView({
           settings={settings}
           activeModelId={activeModelId}
           gpus={gpus}
+          peers={peers}
           models={models}
           missions={missions}
           codingSessions={codingSessions}

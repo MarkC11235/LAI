@@ -1,12 +1,15 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Activity, Cpu, Power, RefreshCw, Server, Trash2 } from "lucide-react";
 import { api } from "../api";
-import { JarvisCore } from "../core/JarvisCore";
+import { buildCoreSwarmNodes, JarvisCore } from "../core/JarvisCore";
 import { groupModelsByTarget, resolveEffectiveTargetModels } from "../utils/targets";
 import type {
   ChatMetrics,
+  CodingPermission,
+  CodingSessionSummary,
   CoreState,
   JarvisSettings,
+  Mission,
   RegistryModel,
   TelemetrySnapshot,
   VoiceMode,
@@ -17,6 +20,9 @@ interface TelemetryRailProps {
   statusLine: string;
   telemetry: TelemetrySnapshot | null;
   models: RegistryModel[];
+  missions?: Mission[];
+  codingSessions?: CodingSessionSummary[];
+  codingPermissions?: CodingPermission[];
   settings: JarvisSettings;
   jarvisModelId: string;
   agentModelId: string;
@@ -57,6 +63,9 @@ export function TelemetryRail({
   statusLine,
   telemetry,
   models,
+  missions = [],
+  codingSessions = [],
+  codingPermissions = [],
   settings,
   jarvisModelId,
   agentModelId,
@@ -79,6 +88,10 @@ export function TelemetryRail({
   const gpus = telemetry?.gpus ?? [];
   const peers = telemetry?.peers ?? [];
   const loaded = new Set(telemetry?.loaded_models ?? []);
+  const swarmNodes = useMemo(
+    () => buildCoreSwarmNodes(missions, codingSessions, peers, models, codingPermissions),
+    [missions, codingSessions, peers, models, codingPermissions],
+  );
 
   const targetGroups = groupModelsByTarget(models, peers);
   const effectiveTargets = resolveEffectiveTargetModels(settings, models);
@@ -193,7 +206,8 @@ export function TelemetryRail({
           getAudioLevel={getAudioLevel}
           getSpectrum={getSpectrum}
           gpus={gpus}
-          size={168}
+          swarmNodes={swarmNodes}
+          size={172}
           {...coreHandlers}
         />
         <div

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, type PointerEventHandler } from "react";
 import { Bell, BellOff, Mic, MicOff, Plus, X } from "lucide-react";
-import { JarvisCore } from "../core/JarvisCore";
+import { buildCoreSwarmNodes, JarvisCore } from "../core/JarvisCore";
 import { renderSafeMarkdown } from "../utils/markdown";
 import { ActiveAgentsStrip } from "./ActiveAgentsStrip";
 import { ToolHoloCard } from "./ToolCards";
@@ -12,6 +12,7 @@ import type {
   GpuTelemetry,
   JarvisSettings,
   Mission,
+  PeerTelemetry,
   RegistryModel,
   ToolCallRecord,
   VoiceMode,
@@ -37,6 +38,7 @@ interface VoiceFocusHudProps {
   settings: JarvisSettings;
   activeModelId: string;
   gpus: GpuTelemetry[];
+  peers?: PeerTelemetry[];
   models: RegistryModel[];
   missions: Mission[];
   codingSessions: CodingSessionSummary[];
@@ -64,6 +66,7 @@ export function VoiceFocusHud({
   settings,
   activeModelId,
   gpus,
+  peers = [],
   models,
   missions,
   codingSessions,
@@ -82,6 +85,10 @@ export function VoiceFocusHud({
 }: VoiceFocusHudProps) {
   const feedBottomRef = useRef<HTMLDivElement | null>(null);
   const recentVoiceMessages = useMemo(() => messages.slice(-6), [messages]);
+  const swarmNodes = useMemo(
+    () => buildCoreSwarmNodes(missions, codingSessions, peers, models, codingPermissions),
+    [missions, codingSessions, peers, models, codingPermissions],
+  );
 
   useEffect(() => {
     feedBottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -125,7 +132,8 @@ export function VoiceFocusHud({
             getAudioLevel={getAudioLevel}
             getSpectrum={getSpectrum}
             gpus={gpus}
-            size={Math.min(230, Math.round(window.innerWidth * 0.52))}
+            swarmNodes={swarmNodes}
+            size={Math.min(248, Math.round(window.innerWidth * 0.54))}
             {...micButtonHandlers}
           />
           <div
