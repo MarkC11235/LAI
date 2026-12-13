@@ -163,11 +163,11 @@ QWEN4_35B = Model(
     name="Qwen4-35B-A3B Q4_K_XL · CUDA0 · experts in RAM",
     arch="qwen4exp",
     weights="Qwen4-35B-A3B/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
-    context=32768,
+    context=65536,
     max_output=16384,
-    vram_gb=5.0,  # estimate; confirm with nvidia-smi under 32k load
+    vram_gb=5.1,  # measured 5164/6141 MiB at 64k (556 t/s pp, 30.2 t/s tg @ 20k, 6s cold load)
     device="CUDA0",
-    cpu_moe_layers=38,  # 36 missed the 436 MiB compute buffer; each expert layer is ~553 MiB
+    cpu_moe_layers=39,  # 36 OOM'd compute buffer; 38@32k used 4918 MiB; 39@64k measured 5164 MiB
     kv_type=None,       # f16 required by qwen4exp (only 10/40 layers have KV)
     load_mode=None,     # mmap required by qwen4exp so the 11 GB engram stays on NVMe
     ubatch=512,
@@ -178,8 +178,8 @@ QWEN4_35B = Model(
     request_params={"chat_template_kwargs": {"reasoning_effort": "high"}},
     extra_args=["-t", "6"],  # 6 physical cores, measured optimal on this laptop
     notes=(
-        "Requires llama.cpp CUDA b12973+. Experts of 38/40 layers in host RAM (~21 GB), "
-        "11 GB engram mmap'd on NVMe. Tune cpu_moe_layers after nvidia-smi measurement."
+        "Requires llama.cpp CUDA b12973+. Measured at 64k (b13229): 5164 MiB VRAM, "
+        "556 t/s prefill / 30.2 t/s decode @ 20k (31.6 t/s short), 6s cold load, valid tool calls."
     ),
 )
 

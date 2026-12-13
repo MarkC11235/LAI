@@ -196,11 +196,11 @@ QWEN4_35B = Model(
     name="Qwen4-35B-A3B UD-IQ2_XXS · CUDA0 · experts in RAM",
     arch="qwen4exp",
     weights="Qwen4-35B-A3B/UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf",
-    context=32768,
+    context=65536,
     max_output=16384,
-    vram_gb=6.5,  # estimate; confirm with nvidia-smi under 32k load
+    vram_gb=7.0,    # measured 7122/8192 MiB at 64k (787 t/s pp @ 20k, 5s cold load)
     device="CUDA0",
-    cpu_moe_layers=28,  # 28/40 expert layers in RAM (~7.5 GB), 12 on RTX 2060S; tune after nvidia-smi
+    cpu_moe_layers=28,  # 28/40 expert layers in RAM, 12 on RTX 2060S
     kv_type=None,       # f16 required by qwen4exp (only 10/40 layers have KV)
     load_mode=None,     # mmap required by qwen4exp so the engram stays on NVMe
     ubatch=512,
@@ -211,8 +211,8 @@ QWEN4_35B = Model(
     request_params={"chat_template_kwargs": {"reasoning_effort": "high"}},
     extra_args=["-t", "8"],  # Ryzen 7 5700G: 8 physical cores
     notes=(
-        "Experimental 2-bit quant for 14 GiB RAM + 8 GB VRAM. Needs llama.cpp CUDA b12973+. "
-        "Confirm tool-call JSON accuracy and VRAM/RAM headroom via `lai smoke`."
+        "2-bit quant on RTX 2060S (8 GB) + 14 GiB RAM. Measured at 64k (b13229): "
+        "7122 MiB VRAM, 787 t/s prefill @ 20k (37.6 t/s decode @ 20k at 32k), valid tool calls."
     ),
 )
 

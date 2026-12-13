@@ -615,6 +615,27 @@ gap, which may no longer apply.
 
 ---
 
+## Remote CUDA peer nodes (`mark-HP`, `mark-Victus`)
+
+**2026-12-12, llama.cpp CUDA b13229, Tailscale Serve HTTPS `:9443`.** Both peers run
+`Qwen4-35B-A3B` (`qwen4exp`) at 65,536 context with f16 KV (`kv_type=None`, only 10 of 40 layers
+keep KV: +804 MiB moving 32k → 64k), `-ub 512 -b 2048`, and `load_mode=None` (engram mmap'd on NVMe)
+and pass all 5/5 `lai smoke` rungs over Tailscale:
+
+| Peer | Hardware | Quant & offload | Context | VRAM | Cold load | Prefill @ 20k | Decode @ 20k |
+|---|---|---|---|---|---|---|---|
+| `victus/qwen4-35b` | RTX 4050 (6 GB) + 30 GiB RAM (`-t 6`) | `UD-Q4_K_XL`, `cpu_moe_layers=39` | 65,536 | 5,164 / 6,141 MiB | 6 s | 556 tok/s | 30.2 tok/s (31.6 short) |
+| `hp/qwen4-35b` | RTX 2060 Super (8 GB) + 14 GiB RAM (`-t 8`) | `UD-IQ2_XXS`, `cpu_moe_layers=28` | 65,536 | 7,122 / 8,192 MiB | 5 s | 787 tok/s | 37.6 tok/s (measured @ 32k) |
+
+Notes:
+- On `mark-Victus`, `cpu_moe_layers=36` OOM'd by 436 MiB on the compute buffer; `38` used 4,918 MiB
+  at 32k; `39` freed ~553 MiB and landed 64k cleanly at 5,164 MiB.
+- On `mark-HP`, `32k` used 6,318 MiB (814 tok/s prefill, 37.6 tok/s decode) and `64k` used 7,122 MiB.
+  Because `UD-IQ2_XXS` is a 2-bit quant, J.A.R.V.I.S.'s fleet scheduler classifies `hp/qwen4-35b` as
+  Tier 2 (helper) while `SYCL1` and `VICTUS` Q4_K_XL are Tier 1.
+
+---
+
 ## Methodology lessons
 
 - **A benchmark measures the configuration you benchmarked.** Reproduce the
