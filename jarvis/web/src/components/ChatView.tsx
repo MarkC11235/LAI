@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
   BellOff,
+  Check,
   Code2,
   ImagePlus,
   Maximize2,
@@ -9,6 +10,8 @@ import {
   MicOff,
   Plus,
   Send,
+  ShieldCheck,
+  ShieldOff,
   Square,
   Trash2,
   Volume2,
@@ -22,6 +25,7 @@ import { ReasoningTraceCard, ToolHoloCard } from "./ToolCards";
 import { VoiceFocusHud, type MicControlHandlers } from "./VoiceFocusHud";
 import type {
   ChatMessage,
+  ChatMode,
   CodingPermission,
   CodingSessionSummary,
   CoreState,
@@ -29,6 +33,7 @@ import type {
   JarvisSettings,
   Mission,
   PeerTelemetry,
+  PendingAction,
   RegistryModel,
   Thread,
   ToolCallRecord,
@@ -48,6 +53,9 @@ interface ChatViewProps {
   settings: JarvisSettings;
   models: RegistryModel[];
   activeModelId: string;
+  chatMode: ChatMode;
+  confirmBeforeAction: boolean;
+  pendingActions: PendingAction[];
   gpus: GpuTelemetry[];
   peers?: PeerTelemetry[];
   missions: Mission[];
@@ -56,6 +64,8 @@ interface ChatViewProps {
   threadsOpen: boolean;
   mobileThreadsOpen: boolean;
   voiceFocus: boolean;
+  draftTranscript?: string | null;
+  onConsumeDraftTranscript?: () => void;
   getAudioLevel: () => number;
   getSpectrum: () => Uint8Array | null;
   onOpenVoiceFocus: () => void;
@@ -71,6 +81,10 @@ interface ChatViewProps {
   onToggleMic: () => void;
   onInterruptSpeech: () => void;
   onChangeVoiceMode: (mode: VoiceMode) => void;
+  onChangeChatMode: (mode: ChatMode) => void;
+  onToggleConfirmBeforeAction: () => void;
+  onApproveAction: (actionId: string) => void;
+  onRejectAction: (actionId: string) => void;
   onToggleTts: () => void;
   onToggleAgentNotifyMode: () => void;
   onInspectCodingSession: (sessionId: string) => void;
@@ -92,6 +106,9 @@ export function ChatView({
   settings,
   models,
   activeModelId,
+  chatMode,
+  confirmBeforeAction,
+  pendingActions,
   gpus,
   peers = [],
   missions,
@@ -100,6 +117,8 @@ export function ChatView({
   threadsOpen,
   mobileThreadsOpen,
   voiceFocus,
+  draftTranscript,
+  onConsumeDraftTranscript,
   getAudioLevel,
   getSpectrum,
   onOpenVoiceFocus,
@@ -115,6 +134,10 @@ export function ChatView({
   onToggleMic,
   onInterruptSpeech,
   onChangeVoiceMode,
+  onChangeChatMode,
+  onToggleConfirmBeforeAction,
+  onApproveAction,
+  onRejectAction,
   onToggleTts,
   onToggleAgentNotifyMode,
   onInspectCodingSession,
@@ -126,6 +149,13 @@ export function ChatView({
   const [images, setImages] = useState<string[]>([]);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (draftTranscript) {
+      setInput((prev) => (prev ? `${prev} ${draftTranscript}` : draftTranscript));
+      onConsumeDraftTranscript?.();
+    }
+  }, [draftTranscript, onConsumeDraftTranscript]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -292,6 +322,33 @@ export function ChatView({
           </div>
 
           <div className="chat-header-controls">
+            <div className="voice-mode-group" title="Interaction Mode (Alt+P): Plan (read-only) vs Act">
+              {(["plan", "act"] as ChatMode[]).map((m) => (
+                <button
+                  type="button"
+                  key={m}
+                  className={`voice-mode-btn ${chatMode === m ? "active" : ""}`}
+                  onClick={() => onChangeChatMode(m)}
+                >
+                  {m === "plan" ? "PLAN" : "ACT"}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className={`btn sm ${confirmBeforeAction ? "amber" : "ghost"}`}
+              onClick={onToggleConfirmBeforeAction}
+              title={
+                confirmBeforeAction
+                  ? "Always Confirm: ON — J.A.R.V.I.S. asks for approval before executing actions (click to disable)"
+                  : "Always Confirm: OFF — J.A.R.V.I.S. executes actions directly in Act mode (click to enable)"
+              }
+            >
+              {confirmBeforeAction ? <ShieldCheck size={13} /> : <ShieldOff size={13} />}
+              <span className="desktop-only" style={{ fontSize: 10 }}>
+                {confirmBeforeAction ? "Confirm" : "Auto"}
+              </span>
+            </button>
             <div className="voice-mode-group" title="Voice Input Mode">
               {(["ptt", "toggle"] as VoiceMode[]).map((m) => (
                 <button
@@ -383,8 +440,11 @@ export function ChatView({
                     <ToolHoloCard
                       key={tc.id}
                       tool={tc}
+                      pendingActions={pendingActions}
                       onInspectCodingSession={onInspectCodingSession}
                       onOpenStudio={onOpenStudio}
+                      onApproveAction={onApproveAction}
+                      onRejectAction={onRejectAction}
                     />
                   ))}
                 </div>
@@ -450,8 +510,11 @@ export function ChatView({
                 <ToolHoloCard
                   key={tc.id}
                   tool={tc}
+                  pendingActions={pendingActions}
                   onInspectCodingSession={onInspectCodingSession}
                   onOpenStudio={onOpenStudio}
+                  onApproveAction={onApproveAction}
+                  onRejectAction={onRejectAction}
                 />
               ))}
               <div className="msg-bubble">
@@ -471,6 +534,70 @@ export function ChatView({
 
           <div ref={bottomRef} />
         </div>
+
+        {/* Pending Action Confirmations */}
+        {pendingActions.some((a) => a.status === "pending") && (
+          <div
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: 6,
+              padding: "8px 14px",
+              borderTop: "1px solid var(--border-subtle)",
+              background: "rgba(245, 158, 11, 0.08)",
+            }}
+          >
+            {pendingActions
+              .filter((a) => a.status === "pending")
+              .map((act) => (
+                <div
+                  key={act.id}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    flexWrap: "wrap",
+                    fontSize: 12.5,
+                  }}
+                >
+                  <div>
+                    <ShieldCheck
+                      size={13}
+                      style={{ verticalAlign: "-2px", marginRight: 6, color: "var(--amber)" }}
+                    />
+                    <strong>Awaiting confirmation:</strong> {act.summary}
+                    <span
+                      style={{
+                        marginLeft: 8,
+                        fontFamily: "var(--font-mono)",
+                        fontSize: 10,
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      ({act.tool_name})
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button
+                      type="button"
+                      className="btn sm primary"
+                      onClick={() => onApproveAction(act.id)}
+                    >
+                      <Check size={12} /> Approve &amp; Run
+                    </button>
+                    <button
+                      type="button"
+                      className="btn sm ghost"
+                      onClick={() => onRejectAction(act.id)}
+                    >
+                      <X size={12} /> Cancel
+                    </button>
+                  </div>
+                </div>
+              ))}
+          </div>
+        )}
 
         {/* Composer */}
         <div className="composer-wrap">
@@ -525,7 +652,13 @@ export function ChatView({
                     handleSubmit();
                   }
                 }}
-                placeholder="Address J.A.R.V.I.S. — or ask to open an OpenCode session..."
+                placeholder={
+                  chatMode === "plan"
+                    ? "Plan mode (read-only) — brainstorm, ask J.A.R.V.I.S. to inspect code and propose a plan..."
+                    : confirmBeforeAction
+                      ? "Act mode (Always Confirm ON) — address J.A.R.V.I.S. or discuss ideas..."
+                      : "Address J.A.R.V.I.S. — or ask to open an OpenCode session..."
+                }
               />
 
               <button
@@ -571,6 +704,9 @@ export function ChatView({
           statusLine={statusLine}
           settings={settings}
           activeModelId={activeModelId}
+          chatMode={chatMode}
+          confirmBeforeAction={confirmBeforeAction}
+          pendingActions={pendingActions}
           gpus={gpus}
           peers={peers}
           models={models}
@@ -584,6 +720,10 @@ export function ChatView({
           onClose={onCloseVoiceFocus}
           onNewThread={onNewThread}
           onChangeVoiceMode={onChangeVoiceMode}
+          onChangeChatMode={onChangeChatMode}
+          onToggleConfirmBeforeAction={onToggleConfirmBeforeAction}
+          onApproveAction={onApproveAction}
+          onRejectAction={onRejectAction}
           onToggleAgentNotifyMode={onToggleAgentNotifyMode}
           onInterruptSpeech={onInterruptSpeech}
           onInspectCodingSession={onInspectCodingSession}

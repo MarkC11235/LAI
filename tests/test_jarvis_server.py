@@ -1699,6 +1699,382 @@ def test_watcher_auto_dispatches_queued_mission_tasks_when_peer_recovers(tmp_pat
     assert by_role2["w2"]["resolved_target"] == "VICTUS"
 
 
+def test_voice_transcript_guard_and_extended_sanitizer():
+    pytest.importorskip("httpx")
+    from jarvis.server.voice import analyze_transcript, sanitize_for_speech
+
+    # Silence phantoms and trailing YouTube outros are stripped cleanly
+    assert analyze_transcript("Thank you for watching.") == ("", False)
+    assert analyze_transcript("   you  ") == ("", False)
+    assert analyze_transcript("Check SYCL1 temps. Thank you for watching.") == ("Check SYCL1 temps.", False)
+
+    # Normal long multi-sentence dialogue is clean and NOT flagged suspicious
+    normal = (
+        "Hey Jarvis, let's think through how we want to refactor the model registry before making edits. "
+        "Check models.py and get back to me with a couple options."
+    )
+    assert analyze_transcript(normal) == (normal, False)
+
+    # Whisper repetition loops ARE flagged suspicious so the UI holds them for review
+    loop_phrase = " ".join(["and then we should check the logs"] * 3)
+    cleaned, suspicious = analyze_transcript(loop_phrase)
+    assert cleaned == loop_phrase
+    assert suspicious is True
+
+    stuck_word = "yes yes yes yes yes"
+    _, suspicious_word = analyze_transcript(stuck_word)
+    assert suspicious_word is True
+
+    # Extended speech sanitizer handles J.A.R.V.I.S., arrows, tok/s, percentages, and markdown tables
+    spoken = sanitize_for_speech(
+        "J.A.R.V.I.S. moved ~25% faster: 58 -> 74 tok/s.\n| Col | Val |\n|---|---|\n| a | 1 |"
+    )
+    assert "Jarvis" in spoken
+    assert "about 25 percent" in spoken
+    assert "58 to 74 tokens per second" in spoken
+    assert "| Col |" not in spoken
+    table_only = sanitize_for_speech("| Col | Val |\n|---|---|\n| a | 1 |")
+    assert table_only == "I've displayed the details on screen, sir."
+
+
+def test_chatterbox_fallback_to_piper_on_degraded_header(monkeypatch):
+    import asyncio
+
+    httpx = pytest.importorskip("httpx")
+    from jarvis.server import voice
+
+    seen_urls: list[str] = []
+
+    class FakeAsyncClient:
+        def __init__(self, **_kw) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def post(self, url: str, **_kw):
+            seen_urls.append(url)
+            req = httpx.Request("POST", url)
+            if ":8004/" in url:
+                return httpx.Response(
+                    200,
+                    request=req,
+                    content=b"RIFF" + b"\x00" * 200,
+                    headers={"content-type": "audio/wav", "x-tts-quality": "degraded"},
+                )
+            return httpx.Response(
+                200,
+                request=req,
+                content=b"ID3-PIPER-FALLBACK",
+                headers={"content-type": "audio/mpeg"},
+            )
+
+    monkeypatch.setattr(voice.httpx, "AsyncClient", FakeAsyncClient)
+    audio, ctype = asyncio.run(
+        voice.synthesize_speech(
+            text="All systems nominal, sir.",
+            engine="chatterbox",
+            voice="jarvis",
+            jarvis_tts_url="http://127.0.0.1:8003",
+            speaches_url="http://127.0.0.1:8001",
+            chatterbox_url="http://127.0.0.1:8004",
+        ),
+    )
+    assert audio == b"ID3-PIPER-FALLBACK"
+    assert ctype == "audio/mpeg"
+    assert seen_urls == [
+        "http://127.0.0.1:8004/v1/audio/speech",
+        "http://127.0.0.1:8003/v1/audio/speech",
+    ]
+
+
+def test_chatterbox_chunk_splitter_and_degeneracy_check():
+    import re as _re
+
+    repo_root = Path(__file__).resolve().parent.parent
+    src = (repo_root / "tts/chatterbox/server.py").read_text()
+    re_start = src.index("_JARVIS_RE = ")
+    re_end = src.index("\n_PUNCT_TABLE = ", re_start)
+    fn_start = src.index("def _normalize_text")
+    fn_end = src.index("\n\ndef _apply_repetition_penalty", fn_start)
+    ns: dict = {
+        "re": _re,
+        "MAX_CHUNK_CHARS": 135,
+        "_PUNCT_TABLE": str.maketrans({
+            "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"',
+            "\u2013": ", ", "\u2014": ", ", "\u2026": ".", "\u00a0": " ",
+        }),
+    }
+    exec(src[re_start:re_end] + "\n" + src[fn_start:fn_end], ns)
+    split_fn = ns["_split_for_chatterbox"]
+    degen_fn = ns["_is_degenerate_tokens"]
+
+    long_text = (
+        "J.A.R.V.I.S. checked models.py on SYCL0 and verified that version 3.1 is healthy. "
+        "We should split long explanations into short natural phrases so Chatterbox stays sharp "
+        "and never wanders into garbled speech even on detailed multi-sentence responses."
+    )
+    chunks = split_fn(long_text, max_chars=120)
+    assert len(chunks) >= 2
+    assert all(len(c) <= 122 for c in chunks)
+    assert any("models.py" in c for c in chunks)
+    assert any("3.1" in c for c in chunks)
+    assert all("J.A.R.V.I.S" not in c for c in chunks)
+
+    assert degen_fn(120, 60, True, False) is False
+    assert degen_fn(120, 60, False, False) is True
+    assert degen_fn(120, 60, True, True) is True
+    assert degen_fn(5, 80, True, False) is True
+    assert degen_fn(400, 50, True, False) is True
+
+
+def test_plan_act_mode_and_always_confirm_actions(tmp_path: Path):
+    import asyncio
+
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from jarvis.server.app import create_app
+    from jarvis.server.tools import is_read_only_tool
+
+    cfg = ServerConfig(
+        host="127.0.0.1",
+        port=3100,
+        db_path=tmp_path / "jarvis.db",
+        secret_file=tmp_path / "jarvis.secret",
+        opencode_password_file=tmp_path / "opencode.password",
+        swap_base_url="http://127.0.0.1:1",
+        speaches_url="http://127.0.0.1:1",
+        jarvis_tts_url="http://127.0.0.1:1",
+        chatterbox_url="http://127.0.0.1:1",
+        mcpo_url="http://127.0.0.1:1",
+        searxng_url="http://127.0.0.1:1",
+        opencode_url="http://127.0.0.1:1",
+        ldr_url="http://127.0.0.1:1",
+        webui_url="http://127.0.0.1:1",
+        web_dist_dir=tmp_path / "dist",
+    )
+    app = create_app(cfg)
+    token = cfg.secret_file.read_text().strip()
+    headers = {"Authorization": f"Bearer {token}"}
+    client = TestClient(app)
+
+    # Defaults: Act mode, Always Confirm ON
+    settings = client.get("/api/settings", headers=headers).json()
+    assert settings["default_chat_mode"] == "act"
+    assert settings["confirm_before_action"] is True
+
+    # Thread inherits default_chat_mode and can toggle to Plan mode
+    thread = client.post("/api/threads", headers=headers, json={"title": "Planning"}).json()
+    assert thread["mode"] == "act"
+    patched = client.patch(f"/api/threads/{thread['id']}", headers=headers, json={"mode": "plan"}).json()
+    assert patched["mode"] == "plan"
+
+    # Plan mode schema filter strictly omits all action/dispatch tools
+    ro_schemas = asyncio.run(app.state.tools.all_tool_schemas(include_mcpo=False, read_only_only=True))
+    ro_names = {s["function"]["name"] for s in ro_schemas}
+    assert "read_project_file" in ro_names
+    assert "propose_plan" in ro_names
+    for blocked in (
+        "open_coding_session",
+        "create_mission",
+        "upsert_todo",
+        "generate_image",
+        "load_model",
+    ):
+        assert blocked not in ro_names
+        assert is_read_only_tool(blocked) is False
+
+    # propose_plan with recommended_action creates a confirmable pending action
+    plan_res = asyncio.run(
+        app.state.tools.execute(
+            "propose_plan",
+            {
+                "title": "Add voice tests",
+                "goal": "Track voice follow-up task",
+                "steps": ["Add TODO", "Review plan"],
+                "questions": ["Should we prioritize STT or TTS?"],
+                "recommended_action": {
+                    "tool": "upsert_todo",
+                    "arguments": {"title": "Benchmark distil-whisper-medium", "priority": "high"},
+                },
+            },
+            thread_id=thread["id"],
+        )
+    )
+    assert plan_res["status"] == "plan_proposed"
+    assert plan_res["awaiting_confirmation"] is True
+    action_id = plan_res["action_id"]
+
+    # Nothing mutated yet before approval
+    assert client.get("/api/todos", headers=headers).json() == []
+    pending = client.get(
+        "/api/actions/pending", headers=headers, params={"thread_id": thread["id"]}
+    ).json()
+    assert len(pending) == 1
+    assert pending[0]["id"] == action_id
+
+    # Approving executes the action and records the TODO + thread message
+    approved = client.post(f"/api/actions/{action_id}/approve", headers=headers)
+    assert approved.status_code == 200
+    assert approved.json()["ok"] is True
+    assert approved.json()["action"]["status"] == "executed"
+    todos = client.get("/api/todos", headers=headers).json()
+    assert len(todos) == 1
+    assert todos[0]["title"] == "Benchmark distil-whisper-medium"
+    assert client.post(f"/api/actions/{action_id}/approve", headers=headers).status_code == 409
+
+    # Rejecting cancels without executing
+    act2 = app.state.db.create_pending_action(
+        thread_id=thread["id"],
+        tool_name="upsert_todo",
+        arguments={"title": "Should not be created"},
+        summary="Save TODO: Should not be created",
+    )
+    rejected = client.post(f"/api/actions/{act2['id']}/reject", headers=headers)
+    assert rejected.status_code == 200
+    assert rejected.json()["action"]["status"] == "rejected"
+    assert len(client.get("/api/todos", headers=headers).json()) == 1
+
+
+def test_stream_chat_turn_enforces_always_confirm_and_plan_mode(tmp_path: Path, monkeypatch):
+    import asyncio
+    import json as _json
+
+    httpx = pytest.importorskip("httpx")
+    from jarvis.server import chat
+    from jarvis.server.opencode import OpenCodeClient
+    from jarvis.server.tools import ToolRuntime
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    thread = db.create_thread("Gate Test", mode="act")
+    cfg = ServerConfig(
+        host="127.0.0.1",
+        port=3100,
+        db_path=tmp_path / "jarvis.db",
+        secret_file=tmp_path / "s",
+        opencode_password_file=tmp_path / "p",
+        swap_base_url="http://127.0.0.1:9090",
+        speaches_url="http://127.0.0.1:8001",
+        jarvis_tts_url="http://127.0.0.1:8003",
+        chatterbox_url="http://127.0.0.1:8004",
+        mcpo_url="http://127.0.0.1:8002",
+        searxng_url="http://127.0.0.1:8888",
+        opencode_url="http://127.0.0.1:4096",
+        ldr_url="http://127.0.0.1:5000",
+        webui_url="http://127.0.0.1:3000",
+        web_dist_dir=tmp_path / "dist",
+    )
+
+    class FakeTelemetry:
+        def load_registry_models(self):
+            return {"SYCL0": 31.0}, [
+                {
+                    "id": "qwen4-35b-c0-low",
+                    "device": "SYCL0",
+                    "vision": False,
+                    "tools": True,
+                    "slot_context": 65536,
+                }
+            ]
+
+        def snapshot(self, *, include_services: bool = False):
+            return {"loaded_models": ["qwen4-35b-c0-low"]}
+
+    tools_rt = ToolRuntime(cfg, db, OpenCodeClient("http://127.0.0.1:1"), FakeTelemetry())  # type: ignore[arg-type]
+
+    seen_payloads: list[dict] = []
+    turn_idx = 0
+
+    class FakeStreamResp:
+        status_code = 200
+
+        def __init__(self, lines: list[str]) -> None:
+            self._lines = lines
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def aiter_lines(self):
+            for ln in self._lines:
+                yield ln
+
+    class FakeClient:
+        def __init__(self, **_kw) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def get(self, *_a, **_kw):
+            raise httpx.ConnectError("offline")
+
+        def stream(self, _method: str, _url: str, *, json: dict):
+            nonlocal turn_idx
+            seen_payloads.append(json)
+            turn_idx += 1
+            if turn_idx % 2 == 1:
+                tc_chunk = {
+                    "choices": [{
+                        "delta": {
+                            "tool_calls": [{
+                                "index": 0,
+                                "id": f"call_{turn_idx}",
+                                "function": {
+                                    "name": "upsert_todo",
+                                    "arguments": _json.dumps({"title": "Intercepted task"}),
+                                },
+                            }]
+                        }
+                    }]
+                }
+                return FakeStreamResp([f"data: {_json.dumps(tc_chunk)}", "data: [DONE]"])
+            txt_chunk = {"choices": [{"delta": {"content": "Queued for your approval, sir."}}]}
+            return FakeStreamResp([f"data: {_json.dumps(txt_chunk)}", "data: [DONE]"])
+
+    monkeypatch.setattr(chat.httpx, "AsyncClient", FakeClient)
+
+    async def _run_turn(mode: str, confirm: bool) -> list[str]:
+        events: list[str] = []
+        async for ev in chat.stream_chat_turn(
+            config=cfg,
+            db=db,
+            tools_runtime=tools_rt,
+            telemetry=FakeTelemetry(),  # type: ignore[arg-type]
+            thread_id=thread["id"],
+            user_text="Add a todo for later",
+            mode=mode,
+            confirm_before_action=confirm,
+        ):
+            events.append(ev)
+        return events
+
+    # 1. Act mode + Always Confirm ON -> queues pending_action, does NOT create TODO
+    ev_act = asyncio.run(_run_turn("act", True))
+    assert any("awaiting_confirmation" in e for e in ev_act)
+    assert db.list_todos() == []
+    assert len(db.list_pending_actions(thread_id=thread["id"], status="pending")) == 1
+
+    # 2. Plan mode -> upsert_todo is omitted from tool schemas AND blocked if hallucinated
+    ev_plan = asyncio.run(_run_turn("plan", True))
+    assert any("blocked_by_plan_mode" in e for e in ev_plan)
+    plan_tool_names = {t["function"]["name"] for t in seen_payloads[2].get("tools", [])}
+    assert "upsert_todo" not in plan_tool_names
+    assert "propose_plan" in plan_tool_names
+    assert db.list_todos() == []
+
+
+
+
 
 
 

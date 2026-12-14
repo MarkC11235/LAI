@@ -35,7 +35,7 @@ services:
       WHISPER__COMPUTE_TYPE: "int8"
       # Physical cores on Ryzen 9 7900X (leave headroom for llama.cpp / OS).
       WHISPER__CPU_THREADS: "8"
-      PRELOAD_MODELS: '["Systran/faster-distil-whisper-small.en","speaches-ai/Kokoro-82M-v1.0-ONNX"]'
+      PRELOAD_MODELS: '["Systran/faster-distil-whisper-medium.en","speaches-ai/Kokoro-82M-v1.0-ONNX"]'
 
   jarvis-tts:
     image: ghcr.io/matatonic/openedai-speech-min
@@ -68,6 +68,9 @@ services:
       CHATTERBOX_DTYPE: "${CHATTERBOX_DTYPE:-q4}"
       CHATTERBOX_ENCODER_DTYPE: "${CHATTERBOX_ENCODER_DTYPE:-q8}"
       CHATTERBOX_DECODER_DTYPE: "${CHATTERBOX_DECODER_DTYPE:-q4}"
+      CHATTERBOX_TEMPERATURE: "${CHATTERBOX_TEMPERATURE:-0.42}"
+      CHATTERBOX_TOP_P: "${CHATTERBOX_TOP_P:-0.85}"
+      CHATTERBOX_REP_PENALTY: "${CHATTERBOX_REP_PENALTY:-1.22}"
       CHATTERBOX_REF_WAV: "/app/voices/jarvis_ref.wav"
       OMP_NUM_THREADS: "8"
       MKL_NUM_THREADS: "8"

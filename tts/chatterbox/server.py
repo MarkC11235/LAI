@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import io
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -33,12 +34,20 @@ DECODER_DTYPE = os.environ.get("CHATTERBOX_DECODER_DTYPE", "q4")  # q4 stays ~1.
 REF_WAV = Path(os.environ.get("CHATTERBOX_REF_WAV", "/app/voices/jarvis_ref.wav"))
 CPU_THREADS = int(os.environ.get("OMP_NUM_THREADS", "8"))
 MAX_NEW_TOKENS = int(os.environ.get("CHATTERBOX_MAX_TOKENS", "512"))
-REPETITION_PENALTY = float(os.environ.get("CHATTERBOX_REP_PENALTY", "1.18"))
+MAX_CHUNK_CHARS = int(os.environ.get("CHATTERBOX_MAX_CHUNK_CHARS", "135"))
+REPETITION_PENALTY = float(os.environ.get("CHATTERBOX_REP_PENALTY", "1.22"))
 REP_WINDOW = int(os.environ.get("CHATTERBOX_REP_WINDOW", "36"))
-TEMPERATURE = float(os.environ.get("CHATTERBOX_TEMPERATURE", "0.5"))
-TOP_P = float(os.environ.get("CHATTERBOX_TOP_P", "0.88"))
+TEMPERATURE = float(os.environ.get("CHATTERBOX_TEMPERATURE", "0.42"))
+TOP_P = float(os.environ.get("CHATTERBOX_TOP_P", "0.85"))
 TOP_K = int(os.environ.get("CHATTERBOX_TOP_K", "40"))
 MAX_REF_SECONDS = float(os.environ.get("CHATTERBOX_MAX_REF_SECONDS", "7.0"))
+
+_JARVIS_RE = re.compile(r"\bJ\.A\.R\.V\.I\.S\.?", re.IGNORECASE)
+_ABBREV_END_RE = re.compile(r"(?:^|\s)(?:Mr|Mrs|Ms|Dr|Prof|Jr|Sr|St|vs|etc|e\.g|i\.e)$", re.IGNORECASE)
+_FILE_EXT_RE = re.compile(
+    r"^(?:py|ts|tsx|js|jsx|json|yaml|yml|md|sh|gguf|wav|mp3|html|css|db|env|txt|com|org|net|io|ai)\b",
+    re.IGNORECASE,
+)
 
 _PUNCT_TABLE = str.maketrans({
     "\u2018": "'",
@@ -99,10 +108,79 @@ def _make_session(onnx_path: str) -> ort.InferenceSession:
 
 def _normalize_text(text: str) -> str:
     """Normalize Unicode punctuation to clean ASCII so Chatterbox Turbo stays intelligible."""
-    cleaned = " ".join(text.translate(_PUNCT_TABLE).split()).strip()
+    cleaned = _JARVIS_RE.sub("Jarvis", text)
+    cleaned = " ".join(cleaned.translate(_PUNCT_TABLE).split()).strip()
     if cleaned and cleaned[-1] not in ".!?":
         cleaned += "."
     return cleaned
+
+
+def _is_sentence_boundary(text: str, idx: int) -> bool:
+    ch = text[idx]
+    if ch in "!?\n":
+        return idx + 1 >= len(text) or text[idx + 1].isspace()
+    if ch != ".":
+        return False
+    nxt = text[idx + 1] if idx + 1 < len(text) else ""
+    if nxt and not nxt.isspace() and (
+        nxt.isdigit() or _FILE_EXT_RE.match(text[idx + 1 :]) or nxt.isalpha()
+    ):
+        return False
+    before = text[max(0, idx - 12) : idx]
+    return not _ABBREV_END_RE.search(before)
+
+
+def _split_for_chatterbox(text: str, max_chars: int = MAX_CHUNK_CHARS) -> list[str]:
+    """Split long input into <= max_chars chunks so Chatterbox Turbo never drifts off alignment."""
+    rem = _normalize_text(text)
+    if not rem:
+        return []
+    if len(rem) <= max_chars:
+        return [rem]
+
+    chunks: list[str] = []
+    while rem:
+        if len(rem) <= max_chars:
+            chunks.append(rem)
+            break
+
+        # 1. Prefer the last complete sentence boundary within max_chars
+        cut = -1
+        for i in range(min(len(rem), max_chars) - 1, 20, -1):
+            if _is_sentence_boundary(rem, i):
+                cut = i + 1
+                break
+
+        # 2. Otherwise split cleanly on a clause boundary
+        if cut < 0:
+            for i in range(min(len(rem), max_chars) - 1, 32, -1):
+                if rem[i] in ",;:" and (i + 1 >= len(rem) or rem[i + 1].isspace()):
+                    cut = i + 1
+                    break
+
+        # 3. Last resort: word boundary
+        if cut < 0:
+            space = rem.rfind(" ", 24, max_chars + 1)
+            cut = space if space > 0 else max_chars
+
+        piece = rem[:cut].strip()
+        rem = rem[cut:].strip()
+        if piece:
+            if piece[-1] not in ".!?,;:":
+                piece += "."
+            chunks.append(piece)
+
+    return chunks
+
+
+def _is_degenerate_tokens(n_tokens: int, char_len: int, hit_stop: bool, looped: bool) -> bool:
+    """Detect runaway, looped, or collapsed speech-token generations."""
+    if looped or not hit_stop or n_tokens <= 0:
+        return True
+    # Chatterbox Turbo runs at 25 Hz (~1.2-2.6 tok/char for normal English speech).
+    min_tok = max(6, int(char_len * 0.55)) if char_len >= 12 else 4
+    max_tok = max(75, int(char_len * 3.6))
+    return n_tokens < min_tok or n_tokens > max_tok
 
 
 def _apply_repetition_penalty(recent_ids: np.ndarray, scores: np.ndarray, penalty: float) -> np.ndarray:
@@ -331,34 +409,53 @@ def _generate_speech_tokens(
     return arr, hit_stop, looped
 
 
-def _synthesize_wav(text: str) -> bytes:
-    assert _engine is not None
-    eng = _engine
-    t0 = time.monotonic()
+def _apply_edge_fade(wav: np.ndarray, *, fade_ms: int = 5) -> np.ndarray:
+    """Apply tiny 5ms fade-in/out so stitched chunks have zero clicks."""
+    n = min(int(SAMPLE_RATE * fade_ms / 1000), wav.shape[0] // 2)
+    if n <= 1:
+        return wav
+    out = wav.copy()
+    ramp = np.linspace(0.0, 1.0, n, dtype=out.dtype)
+    out[:n] *= ramp
+    out[-n:] *= ramp[::-1]
+    return out
 
-    text = _normalize_text(text)
-    text_ids = eng.tokenizer(text, return_tensors="np")["input_ids"].astype(np.int64)
-    # Cap speech tokens proportional to text length so runaway gibberish tails cannot occur
-    max_steps = min(MAX_NEW_TOKENS, max(90, int(len(text) * 4.2)))
+
+def _synthesize_chunk(eng: OnnxEngine, chunk: str) -> tuple[np.ndarray, int, bool]:
+    """Synthesize a single <=135-char chunk; returns (wav_1d, n_speech_tokens, degraded)."""
+    text_ids = eng.tokenizer(chunk, return_tensors="np")["input_ids"].astype(np.int64)
+    # Cap speech tokens proportional to chunk length so runaway gibberish tails cannot occur
+    max_steps = min(MAX_NEW_TOKENS, max(90, int(len(chunk) * 3.8)))
 
     speech_tokens, hit_stop, looped = _generate_speech_tokens(
         eng, text_ids, max_steps=max_steps, temperature=TEMPERATURE, rep_penalty=REPETITION_PENALTY,
     )
-    # If the LM looped or missed STOP_SPEECH_TOKEN, resample once with firmer penalty
-    if looped or not hit_stop:
+    degraded = _is_degenerate_tokens(int(speech_tokens.shape[1]), len(chunk), hit_stop, looped)
+
+    # If the LM looped, missed STOP_SPEECH_TOKEN, or drifted in length, resample once more firmly
+    if degraded:
         print(
-            f"[chatterbox-onnx] retry triggered (hit_stop={hit_stop}, looped={looped}, text={text[:60]!r})",
+            f"[chatterbox-onnx] retry triggered (hit_stop={hit_stop}, looped={looped}, "
+            f"tok={speech_tokens.shape[1]}, chars={len(chunk)}, text={chunk[:60]!r})",
             flush=True,
         )
         retry_tokens, retry_stop, retry_looped = _generate_speech_tokens(
             eng,
             text_ids,
             max_steps=max_steps,
-            temperature=max(0.35, TEMPERATURE - 0.1),
-            rep_penalty=min(1.35, REPETITION_PENALTY + 0.1),
+            temperature=max(0.28, TEMPERATURE - 0.14),
+            rep_penalty=min(1.38, REPETITION_PENALTY + 0.12),
         )
-        if retry_stop or (not retry_looped and retry_tokens.shape[1] > 0):
+        retry_degraded = _is_degenerate_tokens(
+            int(retry_tokens.shape[1]), len(chunk), retry_stop, retry_looped,
+        )
+        if (
+            not retry_degraded
+            or (retry_stop and not hit_stop)
+            or (not retry_looped and retry_tokens.shape[1] > 0)
+        ):
             speech_tokens = retry_tokens
+            degraded = retry_degraded
 
     # Guard against out-of-range special tokens before vocoding
     speech_tokens = np.clip(speech_tokens, 0, START_SPEECH_TOKEN - 1)
@@ -373,18 +470,45 @@ def _synthesize_wav(text: str) -> bytes:
             "speaker_features": eng.voice.speaker_features,
         },
     )[0].squeeze(axis=0)
-    wav = _trim_silence(wav)
+    wav = _apply_edge_fade(_trim_silence(wav))
+    return wav, int(speech_tokens.shape[1]), degraded
 
+
+def _synthesize_wav(text: str) -> tuple[bytes, bool]:
+    assert _engine is not None
+    eng = _engine
+    t0 = time.monotonic()
+
+    chunks = _split_for_chatterbox(text)
+    if not chunks:
+        return b"", False
+
+    wav_parts: list[np.ndarray] = []
+    total_tokens = 0
+    any_degraded = False
+    gap = np.zeros(int(SAMPLE_RATE * 0.11), dtype=np.float32)
+
+    for idx, chunk in enumerate(chunks):
+        wav_chunk, n_tok, degraded = _synthesize_chunk(eng, chunk)
+        total_tokens += n_tok
+        any_degraded = any_degraded or degraded
+        if wav_chunk.size > 0:
+            if idx > 0 and wav_parts:
+                wav_parts.append(gap)
+            wav_parts.append(wav_chunk)
+
+    wav = np.concatenate(wav_parts) if wav_parts else np.zeros(0, dtype=np.float32)
     buf = io.BytesIO()
     sf.write(buf, wav, SAMPLE_RATE, format="WAV", subtype="PCM_16")
     dt = time.monotonic() - t0
     dur = len(wav) / SAMPLE_RATE
     print(
         f"[chatterbox-onnx] {dur:.2f}s audio in {dt:.2f}s "
-        f"(RTF={dt / max(0.01, dur):.2f}, {speech_tokens.shape[1]} speech tok, {len(text)} chars)",
+        f"(RTF={dt / max(0.01, dur):.2f}, {len(chunks)} chunk(s), "
+        f"{total_tokens} speech tok, {len(text)} chars, degraded={any_degraded})",
         flush=True,
     )
-    return buf.getvalue()
+    return buf.getvalue(), any_degraded
 
 
 @app.post("/v1/audio/speech")
@@ -396,5 +520,6 @@ async def create_speech(body: SpeechRequest) -> Response:
         return Response(content=b"", media_type="audio/wav")
 
     async with _infer_lock:
-        wav_bytes = await asyncio.to_thread(_synthesize_wav, text)
-    return Response(content=wav_bytes, media_type="audio/wav")
+        wav_bytes, degraded = await asyncio.to_thread(_synthesize_wav, text)
+    headers = {"X-TTS-Quality": "degraded" if degraded else "ok"}
+    return Response(content=wav_bytes, media_type="audio/wav", headers=headers)

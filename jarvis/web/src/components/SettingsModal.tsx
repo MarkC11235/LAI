@@ -3,6 +3,7 @@ import { X } from "lucide-react";
 import { groupModelsByTarget, resolveEffectiveTargetModels } from "../utils/targets";
 import type {
   AgentNotifyMode,
+  ChatMode,
   JarvisSettings,
   OrchestratorMode,
   RegistryModel,
@@ -238,12 +239,12 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
               </label>
               <select
                 className="select"
-                value={form.stt_model ?? "Systran/faster-distil-whisper-small.en"}
+                value={form.stt_model ?? "Systran/faster-distil-whisper-medium.en"}
                 onChange={(e) => setForm({ ...form, stt_model: e.target.value })}
               >
+                <option value="Systran/faster-distil-whisper-medium.en">Distil-Whisper Medium.en (Balanced · ~0.4s · Recommended)</option>
                 <option value="Systran/faster-distil-whisper-small.en">Distil-Whisper Small.en (Fastest · ~0.2s)</option>
                 <option value="Systran/faster-whisper-base.en">Whisper Base.en (Ultra-Fast · ~0.12s)</option>
-                <option value="Systran/faster-distil-whisper-medium.en">Distil-Whisper Medium.en (Balanced)</option>
                 <option value="Systran/faster-distil-whisper-large-v3">Distil-Whisper Large-v3 (Max Accuracy · ~2s)</option>
               </select>
             </div>
@@ -262,25 +263,48 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
             </div>
           </div>
 
-          <div>
-            <label className="hud-label" style={{ marginBottom: 4 }}>
-              Multi-Agent Orchestrator Mode
-            </label>
-            <select
-              className="select"
-              value={form.orchestrator_mode ?? "supervised"}
-              onChange={(e) => setForm({ ...form, orchestrator_mode: e.target.value as OrchestratorMode })}
-            >
-              <option value="supervised">
-                Supervised (Locked Down) — J.A.R.V.I.S. checks conflicts &amp; debriefs; you approve merges
-              </option>
-              <option value="autonomous">
-                Autonomous — J.A.R.V.I.S. auto-merges clean worktree branches &amp; runs verification
-              </option>
-            </select>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <div>
+              <label className="hud-label" style={{ marginBottom: 4 }}>
+                Default Interaction Mode (New Sessions)
+              </label>
+              <select
+                className="select"
+                value={form.default_chat_mode ?? "act"}
+                onChange={(e) => setForm({ ...form, default_chat_mode: e.target.value as ChatMode })}
+              >
+                <option value="act">Act — Full tools enabled (default)</option>
+                <option value="plan">Plan — Read-only discussion &amp; planning first</option>
+              </select>
+            </div>
+            <div>
+              <label className="hud-label" style={{ marginBottom: 4 }}>
+                Multi-Agent Orchestrator Mode
+              </label>
+              <select
+                className="select"
+                value={form.orchestrator_mode ?? "supervised"}
+                onChange={(e) => setForm({ ...form, orchestrator_mode: e.target.value as OrchestratorMode })}
+              >
+                <option value="supervised">
+                  Supervised — You approve branch merges
+                </option>
+                <option value="autonomous">
+                  Autonomous — Auto-merge clean worktrees
+                </option>
+              </select>
+            </div>
           </div>
 
           <div style={{ display: "flex", gap: 16, flexWrap: "wrap", fontSize: 12 }}>
+            <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+              <input
+                type="checkbox"
+                checked={form.confirm_before_action ?? true}
+                onChange={(e) => setForm({ ...form, confirm_before_action: e.target.checked })}
+              />
+              Always Confirm Before Acting
+            </label>
             <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
               <input
                 type="checkbox"

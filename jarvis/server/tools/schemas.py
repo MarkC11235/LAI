@@ -809,4 +809,50 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_plan",
+            "description": (
+                "Present a structured plan, design options, and clarifying questions for user review "
+                "WITHOUT executing changes. Use this in Plan mode or whenever the user wants to "
+                "discuss an approach before acting. Optionally attach a `recommended_action` (e.g. "
+                "`open_coding_session` or `create_mission`) that the user can approve with one click."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Short plan title."},
+                    "goal": {"type": "string", "description": "What this plan accomplishes."},
+                    "project": {
+                        "type": "string",
+                        "description": "Optional project folder name under projects_root.",
+                    },
+                    "steps": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Ordered implementation steps.",
+                    },
+                    "questions": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional clarifying questions or trade-offs to decide first.",
+                    },
+                    "recommended_action": {
+                        "type": "object",
+                        "description": (
+                            "Optional follow-up tool call the user can click Approve & Execute on "
+                            "(must include `tool` and `arguments`)."
+                        ),
+                        "properties": {
+                            "tool": {"type": "string"},
+                            "arguments": {"type": "object"},
+                        },
+                        "required": ["tool", "arguments"],
+                    },
+                },
+                "required": ["title", "goal", "steps"],
+            },
+        },
+    },
 ]

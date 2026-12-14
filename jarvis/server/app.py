@@ -29,7 +29,7 @@ from jarvis.server.opencode import OpenCodeClient, OpenCodeError
 from jarvis.server.orchestrator import MissionOrchestrator
 from jarvis.server.telemetry import TelemetryCollector, resolve_coding_model, resolve_unload_target
 from jarvis.server.tools import ToolRuntime, coding
-from jarvis.server.voice import synthesize_speech, transcribe_audio
+from jarvis.server.voice import analyze_transcript, synthesize_speech, transcribe_audio
 from jarvis.server.watcher import CodingSessionWatcher
 from jarvis.server.worktrees import WorktreeError
 from lai import paths, stack
@@ -108,17 +108,21 @@ class LoginRequest(BaseModel):
 class CreateThreadRequest(BaseModel):
     title: str = "New Session"
     model_id: str | None = None
+    mode: str | None = None
 
 
 class UpdateThreadRequest(BaseModel):
     title: str | None = None
     model_id: str | None = None
+    mode: str | None = None
 
 
 class ChatRequest(BaseModel):
     thread_id: str
     message: str
     model_id: str | None = None
+    mode: str | None = None
+    confirm_before_action: bool | None = None
     images: list[str] = []
     enable_tools: bool = True
     spoken: bool = False
@@ -589,13 +593,13 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
 
     @app.post("/api/threads")
     async def create_thread(body: CreateThreadRequest) -> dict[str, Any]:
-        created = db.create_thread(title=body.title, model_id=body.model_id)
+        created = db.create_thread(title=body.title, model_id=body.model_id, mode=body.mode)
         hub.publish("thread_created", {"thread": created})
         return created
 
     @app.patch("/api/threads/{thread_id}")
     async def update_thread(thread_id: str, body: UpdateThreadRequest) -> dict[str, Any]:
-        updated = db.update_thread(thread_id, title=body.title, model_id=body.model_id)
+        updated = db.update_thread(thread_id, title=body.title, model_id=body.model_id, mode=body.mode)
         if not updated:
             raise HTTPException(status_code=404, detail="Thread not found")
         hub.publish("thread_updated", updated)
@@ -624,12 +628,94 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             thread_id=body.thread_id,
             user_text=body.message,
             model_id=body.model_id,
+            mode=body.mode,
+            confirm_before_action=body.confirm_before_action,
             images=body.images,
             enable_tools=body.enable_tools,
             spoken=body.spoken,
             publish=hub.publish,
         )
         return StreamingResponse(gen, media_type="text/event-stream")
+
+    # --- Pending Action Confirmations (Always Confirm / Plan Proposals) -------
+
+    @app.get("/api/actions/pending")
+    async def list_pending_actions(
+        thread_id: str | None = None,
+        status: str | None = "pending",
+    ) -> list[dict[str, Any]]:
+        return db.list_pending_actions(thread_id=thread_id, status=status)
+
+    @app.post("/api/actions/{action_id}/approve")
+    async def approve_pending_action(action_id: str) -> dict[str, Any]:
+        action = db.get_pending_action(action_id)
+        if not action:
+            raise HTTPException(status_code=404, detail="Pending action not found")
+        if action["status"] != "pending":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Action is already {action['status']}",
+            )
+        db.update_pending_action(action_id, status="approved")
+        result = await tools_runtime.execute(
+            str(action["tool_name"]),
+            dict(action.get("arguments") or {}),
+            thread_id=action.get("thread_id"),
+        )
+        ui_event = result.pop("_ui_event", None) if isinstance(result, dict) else None
+        failed = isinstance(result, dict) and bool(result.get("error")) and not result.get("ok")
+        final_status = "failed" if failed else "executed"
+        updated = db.update_pending_action(
+            action_id,
+            status=final_status,
+            result=result if isinstance(result, dict) else {"value": result},
+            error=str(result.get("error") or "") if failed and isinstance(result, dict) else "",
+        )
+        if updated:
+            hub.publish("action_updated", {"action": updated})
+        if ui_event and isinstance(ui_event, dict) and ui_event.get("type"):
+            hub.publish(str(ui_event["type"]), ui_event)
+        tid = action.get("thread_id")
+        if tid and db.get_thread(tid):
+            note = (
+                f"Action failed ({action['summary']}): {result.get('error')}"
+                if failed and isinstance(result, dict)
+                else f"Approved and executed: {action['summary']}."
+            )
+            msg = db.add_message(
+                tid,
+                "assistant",
+                note,
+                tool_calls=[{
+                    "id": f"approved_{action_id}",
+                    "name": action["tool_name"],
+                    "arguments": action.get("arguments") or {},
+                    "result": result,
+                }],
+                meta={
+                    "proactive": True,
+                    "kind": "action_executed",
+                    "action_id": action_id,
+                    "session_id": result.get("session_id") if isinstance(result, dict) else None,
+                },
+            )
+            hub.publish("message_added", {"thread_id": tid, "message": msg})
+        return {"ok": not failed, "action": updated, "result": result}
+
+    @app.post("/api/actions/{action_id}/reject")
+    async def reject_pending_action(action_id: str) -> dict[str, Any]:
+        action = db.get_pending_action(action_id)
+        if not action:
+            raise HTTPException(status_code=404, detail="Pending action not found")
+        if action["status"] != "pending":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Action is already {action['status']}",
+            )
+        updated = db.update_pending_action(action_id, status="rejected")
+        if updated:
+            hub.publish("action_updated", {"action": updated})
+        return {"ok": True, "action": updated}
 
     # --- Voice (STT & TTS) & Live Events --------------------------------------
 
@@ -640,22 +726,28 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         raw = await file.read()
         if not raw:
-            return {"text": "", "elapsed_ms": 0}
+            return {"text": "", "suspicious": False, "elapsed_ms": 0}
         settings = db.get_settings()
         chosen_model = (model or "").strip() or str(
-            settings.get("stt_model") or "Systran/faster-distil-whisper-small.en",
+            settings.get("stt_model") or "Systran/faster-distil-whisper-medium.en",
         )
         t0 = time.monotonic()
         try:
-            text = await transcribe_audio(
+            raw_text = await transcribe_audio(
                 cfg.speaches_url,
                 raw,
                 filename=file.filename or "audio.wav",
                 content_type=file.content_type or "audio/wav",
                 model=chosen_model,
             )
+            text, suspicious = analyze_transcript(raw_text)
             elapsed_ms = round((time.monotonic() - t0) * 1000)
-            return {"text": text, "model": chosen_model, "elapsed_ms": elapsed_ms}
+            return {
+                "text": text,
+                "suspicious": suspicious,
+                "model": chosen_model,
+                "elapsed_ms": elapsed_ms,
+            }
         except httpx.HTTPError as exc:
             raise HTTPException(status_code=502, detail=f"Speaches STT failed: {exc}") from exc
 

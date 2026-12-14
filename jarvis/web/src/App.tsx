@@ -30,11 +30,13 @@ import { useToast } from "./hooks/useToast";
 import type {
   ChatMessage,
   ChatMetrics,
+  ChatMode,
   CodingPermission,
   CodingSessionSummary,
   CoreState,
   JarvisSettings,
   Mission,
+  PendingAction,
   RegistryModel,
   TelemetrySnapshot,
   Thread,
@@ -55,12 +57,14 @@ const DEFAULT_SETTINGS: JarvisSettings = {
   tts_enabled: true,
   tts_engine: "jarvis",
   tts_voice: "jarvis",
-  stt_model: "Systran/faster-distil-whisper-small.en",
+  stt_model: "Systran/faster-distil-whisper-medium.en",
   voice_dsp: true,
   voice_mode: "ptt",
   sfx_enabled: true,
   auto_open_coding_tab: true,
   agent_notify_mode: "vocal",
+  default_chat_mode: "act",
+  confirm_before_action: true,
   system_prompt: "",
 };
 
@@ -97,7 +101,9 @@ export function App() {
   const [threads, setThreads] = useState<Thread[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [pendingActions, setPendingActions] = useState<PendingAction[]>([]);
   const [activeModelId, setActiveModelId] = useState<string>("qwen4-35b-c0-low");
+  const [chatMode, setChatMode] = useState<ChatMode>("act");
   const [lastMetrics, setLastMetrics] = useState<Partial<ChatMetrics> | null>(null);
 
   // Streaming & Voice State
@@ -109,6 +115,7 @@ export function App() {
   const [listening, setListening] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [statusLine, setStatusLine] = useState("");
+  const [draftVoiceTranscript, setDraftVoiceTranscript] = useState<string | null>(null);
   const { toast, notify } = useToast();
 
   const abortRef = useRef<AbortController | null>(null);
@@ -154,7 +161,14 @@ export function App() {
     const engine = new VoiceEngine({
       onListeningChange: (v) => setListening(v),
       onSpeakingChange: (v) => setSpeaking(v),
-      onTranscript: (text) => {
+      onTranscript: (text, suspicious) => {
+        if (suspicious) {
+          setVoiceFocus(false);
+          setActiveTab("jarvis");
+          setDraftVoiceTranscript(text);
+          notify("Voice transcript looked noisy — review in composer before sending", "error");
+          return;
+        }
         void sendRef.current(text, [], true);
       },
       onStatus: (msg) => setStatusLine(msg),
@@ -225,14 +239,17 @@ export function App() {
       setSettings(s);
       setModels(m.models);
       setActiveModelId(s.default_model || m.models[0]?.id || "qwen4-35b-c0-low");
+      setChatMode(s.default_chat_mode ?? "act");
       if (t.length > 0) {
         setThreads(t);
         setActiveThreadId(t[0].id);
         setActiveModelId(t[0].model_id || s.default_model);
+        setChatMode(t[0].mode ?? s.default_chat_mode ?? "act");
       } else {
-        const created = await api.createThread("New Session", s.default_model);
+        const created = await api.createThread("New Session", s.default_model, s.default_chat_mode ?? "act");
         setThreads([created]);
         setActiveThreadId(created.id);
+        setChatMode(created.mode ?? s.default_chat_mode ?? "act");
       }
     })();
 
@@ -284,10 +301,25 @@ export function App() {
                   ...x,
                   title: payload.title ? String(payload.title) : x.title,
                   model_id: payload.model_id ? String(payload.model_id) : x.model_id,
+                  mode: payload.mode === "plan" || payload.mode === "act" ? payload.mode : x.mode,
                 }
               : x,
           ),
         );
+        if (activeThreadIdRef.current === id && (payload.mode === "plan" || payload.mode === "act")) {
+          setChatMode(payload.mode);
+        }
+      } else if (ev === "action_proposed" && payload.action) {
+        const act = payload.action as PendingAction;
+        if (!act.thread_id || act.thread_id === activeThreadIdRef.current) {
+          setPendingActions((prev) => (prev.some((a) => a.id === act.id) ? prev : [act, ...prev]));
+        }
+      } else if (ev === "action_updated" && payload.action) {
+        const act = payload.action as PendingAction;
+        setPendingActions((prev) => {
+          const exists = prev.some((a) => a.id === act.id);
+          return exists ? prev.map((a) => (a.id === act.id ? act : a)) : [act, ...prev];
+        });
       } else if (ev === "thread_deleted" && payload.id) {
         const id = String(payload.id);
         setThreads((prev) => {
@@ -404,7 +436,7 @@ export function App() {
     return () => clearInterval(timer);
   }, [authenticated, activeTab, liveMissions, liveCodingSessions, liveCodingPerms.length, syncAgentActivity]);
 
-  // Load thread messages whenever thread changes
+  // Load thread messages & pending actions whenever thread changes
   useEffect(() => {
     if (!authenticated || !activeThreadId) return;
     void api.listMessages(activeThreadId).then((msgs) => {
@@ -412,6 +444,10 @@ export function App() {
       const lastAssist = [...msgs].reverse().find((m) => m.role === "assistant" && m.meta?.prompt_tokens);
       setLastMetrics(lastAssist?.meta ?? null);
     });
+    void api
+      .listPendingActions(activeThreadId, "pending")
+      .then((acts) => setPendingActions(acts))
+      .catch(() => setPendingActions([]));
   }, [authenticated, activeThreadId]);
 
   // Desktop Electron IPC sync (global PTT hotkey)
@@ -453,6 +489,21 @@ export function App() {
       } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "v") {
         e.preventDefault();
         toggleVoiceHud();
+      } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "p") {
+        e.preventDefault();
+        setChatMode((prev) => {
+          const next: ChatMode = prev === "plan" ? "act" : "plan";
+          if (activeThreadIdRef.current) {
+            void api.updateThread(activeThreadIdRef.current, { mode: next }).catch(() => {});
+          }
+          notify(
+            next === "plan"
+              ? "Mode: PLAN (read-only discussion & planning)"
+              : "Mode: ACT (execution enabled)",
+            "info",
+          );
+          return next;
+        });
       } else if (e.key === "Escape" && voiceFocus && !paletteOpen && !settingsOpen) {
         e.preventDefault();
         setVoiceFocus(false);
@@ -473,7 +524,7 @@ export function App() {
       if (!authenticated) return;
       let tid = activeThreadId;
       if (!tid) {
-        const created = await api.createThread("New Session", activeModelId);
+        const created = await api.createThread("New Session", activeModelId, chatMode);
         setThreads((prev) => [created, ...prev]);
         setActiveThreadId(created.id);
         tid = created.id;
@@ -496,6 +547,8 @@ export function App() {
             thread_id: tid,
             message: text,
             model_id: activeModelId,
+            mode: chatMode,
+            confirm_before_action: settingsRef.current.confirm_before_action ?? true,
             images: imgs,
             enable_tools: true,
             spoken,
@@ -547,6 +600,10 @@ export function App() {
                 if (sess?.opencode_session_id) {
                   setFocusedCodingSessionId(sess.opencode_session_id);
                 }
+              } else if (data.type === "action_proposed" && data.action) {
+                voiceRef.current?.playSfx("tool");
+                const act = data.action as PendingAction;
+                setPendingActions((prev) => (prev.some((a) => a.id === act.id) ? prev : [act, ...prev]));
               }
             } else if (event === "metrics") {
               setLastMetrics(data as Partial<ChatMetrics>);
@@ -578,7 +635,7 @@ export function App() {
         abortRef.current = null;
       }
     },
-    [authenticated, activeThreadId, activeModelId],
+    [authenticated, activeThreadId, activeModelId, chatMode],
   );
 
   sendRef.current = handleSend;
@@ -668,6 +725,74 @@ export function App() {
     [handleSaveSettings, models, notify],
   );
 
+  const handleChangeChatMode = useCallback(
+    async (mode: ChatMode) => {
+      setChatMode(mode);
+      const tid = activeThreadIdRef.current;
+      if (tid) {
+        setThreads((prev) => prev.map((t) => (t.id === tid ? { ...t, mode } : t)));
+        try {
+          await api.updateThread(tid, { mode });
+        } catch (err) {
+          notify(`Mode switch error: ${err instanceof Error ? err.message : String(err)}`, "error");
+        }
+      }
+      notify(
+        mode === "plan"
+          ? "Mode: PLAN (read-only discussion & planning)"
+          : "Mode: ACT (execution tools available)",
+        "ok",
+      );
+    },
+    [notify],
+  );
+
+  const handleToggleConfirmBeforeAction = useCallback(async () => {
+    const next = !(settingsRef.current.confirm_before_action ?? true);
+    await handleSaveSettings({ confirm_before_action: next });
+    notify(
+      next
+        ? "Always Confirm: ON — J.A.R.V.I.S. will ask before running actions"
+        : "Always Confirm: OFF — J.A.R.V.I.S. runs actions directly in Act mode",
+      "ok",
+    );
+  }, [handleSaveSettings, notify]);
+
+  const handleApproveAction = useCallback(
+    async (actionId: string) => {
+      try {
+        const res = await api.approveAction(actionId);
+        if (res.action) {
+          setPendingActions((prev) => prev.map((a) => (a.id === actionId ? res.action : a)));
+        }
+        if (res.ok) {
+          voiceRef.current?.playSfx("ready");
+          notify(`Executed: ${res.action?.summary || actionId}`, "ok");
+        } else {
+          notify(`Action failed: ${String(res.result?.error || "error")}`, "error");
+        }
+      } catch (err) {
+        notify(`Approve failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      }
+    },
+    [notify],
+  );
+
+  const handleRejectAction = useCallback(
+    async (actionId: string) => {
+      try {
+        const res = await api.rejectAction(actionId);
+        if (res.action) {
+          setPendingActions((prev) => prev.map((a) => (a.id === actionId ? res.action : a)));
+        }
+        notify("Action cancelled", "info");
+      } catch (err) {
+        notify(`Cancel failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      }
+    },
+    [notify],
+  );
+
   const handleToggleAgentNotifyMode = useCallback(async () => {
     const next = (settingsRef.current.agent_notify_mode ?? "vocal") === "vocal" ? "quiet" : "vocal";
     await handleSaveSettings({ agent_notify_mode: next });
@@ -691,6 +816,9 @@ export function App() {
       { id: "tab-todos", label: "Workspace: Tasks & J.A.R.V.I.S. TODO Queue", category: "Workspace", hint: "Ctrl+5", run: () => switchTab("todos") },
       { id: "tab-systems", label: "Workspace: Systems & Token Stats (llama-swap)", category: "Workspace", hint: "Ctrl+6", run: () => switchTab("systems") },
       { id: "toggle-voice-hud", label: "Toggle Full-Screen Voice HUD", category: "Voice", hint: "Alt+V", run: () => toggleVoiceHud() },
+      { id: "mode-plan", label: "Interaction Mode: Plan (Read-Only Discussion)", category: "Mode", hint: "Alt+P", run: () => void handleChangeChatMode("plan") },
+      { id: "mode-act", label: "Interaction Mode: Act (Execution Enabled)", category: "Mode", hint: "Alt+P", run: () => void handleChangeChatMode("act") },
+      { id: "toggle-confirm", label: "Toggle Always Confirm Before Acting", category: "Mode", run: () => void handleToggleConfirmBeforeAction() },
       { id: "voice-ptt", label: "Voice Mode: Push-to-Talk (Hold)", category: "Voice", run: () => void handleSaveSettings({ voice_mode: "ptt" }) },
       { id: "voice-toggle", label: "Voice Mode: Toggle (Tap On/Off)", category: "Voice", run: () => void handleSaveSettings({ voice_mode: "toggle" }) },
       { id: "alerts-vocal", label: "Agent Alerts: Vocal (Speak Debrief + Chime)", category: "Agents", run: () => void handleSaveSettings({ agent_notify_mode: "vocal" }) },
@@ -740,6 +868,8 @@ export function App() {
     models,
     switchTab,
     toggleVoiceHud,
+    handleChangeChatMode,
+    handleToggleConfirmBeforeAction,
     handleSaveSettings,
     handleAssignJarvisModel,
     handleAssignAgentModel,
@@ -940,6 +1070,9 @@ export function App() {
               settings={settings}
               models={models}
               activeModelId={activeModelId}
+              chatMode={chatMode}
+              confirmBeforeAction={settings.confirm_before_action ?? true}
+              pendingActions={pendingActions}
               gpus={telemetry?.gpus ?? []}
               peers={telemetry?.peers ?? []}
               missions={liveMissions}
@@ -948,6 +1081,8 @@ export function App() {
               threadsOpen={threadsOpen}
               mobileThreadsOpen={mobileThreadsOpen}
               voiceFocus={voiceFocus}
+              draftTranscript={draftVoiceTranscript}
+              onConsumeDraftTranscript={() => setDraftVoiceTranscript(null)}
               getAudioLevel={getAudioLevel}
               getSpectrum={getSpectrum}
               onOpenVoiceFocus={() => {
@@ -960,18 +1095,22 @@ export function App() {
                 setActiveThreadId(id);
                 const found = threads.find((t) => t.id === id);
                 if (found?.model_id) setActiveModelId(found.model_id);
+                setChatMode(found?.mode ?? settings.default_chat_mode ?? "act");
               }}
               onNewThread={async () => {
                 if (creatingThreadRef.current) return;
                 creatingThreadRef.current = true;
                 try {
-                  const created = await api.createThread("New Session", settings.default_model);
+                  const defaultMode = settings.default_chat_mode ?? "act";
+                  const created = await api.createThread("New Session", settings.default_model, defaultMode);
                   setThreads((prev) =>
                     prev.some((x) => x.id === created.id) ? prev : [created, ...prev],
                   );
                   setActiveThreadId(created.id);
                   setActiveModelId(created.model_id);
+                  setChatMode(created.mode ?? defaultMode);
                   setMessages([]);
+                  setPendingActions([]);
                   notify("Started new comms session", "ok");
                 } catch (err) {
                   notify(`New session failed: ${err instanceof Error ? err.message : String(err)}`, "error");
@@ -1002,6 +1141,10 @@ export function App() {
               onToggleMic={() => void voiceRef.current?.toggleListening()}
               onInterruptSpeech={() => voiceRef.current?.interruptSpeech()}
               onChangeVoiceMode={(mode: VoiceMode) => void handleSaveSettings({ voice_mode: mode })}
+              onChangeChatMode={(m: ChatMode) => void handleChangeChatMode(m)}
+              onToggleConfirmBeforeAction={() => void handleToggleConfirmBeforeAction()}
+              onApproveAction={(id) => void handleApproveAction(id)}
+              onRejectAction={(id) => void handleRejectAction(id)}
               onToggleTts={() => void handleSaveSettings({ tts_enabled: !settings.tts_enabled })}
               onToggleAgentNotifyMode={() => void handleToggleAgentNotifyMode()}
               onInspectCodingSession={(sid) => {

@@ -13,8 +13,111 @@ import type { VoiceMode } from "../types";
 export interface VoiceCallbacks {
   onListeningChange: (listening: boolean) => void;
   onSpeakingChange: (speaking: boolean) => void;
-  onTranscript: (text: string) => void;
+  onTranscript: (text: string, suspicious?: boolean) => void;
   onStatus: (msg: string) => void;
+}
+
+const PCM_WORKLET_CODE = `
+class JarvisPcmCaptureProcessor extends AudioWorkletProcessor {
+  process(inputs) {
+    const input = inputs[0];
+    if (input && input[0] && input[0].length > 0) {
+      this.port.postMessage(input[0].slice(0));
+    }
+    return true;
+  }
+}
+registerProcessor("jarvis-pcm-capture", JarvisPcmCaptureProcessor);
+`;
+
+const ABBREV_RE = /(?:^|\s)(?:Mr|Mrs|Ms|Dr|Prof|Jr|Sr|St|vs|etc|e\.g|i\.e)$/i;
+const FILE_EXT_RE = /^(?:py|ts|tsx|js|jsx|json|yaml|yml|md|sh|gguf|wav|mp3|html|css|db|env|txt|com|org|net|io|ai|dev)\b/i;
+
+function isSentenceBoundary(text: string, idx: number): boolean {
+  const ch = text[idx];
+  if (ch === "\n" || ch === "!" || ch === "?") {
+    return idx + 1 >= text.length || /\s/.test(text[idx + 1]);
+  }
+  if (ch !== ".") return false;
+  const next = text[idx + 1] ?? "";
+  // Must be followed by whitespace or end-of-string (avoids decimals, URLs, filenames, J.A.R.V.I.S.)
+  if (next && !/\s/.test(next)) {
+    if (/\d/.test(next) || FILE_EXT_RE.test(text.slice(idx + 1))) return false;
+    if (/[A-Za-z]/.test(next)) return false;
+  }
+  const before = text.slice(Math.max(0, idx - 12), idx);
+  if (ABBREV_RE.test(before)) return false;
+  // Single-letter initial followed by space and another initial (e.g. "J. A.")
+  if (/(?:^|\s)[A-Za-z]$/.test(before) && /^\s+[A-Za-z]\./.test(text.slice(idx + 1, idx + 6))) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Extract the next clean TTS chunk from `buffer` while staying inside `maxChars`.
+ * Prevents neural TTS models (especially Chatterbox Turbo) from receiving oversized
+ * multi-sentence blocks or broken decimal/filename fragments.
+ */
+export function extractTtsChunk(
+  buffer: string,
+  maxChars: number,
+  minSentenceChars: number,
+  flush: boolean,
+): { chunk: string; rest: string } | null {
+  const trimmed = buffer.trimStart();
+  if (!trimmed) return null;
+
+  // 1. Prefer the first complete sentence boundary within maxChars once >= minSentenceChars
+  const scanLimit = Math.min(trimmed.length, maxChars);
+  let bestSentenceEnd = -1;
+  for (let i = 0; i < scanLimit; i++) {
+    if (isSentenceBoundary(trimmed, i)) {
+      const end = i + 1;
+      if (end >= minSentenceChars || (flush && trimmed.length <= maxChars)) {
+        bestSentenceEnd = end;
+        break;
+      }
+      // Remember shorter sentence boundary in case we reach maxChars without another
+      bestSentenceEnd = end;
+    }
+  }
+  if (bestSentenceEnd > 0 && (bestSentenceEnd >= minSentenceChars || trimmed.length >= maxChars)) {
+    return {
+      chunk: trimmed.slice(0, bestSentenceEnd).trim(),
+      rest: trimmed.slice(bestSentenceEnd).trimStart(),
+    };
+  }
+
+  // 2. If buffer exceeds maxChars with no sentence boundary, split on a clause or word boundary
+  if (trimmed.length >= maxChars) {
+    let clauseEnd = -1;
+    for (let i = Math.min(trimmed.length - 1, maxChars); i >= Math.min(40, maxChars - 10); i--) {
+      if (",;:—–".includes(trimmed[i]) && (i + 1 >= trimmed.length || /\s/.test(trimmed[i + 1]))) {
+        clauseEnd = i + 1;
+        break;
+      }
+    }
+    if (clauseEnd > 0) {
+      return {
+        chunk: trimmed.slice(0, clauseEnd).trim(),
+        rest: trimmed.slice(clauseEnd).trimStart(),
+      };
+    }
+
+    let spaceIdx = trimmed.lastIndexOf(" ", maxChars);
+    if (spaceIdx < 24) spaceIdx = maxChars;
+    return {
+      chunk: trimmed.slice(0, spaceIdx).trim(),
+      rest: trimmed.slice(spaceIdx).trimStart(),
+    };
+  }
+
+  // 3. On flush, emit remaining short tail
+  if (flush) {
+    return { chunk: trimmed.trim(), rest: "" };
+  }
+  return null;
 }
 
 export class VoiceEngine {
@@ -24,12 +127,14 @@ export class VoiceEngine {
   private dspEntry: AudioNode | null = null;
   private spectrumBuf: Uint8Array<ArrayBuffer> | null = null;
 
-  // Mic / recorder state (direct 16 kHz mono PCM WAV capture skips MediaRecorder flush & ffmpeg)
+  // Mic / recorder state (AudioWorklet -> anti-aliased 16 kHz mono PCM WAV)
   private micStream: MediaStream | null = null;
   private micSource: MediaStreamAudioSourceNode | null = null;
   private micAnalyser: AnalyserNode | null = null;
   private micSpectrumBuf: Uint8Array<ArrayBuffer> | null = null;
   private pcmNode: ScriptProcessorNode | null = null;
+  private workletNode: AudioWorkletNode | null = null;
+  private workletLoaded = false;
   private silentGain: GainNode | null = null;
   private pcmChunks: Float32Array[] = [];
   private pcmSampleRate = 48000;
@@ -181,7 +286,7 @@ export class VoiceEngine {
     return this.micStream;
   }
 
-  private static encodeWav16k(chunks: Float32Array[], srcRate: number): Blob {
+  private static mergeChunks(chunks: Float32Array[]): Float32Array {
     let totalLen = 0;
     for (const c of chunks) totalLen += c.length;
     const merged = new Float32Array(totalLen);
@@ -190,21 +295,78 @@ export class VoiceEngine {
       merged.set(c, offset);
       offset += c.length;
     }
+    return merged;
+  }
 
-    const targetRate = 16000;
-    const ratio = srcRate / targetRate;
-    const outLen = Math.max(1, Math.floor(merged.length / ratio));
-    const pcm = new Int16Array(outLen);
-    for (let i = 0; i < outLen; i++) {
-      const start = Math.floor(i * ratio);
-      const end = Math.min(merged.length, Math.floor((i + 1) * ratio));
-      let sum = 0;
-      let count = 0;
-      for (let j = start; j < end; j++) {
-        sum += merged[j];
-        count++;
+  /** Trim dead leading/trailing silence and reject pure room-noise clips before STT. */
+  private static trimAndGateSilence(
+    pcm16k: Float32Array,
+    sampleRate = 16000,
+    ampThreshold = 0.012,
+    padMs = 180,
+  ): Float32Array | null {
+    if (pcm16k.length === 0) return null;
+    // Check overall peak & RMS energy so quiet/accidental taps never trigger Whisper phantoms
+    let sumSq = 0;
+    let peak = 0;
+    let firstActive = -1;
+    let lastActive = -1;
+    for (let i = 0; i < pcm16k.length; i++) {
+      const a = Math.abs(pcm16k[i]);
+      sumSq += pcm16k[i] * pcm16k[i];
+      if (a > peak) peak = a;
+      if (a >= ampThreshold) {
+        if (firstActive === -1) firstActive = i;
+        lastActive = i;
       }
-      const sample = Math.max(-1, Math.min(1, count > 0 ? sum / count : merged[start] ?? 0));
+    }
+    const rms = Math.sqrt(sumSq / pcm16k.length);
+    if (firstActive === -1 || peak < ampThreshold || rms < 0.0025) {
+      return null;
+    }
+    const pad = Math.floor((sampleRate * padMs) / 1000);
+    const start = Math.max(0, firstActive - pad);
+    const end = Math.min(pcm16k.length, lastActive + pad + 1);
+    return pcm16k.subarray(start, end);
+  }
+
+  private static async resampleTo16k(merged: Float32Array, srcRate: number): Promise<Float32Array> {
+    const targetRate = 16000;
+    if (srcRate === targetRate || merged.length === 0) return merged;
+    const targetLen = Math.max(1, Math.round((merged.length * targetRate) / srcRate));
+    // Prefer OfflineAudioContext for proper anti-aliased resampling
+    if (typeof OfflineAudioContext !== "undefined") {
+      try {
+        const offline = new OfflineAudioContext(1, targetLen, targetRate);
+        const buf = offline.createBuffer(1, merged.length, srcRate);
+        buf.getChannelData(0).set(merged);
+        const src = offline.createBufferSource();
+        src.buffer = buf;
+        src.connect(offline.destination);
+        src.start(0);
+        const rendered = await offline.startRendering();
+        return rendered.getChannelData(0);
+      } catch {
+        /* fall back to linear interpolation below */
+      }
+    }
+    const ratio = srcRate / targetRate;
+    const out = new Float32Array(targetLen);
+    for (let i = 0; i < targetLen; i++) {
+      const pos = i * ratio;
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const s0 = merged[idx] ?? 0;
+      const s1 = merged[Math.min(merged.length - 1, idx + 1)] ?? s0;
+      out[i] = s0 + (s1 - s0) * frac;
+    }
+    return out;
+  }
+
+  private static encodeWavPcm16(samples: Float32Array, sampleRate = 16000): Blob {
+    const pcm = new Int16Array(samples.length);
+    for (let i = 0; i < samples.length; i++) {
+      const sample = Math.max(-1, Math.min(1, samples[i]));
       pcm[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
     }
 
@@ -221,8 +383,8 @@ export class VoiceEngine {
     view.setUint32(16, 16, true); // PCM chunk size
     view.setUint16(20, 1, true); // PCM format
     view.setUint16(22, 1, true); // mono
-    view.setUint32(24, targetRate, true);
-    view.setUint32(28, targetRate * 2, true); // byte rate
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true); // byte rate
     view.setUint16(32, 2, true); // block align
     view.setUint16(34, 16, true); // 16-bit
     writeStr(36, "data");
@@ -232,6 +394,15 @@ export class VoiceEngine {
   }
 
   private detachPcmCapture(): void {
+    if (this.workletNode) {
+      this.workletNode.port.onmessage = null;
+      try {
+        this.workletNode.disconnect();
+      } catch {
+        /* ignore */
+      }
+      this.workletNode = null;
+    }
     if (this.pcmNode) {
       this.pcmNode.onaudioprocess = null;
       try {
@@ -269,20 +440,60 @@ export class VoiceEngine {
       this.pcmChunks = [];
       this.detachPcmCapture();
 
-      // Direct PCM tap -> 16 kHz mono WAV on release (skips MediaRecorder & ffmpeg)
-      const proc = ctx.createScriptProcessor(2048, 1, 1);
       const gain = ctx.createGain();
       gain.gain.value = 0;
-      proc.onaudioprocess = (ev) => {
-        if (!this.isListening) return;
-        const input = ev.inputBuffer.getChannelData(0);
-        this.pcmChunks.push(new Float32Array(input));
-      };
-      this.micSource!.connect(proc);
-      proc.connect(gain);
-      gain.connect(ctx.destination);
-      this.pcmNode = proc;
-      this.silentGain = gain;
+
+      // Prefer AudioWorkletNode (off main thread, zero frame drops on long speech);
+      // fall back to ScriptProcessorNode only when AudioWorklet is unavailable.
+      let attachedWorklet = false;
+      if (ctx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
+        try {
+          if (!this.workletLoaded) {
+            const blobUrl = URL.createObjectURL(
+              new Blob([PCM_WORKLET_CODE], { type: "application/javascript" }),
+            );
+            try {
+              await ctx.audioWorklet.addModule(blobUrl);
+              this.workletLoaded = true;
+            } finally {
+              URL.revokeObjectURL(blobUrl);
+            }
+          }
+          const node = new AudioWorkletNode(ctx, "jarvis-pcm-capture", {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            channelCount: 1,
+          });
+          node.port.onmessage = (ev: MessageEvent<Float32Array>) => {
+            if (!this.isListening) return;
+            if (ev.data && ev.data.length > 0) {
+              this.pcmChunks.push(ev.data);
+            }
+          };
+          this.micSource!.connect(node);
+          node.connect(gain);
+          gain.connect(ctx.destination);
+          this.workletNode = node;
+          this.silentGain = gain;
+          attachedWorklet = true;
+        } catch {
+          attachedWorklet = false;
+        }
+      }
+
+      if (!attachedWorklet) {
+        const proc = ctx.createScriptProcessor(2048, 1, 1);
+        proc.onaudioprocess = (ev) => {
+          if (!this.isListening) return;
+          const input = ev.inputBuffer.getChannelData(0);
+          this.pcmChunks.push(new Float32Array(input));
+        };
+        this.micSource!.connect(proc);
+        proc.connect(gain);
+        gain.connect(ctx.destination);
+        this.pcmNode = proc;
+        this.silentGain = gain;
+      }
 
       this.isListening = true;
       this.playSfx("listen");
@@ -305,12 +516,23 @@ export class VoiceEngine {
     // Ignore accidental sub-150ms clicks
     if (totalSamples < Math.floor(this.pcmSampleRate * 0.15)) return;
 
-    const wavBlob = VoiceEngine.encodeWav16k(chunks, this.pcmSampleRate);
     try {
       this.callbacks.onStatus("Transcribing...");
-      const { text, elapsed_ms } = await api.transcribe(wavBlob, "speech.wav");
-      this.callbacks.onStatus(elapsed_ms ? `Transcribed in ${(elapsed_ms / 1000).toFixed(2)}s` : "");
-      if (text) this.callbacks.onTranscript(text);
+      const merged = VoiceEngine.mergeChunks(chunks);
+      const resampled = await VoiceEngine.resampleTo16k(merged, this.pcmSampleRate);
+      const trimmed = VoiceEngine.trimAndGateSilence(resampled, 16000);
+      if (!trimmed || trimmed.length < 1600) {
+        this.callbacks.onStatus("No speech detected");
+        return;
+      }
+      const wavBlob = VoiceEngine.encodeWavPcm16(trimmed, 16000);
+      const { text, suspicious, elapsed_ms } = await api.transcribe(wavBlob, "speech.wav");
+      if (suspicious) {
+        this.callbacks.onStatus("Transcript looked noisy — placed in composer for review");
+      } else {
+        this.callbacks.onStatus(elapsed_ms ? `Transcribed in ${(elapsed_ms / 1000).toFixed(2)}s` : "");
+      }
+      if (text) this.callbacks.onTranscript(text, Boolean(suspicious));
     } catch (err) {
       this.callbacks.onStatus(`STT error: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -318,35 +540,31 @@ export class VoiceEngine {
 
   // --- Sentence-Chunked Streaming TTS ---------------------------------------
 
+  private ttsMaxChunkChars(): number {
+    return this.ttsEngine === "chatterbox" ? 130 : 240;
+  }
+
+  private drainTextBuffer(flush: boolean): void {
+    const maxChars = this.ttsMaxChunkChars();
+    while (true) {
+      const minSentence = this.firstChunkSent ? 42 : 26;
+      const next = extractTtsChunk(this.textBuffer, maxChars, minSentence, flush);
+      if (!next) break;
+      this.textBuffer = next.rest;
+      if (next.chunk) {
+        this.firstChunkSent = true;
+        this.enqueueSentence(next.chunk);
+      }
+      if (!this.textBuffer) break;
+    }
+  }
+
   feedStreamDelta(delta: string): void {
     if (!this.ttsEnabled) return;
     this.textBuffer += delta;
     const fenceCount = (this.textBuffer.match(/```/g) || []).length;
     if (fenceCount % 2 === 1) return;
-
-    // Balanced chunking so chunk #1 plays long enough (~3s) for chunk #2 to finish
-    // synthesizing ahead of playback (eliminates mid-reply pauses).
-    // 1. Flush at a complete sentence boundary once we have >= 48 chars.
-    const sentenceMatch = this.textBuffer.match(/^([\s\S]*?[.!?\n])(?:\s+|$)/);
-    if (sentenceMatch && sentenceMatch[1].trim().length >= 48) {
-      const sentence = sentenceMatch[1].trim();
-      this.textBuffer = this.textBuffer.slice(sentenceMatch[0].length);
-      this.firstChunkSent = true;
-      this.enqueueSentence(sentence);
-      return;
-    }
-
-    // 2. If a single sentence runs long (>= 95 chars), split cleanly at the next clause
-    //    so Chatterbox Turbo stays in its short-utterance sweet spot with zero drift.
-    if (this.textBuffer.length >= 95) {
-      const clauseMatch = this.textBuffer.match(/^([\s\S]{45,115}?[,;:—])(?:\s+|$)/);
-      if (clauseMatch) {
-        const piece = clauseMatch[1].trim();
-        this.textBuffer = this.textBuffer.slice(clauseMatch[0].length);
-        this.firstChunkSent = true;
-        this.enqueueSentence(piece);
-      }
-    }
+    this.drainTextBuffer(false);
   }
 
   flushStream(): void {
@@ -355,10 +573,9 @@ export class VoiceEngine {
       this.firstChunkSent = false;
       return;
     }
-    const rem = this.textBuffer.trim();
+    this.drainTextBuffer(true);
     this.textBuffer = "";
     this.firstChunkSent = false;
-    if (rem) this.enqueueSentence(rem);
   }
 
   /** Speak a standalone proactive notification (e.g. coding session debrief) without interrupting mic capture. */

@@ -25,12 +25,91 @@ from lai.proxy import Proxy
 
 __all__ = [
     "BUILTIN_SCHEMAS",
+    "READ_ONLY_TOOLS",
     "McpoEndpoint",
     "ToolRuntime",
     "assert_public_url",
     "deref_schema",
+    "describe_action",
     "extract_request_schema",
+    "is_read_only_tool",
 ]
+
+# Tools that only inspect state or propose plans without mutating files, sessions,
+# schedules, media, or GPU allocations. Everything else is gated in Plan mode and
+# intercepted for confirmation when `confirm_before_action` is enabled.
+READ_ONLY_TOOLS: frozenset[str] = frozenset({
+    "list_coding_sessions",
+    "inspect_coding_session",
+    "inspect_worktree_diff",
+    "get_mission_status",
+    "list_projects",
+    "read_project_file",
+    "inspect_project_git",
+    "web_search",
+    "get_weather",
+    "fetch_webpage",
+    "list_calendar_events",
+    "list_todos",
+    "check_media_job",
+    "list_media_jobs",
+    "get_system_status",
+    "propose_plan",
+})
+
+_READ_ONLY_MCPO_PREFIXES = ("searxng_", "ldr_")
+
+
+def is_read_only_tool(name: str) -> bool:
+    """Return True if a tool is strictly read-only / non-mutating."""
+    return name in READ_ONLY_TOOLS or name.startswith(_READ_ONLY_MCPO_PREFIXES)
+
+
+def describe_action(name: str, args: dict[str, Any]) -> str:
+    """Produce a concise, human-readable 1-line summary for a pending action card."""
+    if name == "open_coding_session":
+        proj = str(args.get("project") or "project")
+        tgt = f" on {args['target']}" if args.get("target") else ""
+        task = str(args.get("title") or args.get("task") or "")[:90]
+        return f"Open coding session in {proj}{tgt}: {task}".strip(": ")
+    if name == "send_to_coding_session":
+        proj = str(args.get("project") or args.get("session_id") or "latest session")
+        prompt = str(args.get("prompt") or "")[:90]
+        return f"Steer coding session ({proj}): {prompt}".strip(": ")
+    if name == "create_mission":
+        proj = str(args.get("project") or "project")
+        tasks = args.get("tasks") or []
+        goal = str(args.get("title") or args.get("goal") or "")[:80]
+        return f"Launch {len(tasks)}-task mission in {proj}: {goal}".strip(": ")
+    if name == "update_mission":
+        mid = str(args.get("mission_id") or "mission")
+        return f"Update mission {mid}"
+    if name in ("abort_coding_session", "abort_mission"):
+        target = str(args.get("mission_id") or args.get("session_id") or args.get("project") or "active")
+        return f"Abort {name.replace('abort_', '').replace('_', ' ')} ({target})"
+    if name in ("merge_coding_worktree", "merge_mission"):
+        target = str(args.get("mission_id") or args.get("session_id") or "worktree")
+        return f"Merge worktree/mission ({target})"
+    if name == "cleanup_coding_worktree":
+        return f"Clean up worktree ({args.get('session_id') or 'latest'})"
+    if name == "upsert_todo":
+        return f"Save TODO: {str(args.get('title') or args.get('todo_id') or '')[:80]}".strip(": ")
+    if name == "delete_todo":
+        return f"Delete TODO: {str(args.get('title') or args.get('todo_id') or '')[:80]}".strip(": ")
+    if name == "upsert_calendar_event":
+        when = f" ({args['start_time']})" if args.get("start_time") else ""
+        return f"Save calendar event: {str(args.get('title') or args.get('event_id') or '')[:70]}{when}"
+    if name == "delete_calendar_event":
+        return f"Delete calendar event: {str(args.get('title') or args.get('event_id') or '')[:80]}"
+    if name == "generate_image":
+        return f"Generate image: {str(args.get('prompt') or '')[:90]}"
+    if name == "generate_video":
+        return f"Generate video: {str(args.get('prompt') or '')[:90]}"
+    if name == "load_model":
+        return f"Load model {args.get('model_id') or ''}".strip()
+    if name == "unload_model":
+        return f"Unload model {args.get('model_id') or 'all'}".strip()
+    return f"Run tool {name}"
 
 
 class ToolRuntime:
@@ -87,10 +166,20 @@ class ToolRuntime:
         self._mcpo_cache_until = now + (60.0 if schemas else 15.0)
         return list(schemas)
 
-    async def all_tool_schemas(self, *, include_mcpo: bool = True) -> list[dict[str, Any]]:
+    async def all_tool_schemas(
+        self,
+        *,
+        include_mcpo: bool = True,
+        read_only_only: bool = False,
+    ) -> list[dict[str, Any]]:
         tools = list(BUILTIN_SCHEMAS)
         if include_mcpo:
             tools.extend(await self.discover_mcpo_tools())
+        if read_only_only:
+            tools = [
+                s for s in tools
+                if is_read_only_tool(str((s.get("function") or {}).get("name") or ""))
+            ]
         return tools
 
     async def execute(
@@ -246,6 +335,8 @@ class ToolRuntime:
                 return await self._tool_load_model(arguments)
             if name == "unload_model":
                 return await self._tool_unload_model(arguments)
+            if name == "propose_plan":
+                return self._tool_propose_plan(arguments, thread_id=thread_id)
             if name in self._mcpo_map:
                 return await mcpo.execute_mcpo(self.config.mcpo_url, self._mcpo_map[name], arguments)
             return {"error": f"Unknown tool: {name}"}
@@ -271,3 +362,45 @@ class ToolRuntime:
         if resp.status not in (200, 204):
             return {"error": f"Unload failed: HTTP {resp.status} {resp.text[:200]}"}
         return {"ok": True, "unloaded": model_id or "all"}
+
+    def _tool_propose_plan(
+        self,
+        args: dict[str, Any],
+        *,
+        thread_id: str | None = None,
+    ) -> dict[str, Any]:
+        title = str(args.get("title") or "Proposed Plan").strip()
+        goal = str(args.get("goal") or "").strip()
+        project_name = str(args.get("project") or "").strip()
+        steps = [str(s).strip() for s in (args.get("steps") or []) if str(s).strip()]
+        questions = [str(q).strip() for q in (args.get("questions") or []) if str(q).strip()]
+        rec = args.get("recommended_action")
+        action_record: dict[str, Any] | None = None
+        if isinstance(rec, dict) and rec.get("tool"):
+            rec_tool = str(rec["tool"]).strip()
+            rec_args = rec.get("arguments") if isinstance(rec.get("arguments"), dict) else {}
+            if rec_tool and rec_tool != "propose_plan":
+                action_record = self.db.create_pending_action(
+                    thread_id=thread_id,
+                    tool_name=rec_tool,
+                    arguments=rec_args,
+                    summary=describe_action(rec_tool, rec_args),
+                )
+                if self.publish:
+                    self.publish("action_proposed", {"action": action_record})
+        out: dict[str, Any] = {
+            "ok": True,
+            "status": "plan_proposed",
+            "title": title,
+            "goal": goal,
+            "project": project_name or None,
+            "steps": steps,
+            "questions": questions,
+        }
+        if action_record:
+            out["action_id"] = action_record["id"]
+            out["recommended_tool"] = action_record["tool_name"]
+            out["recommended_summary"] = action_record["summary"]
+            out["awaiting_confirmation"] = True
+            out["_ui_event"] = {"type": "action_proposed", "action": action_record}
+        return out

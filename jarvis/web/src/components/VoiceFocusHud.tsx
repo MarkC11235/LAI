@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, type PointerEventHandler } from "react";
-import { Bell, BellOff, Mic, MicOff, Plus, X } from "lucide-react";
+import { Bell, BellOff, Check, Mic, MicOff, Plus, ShieldCheck, ShieldOff, X } from "lucide-react";
 import { buildCoreSwarmNodes, JarvisCore } from "../core/JarvisCore";
 import { renderSafeMarkdown } from "../utils/markdown";
 import { ActiveAgentsStrip } from "./ActiveAgentsStrip";
 import { ToolHoloCard } from "./ToolCards";
 import type {
   ChatMessage,
+  ChatMode,
   CodingPermission,
   CodingSessionSummary,
   CoreState,
@@ -13,6 +14,7 @@ import type {
   JarvisSettings,
   Mission,
   PeerTelemetry,
+  PendingAction,
   RegistryModel,
   ToolCallRecord,
   VoiceMode,
@@ -37,6 +39,9 @@ interface VoiceFocusHudProps {
   statusLine: string;
   settings: JarvisSettings;
   activeModelId: string;
+  chatMode: ChatMode;
+  confirmBeforeAction: boolean;
+  pendingActions: PendingAction[];
   gpus: GpuTelemetry[];
   peers?: PeerTelemetry[];
   models: RegistryModel[];
@@ -50,6 +55,10 @@ interface VoiceFocusHudProps {
   onClose: () => void;
   onNewThread: () => void;
   onChangeVoiceMode: (mode: VoiceMode) => void;
+  onChangeChatMode: (mode: ChatMode) => void;
+  onToggleConfirmBeforeAction: () => void;
+  onApproveAction: (actionId: string) => void;
+  onRejectAction: (actionId: string) => void;
   onToggleAgentNotifyMode: () => void;
   onInterruptSpeech: () => void;
   onInspectCodingSession: (sessionId: string) => void;
@@ -65,6 +74,9 @@ export function VoiceFocusHud({
   statusLine,
   settings,
   activeModelId,
+  chatMode,
+  confirmBeforeAction,
+  pendingActions,
   gpus,
   peers = [],
   models,
@@ -78,6 +90,10 @@ export function VoiceFocusHud({
   onClose,
   onNewThread,
   onChangeVoiceMode,
+  onChangeChatMode,
+  onToggleConfirmBeforeAction,
+  onApproveAction,
+  onRejectAction,
   onToggleAgentNotifyMode,
   onInterruptSpeech,
   onInspectCodingSession,
@@ -104,7 +120,32 @@ export function VoiceFocusHud({
           <span className="pill muted desktop-only">JARVIS: {activeModelId}</span>
           <span className="pill amber desktop-only">AGENT: {settings.default_coding_model}</span>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <div className="voice-mode-group" title="Interaction Mode (Alt+P)">
+            {(["plan", "act"] as ChatMode[]).map((m) => (
+              <button
+                type="button"
+                key={m}
+                className={`voice-mode-btn ${chatMode === m ? "active" : ""}`}
+                onClick={() => onChangeChatMode(m)}
+              >
+                {m === "plan" ? "PLAN" : "ACT"}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className={`btn sm ${confirmBeforeAction ? "amber" : "ghost"}`}
+            onClick={onToggleConfirmBeforeAction}
+            title={
+              confirmBeforeAction
+                ? "Always Confirm: ON — J.A.R.V.I.S. asks before running actions"
+                : "Always Confirm: OFF — J.A.R.V.I.S. executes actions directly in Act mode"
+            }
+          >
+            {confirmBeforeAction ? <ShieldCheck size={13} /> : <ShieldOff size={13} />}
+            {confirmBeforeAction ? "Confirm: ON" : "Confirm: OFF"}
+          </button>
           <button
             type="button"
             className={`btn sm ${settings.agent_notify_mode === "quiet" ? "ghost" : "amber"}`}
@@ -193,10 +234,13 @@ export function VoiceFocusHud({
                       <ToolHoloCard
                         key={tc.id}
                         tool={tc}
+                        pendingActions={pendingActions}
                         onInspectCodingSession={(sid) => {
                           onClose();
                           onInspectCodingSession(sid);
                         }}
+                        onApproveAction={onApproveAction}
+                        onRejectAction={onRejectAction}
                       />
                     ))}
                   </div>
@@ -224,10 +268,13 @@ export function VoiceFocusHud({
                 <ToolHoloCard
                   key={tc.id}
                   tool={tc}
+                  pendingActions={pendingActions}
                   onInspectCodingSession={(sid) => {
                     onClose();
                     onInspectCodingSession(sid);
                   }}
+                  onApproveAction={onApproveAction}
+                  onRejectAction={onRejectAction}
                 />
               ))}
               <div className="voice-turn-text">
@@ -247,6 +294,49 @@ export function VoiceFocusHud({
           <div ref={feedBottomRef} />
         </div>
       </div>
+
+      {pendingActions.some((a) => a.status === "pending") && (
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 6,
+            padding: "8px 14px",
+            borderTop: "1px solid var(--border-subtle)",
+            background: "rgba(245, 158, 11, 0.08)",
+          }}
+        >
+          {pendingActions
+            .filter((a) => a.status === "pending")
+            .slice(0, 3)
+            .map((act) => (
+              <div
+                key={act.id}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 10,
+                  flexWrap: "wrap",
+                  fontSize: 12,
+                }}
+              >
+                <span>
+                  <ShieldCheck size={13} style={{ verticalAlign: "-2px", marginRight: 6, color: "var(--amber)" }} />
+                  <strong>Confirm:</strong> {act.summary}
+                </span>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button type="button" className="btn sm primary" onClick={() => onApproveAction(act.id)}>
+                    <Check size={12} /> Approve
+                  </button>
+                  <button type="button" className="btn sm ghost" onClick={() => onRejectAction(act.id)}>
+                    <X size={12} /> Cancel
+                  </button>
+                </div>
+              </div>
+            ))}
+        </div>
+      )}
 
       <div className="voice-focus-controls">
         <button type="button" className="btn sm ghost" onClick={onNewThread} title="Start a fresh session">

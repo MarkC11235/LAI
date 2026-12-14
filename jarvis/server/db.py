@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS threads (
     id TEXT PRIMARY KEY,
     title TEXT NOT NULL,
     model_id TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'act',
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -179,6 +180,22 @@ CREATE TABLE IF NOT EXISTS mission_notes (
 
 CREATE INDEX IF NOT EXISTS idx_mission_notes_mission
     ON mission_notes(mission_id, created_at);
+
+CREATE TABLE IF NOT EXISTS pending_actions (
+    id TEXT PRIMARY KEY,
+    thread_id TEXT,
+    tool_name TEXT NOT NULL,
+    arguments_json TEXT NOT NULL DEFAULT '{}',
+    summary TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    result_json TEXT NOT NULL DEFAULT '{}',
+    error TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_pending_actions_thread_status
+    ON pending_actions(thread_id, status, created_at DESC);
 """
 
 
@@ -203,6 +220,9 @@ class JarvisDB:
     def _init_schema(self) -> None:
         with self._connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            th_cols = {row["name"] for row in conn.execute("PRAGMA table_info(threads)")}
+            if "mode" not in th_cols:
+                conn.execute("ALTER TABLE threads ADD COLUMN mode TEXT NOT NULL DEFAULT 'act'")
             cols = {row["name"] for row in conn.execute("PRAGMA table_info(media_jobs)")}
             if "stage" not in cols:
                 conn.execute("ALTER TABLE media_jobs ADD COLUMN stage TEXT NOT NULL DEFAULT ''")
@@ -259,20 +279,29 @@ class JarvisDB:
             row = conn.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
             return dict(row) if row else None
 
-    def create_thread(self, title: str = "New Session", model_id: str | None = None) -> dict[str, Any]:
+    def create_thread(
+        self,
+        title: str = "New Session",
+        model_id: str | None = None,
+        mode: str | None = None,
+    ) -> dict[str, Any]:
         settings = self.get_settings()
         chosen_model = model_id or str(settings["default_model"])
+        raw_mode = (mode or str(settings.get("default_chat_mode") or "act")).strip().lower()
+        chosen_mode = raw_mode if raw_mode in ("plan", "act") else "act"
         now = time.time()
         thread_id = uuid.uuid4().hex[:12]
         with self._connect() as conn:
             conn.execute(
-                "INSERT INTO threads (id, title, model_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-                (thread_id, title, chosen_model, now, now),
+                "INSERT INTO threads (id, title, model_id, mode, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (thread_id, title, chosen_model, chosen_mode, now, now),
             )
         return {
             "id": thread_id,
             "title": title,
             "model_id": chosen_model,
+            "mode": chosen_mode,
             "created_at": now,
             "updated_at": now,
             "message_count": 0,
@@ -284,17 +313,21 @@ class JarvisDB:
         *,
         title: str | None = None,
         model_id: str | None = None,
+        mode: str | None = None,
     ) -> dict[str, Any] | None:
         existing = self.get_thread(thread_id)
         if not existing:
             return None
         new_title = title if title is not None else existing["title"]
         new_model = model_id if model_id is not None else existing["model_id"]
+        new_mode = existing.get("mode") or "act"
+        if mode is not None and mode.strip().lower() in ("plan", "act"):
+            new_mode = mode.strip().lower()
         now = time.time()
         with self._connect() as conn:
             conn.execute(
-                "UPDATE threads SET title = ?, model_id = ?, updated_at = ? WHERE id = ?",
-                (new_title, new_model, now, thread_id),
+                "UPDATE threads SET title = ?, model_id = ?, mode = ?, updated_at = ? WHERE id = ?",
+                (new_title, new_model, new_mode, now, thread_id),
             )
         return self.get_thread(thread_id)
 
@@ -1062,3 +1095,109 @@ class JarvisDB:
             "content": content.strip(),
             "created_at": now,
         }
+
+    # --- pending action confirmations (Always Confirm / Plan proposals) -------
+
+    @staticmethod
+    def _decode_pending_action(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        try:
+            d["arguments"] = json.loads(d.pop("arguments_json", "{}") or "{}")
+        except json.JSONDecodeError:
+            d["arguments"] = {}
+        try:
+            d["result"] = json.loads(d.pop("result_json", "{}") or "{}")
+        except json.JSONDecodeError:
+            d["result"] = {}
+        return d
+
+    def create_pending_action(
+        self,
+        *,
+        thread_id: str | None,
+        tool_name: str,
+        arguments: dict[str, Any],
+        summary: str,
+    ) -> dict[str, Any]:
+        action_id = f"act_{uuid.uuid4().hex[:10]}"
+        now = time.time()
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO pending_actions "
+                "(id, thread_id, tool_name, arguments_json, summary, status, result_json, error, "
+                "created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, 'pending', '{}', '', ?, ?)",
+                (
+                    action_id,
+                    thread_id,
+                    tool_name,
+                    json.dumps(arguments, ensure_ascii=False),
+                    summary.strip(),
+                    now,
+                    now,
+                ),
+            )
+        return self.get_pending_action(action_id)  # type: ignore[return-value]
+
+    def get_pending_action(self, action_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM pending_actions WHERE id = ?",
+                (action_id,),
+            ).fetchone()
+            return self._decode_pending_action(row) if row else None
+
+    def list_pending_actions(
+        self,
+        *,
+        thread_id: str | None = None,
+        status: str | None = "pending",
+        limit: int = 40,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if thread_id:
+            clauses.append("thread_id = ?")
+            params.append(thread_id)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(int(limit), 200)))
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM pending_actions {where} ORDER BY created_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+            return [self._decode_pending_action(r) for r in rows]
+
+    def update_pending_action(
+        self,
+        action_id: str,
+        *,
+        status: str | None = None,
+        result: dict[str, Any] | None = None,
+        error: str | None = None,
+    ) -> dict[str, Any] | None:
+        existing = self.get_pending_action(action_id)
+        if not existing:
+            return None
+        updates: list[str] = []
+        params: list[Any] = []
+        if status is not None:
+            updates.append("status = ?")
+            params.append(status)
+        if result is not None:
+            updates.append("result_json = ?")
+            params.append(json.dumps(result, ensure_ascii=False))
+        if error is not None:
+            updates.append("error = ?")
+            params.append(error)
+        if not updates:
+            return existing
+        updates.append("updated_at = ?")
+        params.append(time.time())
+        params.append(action_id)
+        with self._connect() as conn:
+            conn.execute(f"UPDATE pending_actions SET {', '.join(updates)} WHERE id = ?", params)
+        return self.get_pending_action(action_id)

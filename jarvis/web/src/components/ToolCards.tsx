@@ -1,6 +1,19 @@
 import { useState } from "react";
-import { ChevronDown, ChevronRight, Code2, Download, Film, Image as ImageIcon, Sparkles, Wrench } from "lucide-react";
-import type { ToolCallRecord } from "../types";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ClipboardList,
+  Code2,
+  Download,
+  Film,
+  Image as ImageIcon,
+  ShieldCheck,
+  Sparkles,
+  Wrench,
+  X,
+} from "lucide-react";
+import type { PendingAction, ToolCallRecord } from "../types";
 
 export function ReasoningTraceCard({
   reasoning,
@@ -28,25 +41,59 @@ export function ReasoningTraceCard({
 
 export function ToolHoloCard({
   tool,
+  pendingActions = [],
   onInspectCodingSession,
   onOpenStudio,
+  onApproveAction,
+  onRejectAction,
 }: {
   tool: ToolCallRecord;
+  pendingActions?: PendingAction[];
   onInspectCodingSession: (id: string) => void;
   onOpenStudio?: () => void;
+  onApproveAction?: (actionId: string) => void;
+  onRejectAction?: (actionId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const isCoding = tool.name.includes("coding_session");
+  const isPlan = tool.name === "propose_plan";
   const isMedia = tool.name === "generate_image" || tool.name === "generate_video" || tool.name === "check_media_job";
   const res = tool.result || {};
   const sessionId = typeof res.session_id === "string" ? res.session_id : null;
+  const actionId = typeof res.action_id === "string" ? res.action_id : null;
+  const liveAction = actionId ? pendingActions.find((a) => a.id === actionId) : undefined;
+  const isAwaitingConfirm = Boolean(res.awaiting_confirmation && actionId);
+  const actionStillPending = liveAction ? liveAction.status === "pending" : isAwaitingConfirm;
+  const planSteps = Array.isArray(res.steps) ? (res.steps as unknown[]).map(String) : [];
+  const planQuestions = Array.isArray(res.questions) ? (res.questions as unknown[]).map(String) : [];
   const mediaFileUrl = typeof res.file_url === "string" && res.file_url.startsWith("/api/media/") ? res.file_url : null;
   const mediaKind = res.kind === "video" ? "video" : "image";
   const mediaJobId = typeof res.job_id === "string" ? res.job_id : typeof res.id === "string" && isMedia ? res.id : null;
   const argKeys = Object.keys(tool.arguments || {});
 
+  const statusPillClass = tool.pending
+    ? "amber"
+    : res.error
+      ? "crimson"
+      : liveAction?.status === "rejected"
+        ? "muted"
+        : liveAction?.status === "executed"
+          ? "emerald"
+          : isAwaitingConfirm
+            ? "amber"
+            : "emerald";
+  const statusPillText = tool.pending
+    ? "executing"
+    : res.error
+      ? "error"
+      : liveAction
+        ? liveAction.status
+        : isAwaitingConfirm
+          ? "awaiting approval"
+          : String(res.status || "complete");
+
   return (
-    <div className={`tool-holo-card ${isCoding ? "coding" : ""}`}>
+    <div className={`tool-holo-card ${isCoding || isAwaitingConfirm ? "coding" : ""}`}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
         <span
           style={{
@@ -55,10 +102,14 @@ export function ToolHoloCard({
             gap: 6,
             fontFamily: "var(--font-mono)",
             fontSize: 11,
-            color: isCoding ? "var(--amber)" : "var(--cyan)",
+            color: isAwaitingConfirm || isCoding ? "var(--amber)" : "var(--cyan)",
           }}
         >
-          {isCoding ? (
+          {isPlan ? (
+            <ClipboardList size={13} />
+          ) : isAwaitingConfirm ? (
+            <ShieldCheck size={13} />
+          ) : isCoding ? (
             <Code2 size={13} />
           ) : isMedia ? (
             mediaKind === "video" ? <Film size={13} /> : <ImageIcon size={13} />
@@ -67,10 +118,81 @@ export function ToolHoloCard({
           )}
           {tool.name}
         </span>
-        <span className={`pill ${tool.pending ? "amber" : res.error ? "crimson" : "emerald"}`}>
-          {tool.pending ? "executing" : res.error ? "error" : String(res.status || "complete")}
-        </span>
+        <span className={`pill ${statusPillClass}`}>{statusPillText}</span>
       </div>
+
+      {isPlan && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingTop: 4, fontSize: 12.5 }}>
+          <div>
+            <strong>{String(res.title || "Proposed Plan")}</strong>
+            {typeof res.project === "string" && res.project && (
+              <span className="pill muted" style={{ marginLeft: 8, fontSize: 10 }}>
+                {res.project}
+              </span>
+            )}
+          </div>
+          {typeof res.goal === "string" && res.goal && (
+            <div style={{ color: "var(--text-muted)" }}>{res.goal}</div>
+          )}
+          {planSteps.length > 0 && (
+            <ol style={{ margin: "2px 0", paddingLeft: 18, display: "flex", flexDirection: "column", gap: 3 }}>
+              {planSteps.map((s, idx) => (
+                <li key={idx}>{s}</li>
+              ))}
+            </ol>
+          )}
+          {planQuestions.length > 0 && (
+            <div style={{ color: "var(--amber)", fontSize: 12 }}>
+              <div style={{ fontFamily: "var(--font-mono)", fontSize: 10, letterSpacing: "0.08em" }}>
+                OPEN QUESTIONS
+              </div>
+              <ul style={{ margin: "2px 0", paddingLeft: 18 }}>
+                {planQuestions.map((q, idx) => (
+                  <li key={idx}>{q}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+
+      {isAwaitingConfirm && actionId && (
+        <div
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 8,
+            paddingTop: 4,
+          }}
+        >
+          <div style={{ fontSize: 12.5 }}>
+            <strong>{String(res.recommended_summary || res.summary || tool.name)}</strong>
+            <div style={{ fontFamily: "var(--font-mono)", fontSize: 10.5, color: "var(--text-muted)" }}>
+              {String(res.recommended_tool || res.tool || tool.name)} · {actionId}
+            </div>
+          </div>
+          {actionStillPending && onApproveAction && onRejectAction && (
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                type="button"
+                className="btn sm primary"
+                onClick={() => onApproveAction(actionId)}
+              >
+                <Check size={12} /> Approve &amp; Run
+              </button>
+              <button
+                type="button"
+                className="btn sm ghost"
+                onClick={() => onRejectAction(actionId)}
+              >
+                <X size={12} /> Cancel
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {sessionId && (
         <div

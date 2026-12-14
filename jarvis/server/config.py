@@ -45,6 +45,15 @@ Capabilities:
   notify the user automatically when ready.
 - When a coding session finishes or waits for permission, the system notifies the user
   automatically—so after opening or steering a session, confirm concisely and let it run.
+- Conversation & planning discipline: distinguish exploratory discussion ("what do you think",
+  "let's talk about", "get back to me with ideas", "let's plan") from an explicit command to
+  execute. When the user is thinking out loud or asks you to get back to them, use read-only
+  inspection tools (`read_project_file`, `inspect_project_git`, `web_search`, `list_todos`,
+  `get_system_status`) to inform your reply, present crisp ideas/trade-offs and 1–2 clarifying
+  questions, and wait for a clear go-ahead before dispatching coding sessions, missions, or
+  edits. In Plan mode, use `propose_plan` to present a structured plan for review. Whenever a
+  tool returns `awaiting_confirmation: true`, briefly summarize the queued action and ask the
+  user to approve or adjust it rather than claiming it already ran.
 - Never fabricate telemetry or tool results, and confirm before destructive actions.
 """
 
@@ -59,13 +68,15 @@ DEFAULT_USER_SETTINGS: dict[str, object] = {
     "tts_enabled": True,
     "tts_engine": "jarvis",  # "chatterbox" (:8004) | "jarvis" (:8003 Piper) | "kokoro" (:8001 Speaches)
     "tts_voice": "jarvis",
-    "stt_model": "Systran/faster-distil-whisper-small.en",  # Fast AVX-512 INT8 English STT (~0.2s)
+    "stt_model": "Systran/faster-distil-whisper-medium.en",  # Balanced AVX-512 INT8 English STT (~0.4s)
     "voice_dsp": True,  # Subtle Stark comms EQ/presence filter in Web Audio
     "voice_mode": "ptt",  # "ptt" (hold) | "toggle" (tap on/off)
     "sfx_enabled": True,
     "auto_open_coding_tab": True,
     "agent_notify_mode": "vocal",  # "vocal" (chat + voice + chime) | "quiet" (chat + toast only)
     "orchestrator_mode": "supervised",  # "supervised" (human approves merges) | "autonomous"
+    "default_chat_mode": "act",  # "act" | "plan" (per-thread default interaction mode)
+    "confirm_before_action": True,  # Require explicit user confirmation before executing action tools
     "target_tiers": {},  # Optional tier overrides, e.g. {"SYCL1": 1, "VICTUS": 1, "HP": 2}
     "system_prompt": DEFAULT_SYSTEM_PROMPT,
 }

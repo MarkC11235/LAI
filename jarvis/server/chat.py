@@ -14,7 +14,7 @@ import httpx
 from jarvis.server.config import ServerConfig
 from jarvis.server.db import JarvisDB
 from jarvis.server.telemetry import TelemetryCollector, effective_target_models
-from jarvis.server.tools import ToolRuntime
+from jarvis.server.tools import ToolRuntime, describe_action, is_read_only_tool
 
 MAX_TOOL_ROUNDS = 6
 _MAX_TOOL_RESULT_CHARS = 10000
@@ -31,6 +31,8 @@ def _build_api_messages(
     *,
     target_summary: str = "",
     mission_summary: str = "",
+    chat_mode: str = "act",
+    confirm_before_action: bool = False,
 ) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
     seen_sessions: dict[str, str] = {}
@@ -70,6 +72,8 @@ def _build_api_messages(
     if messages and messages[-1]["role"] == "user":
         now_local = datetime.now().astimezone()
         ctx_parts = [f"current local date/time: {now_local.strftime('%A, %Y-%m-%d %H:%M %Z')}"]
+        ctx_parts.append(f"interaction mode: {chat_mode}")
+        ctx_parts.append(f"confirm before action: {'on' if confirm_before_action else 'off'}")
         if target_summary:
             ctx_parts.append(f"coding targets (target=assigned model): {target_summary}")
         if mission_summary:
@@ -79,6 +83,20 @@ def _build_api_messages(
             summary = ", ".join(f"{sid} ({proj})" if proj else sid for sid, proj in recent)
             ctx_parts.append(f"active coding sessions: {summary}")
         hint = f"\n[Internal context — do not echo in reply: {'; '.join(ctx_parts)}]"
+        if chat_mode == "plan":
+            hint += (
+                "\n[Mode: PLAN (read-only discussion & planning). You only have read-only inspection tools "
+                "and propose_plan. Converse with the user, inspect code/status if helpful, present ideas, "
+                "trade-offs, and 1–2 clarifying questions, and use propose_plan for structured plans. "
+                "Do not claim to have executed edits or launched agents.]"
+            )
+        elif confirm_before_action:
+            hint += (
+                "\n[Mode: ACT with Always Confirm ON. If the user is just brainstorming or asks you to "
+                "get back to them with ideas, discuss and inspect read-only sources without calling action "
+                "tools. When an action is requested, calling an action tool will queue it for user approval "
+                "first rather than running immediately.]"
+            )
         last_content = messages[-1]["content"]
         if isinstance(last_content, str):
             messages[-1]["content"] = last_content + hint
@@ -96,6 +114,8 @@ async def stream_chat_turn(
     thread_id: str,
     user_text: str,
     model_id: str | None = None,
+    mode: str | None = None,
+    confirm_before_action: bool | None = None,
     images: list[str] | None = None,
     enable_tools: bool = True,
     spoken: bool = False,
@@ -109,8 +129,15 @@ async def stream_chat_turn(
 
     settings = db.get_settings()
     chosen_model = model_id or thread["model_id"] or str(settings["default_model"])
-    if chosen_model != thread["model_id"]:
-        db.update_thread(thread_id, model_id=chosen_model)
+    raw_mode = (mode or thread.get("mode") or str(settings.get("default_chat_mode") or "act")).strip().lower()
+    chat_mode = raw_mode if raw_mode in ("plan", "act") else "act"
+    require_confirm = (
+        bool(confirm_before_action)
+        if confirm_before_action is not None
+        else bool(settings.get("confirm_before_action", True))
+    )
+    if chosen_model != thread["model_id"] or chat_mode != (thread.get("mode") or "act"):
+        db.update_thread(thread_id, model_id=chosen_model, mode=chat_mode)
 
     # Auto-title thread on first user message
     existing_msgs = db.list_messages(thread_id)
@@ -168,14 +195,28 @@ async def stream_chat_turn(
         supports_vision,
         target_summary=", ".join(target_parts),
         mission_summary="; ".join(mission_parts),
+        chat_mode=chat_mode,
+        confirm_before_action=require_confirm,
     )
     # Keep the system prefix immutable so llama-server's KV cache stays hot across typed & spoken turns
     if spoken and api_messages and api_messages[-1]["role"] == "user":
         last_content = api_messages[-1]["content"]
-        cue = "\n[Voice turn: reply in 1-2 natural spoken sentences, short opening clause, no lists.]"
+        cue = (
+            "\n[Voice turn (Plan mode): give a crisp 2-3 sentence spoken summary with your key idea "
+            "and 1-2 clarifying questions; put detailed steps in text.]"
+            if chat_mode == "plan"
+            else "\n[Voice turn: reply in 1-2 natural spoken sentences, short opening clause, no lists.]"
+        )
         if isinstance(last_content, str):
             api_messages[-1]["content"] = last_content + cue
-    tool_schemas = await tools_runtime.all_tool_schemas(include_mcpo=True) if supports_tools else []
+    tool_schemas = (
+        await tools_runtime.all_tool_schemas(
+            include_mcpo=True,
+            read_only_only=(chat_mode == "plan"),
+        )
+        if supports_tools
+        else []
+    )
 
     all_reasoning: list[str] = []
     all_content: list[str] = []
@@ -331,6 +372,41 @@ async def stream_chat_turn(
                                 "Duplicate tool call skipped — this exact call already ran in this turn. "
                                 "Synthesize your final answer from the results above."
                             ),
+                        }
+                    elif chat_mode == "plan" and not is_read_only_tool(call["name"]):
+                        seen_tool_calls.add(dedup_key)
+                        result = {
+                            "ok": False,
+                            "blocked_by_plan_mode": True,
+                            "error": (
+                                f"Tool '{call['name']}' is blocked in Plan mode. Stay read-only and use "
+                                "`propose_plan` (with an optional `recommended_action`) so the user can "
+                                "review and approve before executing."
+                            ),
+                        }
+                    elif require_confirm and not is_read_only_tool(call["name"]):
+                        seen_tool_calls.add(dedup_key)
+                        action = db.create_pending_action(
+                            thread_id=thread_id,
+                            tool_name=call["name"],
+                            arguments=parsed_args,
+                            summary=describe_action(call["name"], parsed_args),
+                        )
+                        if publish:
+                            publish("action_proposed", {"action": action})
+                        result = {
+                            "ok": True,
+                            "status": "awaiting_confirmation",
+                            "awaiting_confirmation": True,
+                            "action_id": action["id"],
+                            "tool": call["name"],
+                            "summary": action["summary"],
+                            "note": (
+                                "Always Confirm is enabled, so this action has NOT run yet. "
+                                "Briefly tell the user what you queued and ask them to click Approve "
+                                "in the HUD or tell you how to adjust it."
+                            ),
+                            "_ui_event": {"type": "action_proposed", "action": action},
                         }
                     else:
                         seen_tool_calls.add(dedup_key)

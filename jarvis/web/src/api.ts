@@ -1,6 +1,7 @@
 import type {
   CalendarEvent,
   ChatMessage,
+  ChatMode,
   CodingPermission,
   CodingSessionDetail,
   CodingSessionSummary,
@@ -10,6 +11,7 @@ import type {
   Mission,
   MissionNote,
   MissionStatusResponse,
+  PendingAction,
   ProjectEntry,
   RegistryModel,
   SwapActivityResponse,
@@ -89,12 +91,12 @@ export const api = {
     req<{ ok: boolean }>(`/api/stack/service/${encodeURIComponent(name)}/${action}`, { method: "POST" }),
 
   listThreads: () => req<Thread[]>("/api/threads"),
-  createThread: (title?: string, model_id?: string) =>
+  createThread: (title?: string, model_id?: string, mode?: ChatMode) =>
     req<Thread>("/api/threads", {
       method: "POST",
-      body: JSON.stringify({ title: title || "New Session", model_id }),
+      body: JSON.stringify({ title: title || "New Session", model_id, mode }),
     }),
-  updateThread: (id: string, patch: { title?: string; model_id?: string }) =>
+  updateThread: (id: string, patch: { title?: string; model_id?: string; mode?: ChatMode }) =>
     req<Thread>(`/api/threads/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
@@ -104,10 +106,31 @@ export const api = {
   listMessages: (threadId: string) =>
     req<ChatMessage[]>(`/api/threads/${encodeURIComponent(threadId)}/messages`),
 
-  transcribe: async (blob: Blob, filename = "speech.wav"): Promise<{ text: string; elapsed_ms?: number }> => {
+  listPendingActions: (threadId?: string, status = "pending") => {
+    const qs = new URLSearchParams({ status });
+    if (threadId) qs.set("thread_id", threadId);
+    return req<PendingAction[]>(`/api/actions/pending?${qs.toString()}`);
+  },
+  approveAction: (id: string) =>
+    req<{ ok: boolean; action: PendingAction; result: Record<string, unknown> }>(
+      `/api/actions/${encodeURIComponent(id)}/approve`,
+      { method: "POST" },
+    ),
+  rejectAction: (id: string) =>
+    req<{ ok: boolean; action: PendingAction }>(`/api/actions/${encodeURIComponent(id)}/reject`, {
+      method: "POST",
+    }),
+
+  transcribe: async (
+    blob: Blob,
+    filename = "speech.wav",
+  ): Promise<{ text: string; suspicious?: boolean; elapsed_ms?: number }> => {
     const fd = new FormData();
     fd.append("file", blob, filename);
-    return req<{ text: string; elapsed_ms?: number }>("/api/voice/stt", { method: "POST", body: fd });
+    return req<{ text: string; suspicious?: boolean; elapsed_ms?: number }>("/api/voice/stt", {
+      method: "POST",
+      body: fd,
+    });
   },
 
   synthesize: async (text: string, engine?: string, voice?: string): Promise<ArrayBuffer> => {
@@ -343,6 +366,8 @@ export function openEventStream(path: string, onEvent: (event: string, data: unk
     "thread_updated",
     "thread_deleted",
     "message_added",
+    "action_proposed",
+    "action_updated",
     "error",
   ]) {
     bind(name);
@@ -355,6 +380,8 @@ export async function streamChat(
     thread_id: string;
     message: string;
     model_id?: string;
+    mode?: ChatMode;
+    confirm_before_action?: boolean;
     images?: string[];
     enable_tools?: boolean;
     spoken?: boolean;

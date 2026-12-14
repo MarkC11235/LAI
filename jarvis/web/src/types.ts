@@ -8,6 +8,8 @@ export type CoreState =
 
 export type VoiceMode = "ptt" | "toggle";
 
+export type ChatMode = "plan" | "act";
+
 export type AgentNotifyMode = "vocal" | "quiet";
 
 export type OrchestratorMode = "supervised" | "autonomous";
@@ -91,6 +93,8 @@ export interface JarvisSettings {
   auto_open_coding_tab: boolean;
   agent_notify_mode: AgentNotifyMode;
   orchestrator_mode?: OrchestratorMode;
+  default_chat_mode?: ChatMode;
+  confirm_before_action?: boolean;
   system_prompt: string;
 }
 
@@ -176,9 +180,23 @@ export interface Thread {
   id: string;
   title: string;
   model_id: string;
+  mode?: ChatMode;
   created_at: number;
   updated_at: number;
   message_count?: number;
+}
+
+export interface PendingAction {
+  id: string;
+  thread_id: string | null;
+  tool_name: string;
+  arguments: Record<string, unknown>;
+  summary: string;
+  status: "pending" | "approved" | "rejected" | "executed" | "failed";
+  result: Record<string, unknown>;
+  error: string;
+  created_at: number;
+  updated_at: number;
 }
 
 export interface ToolCallRecord {
