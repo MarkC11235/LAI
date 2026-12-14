@@ -1,11 +1,15 @@
-import { useMemo, useState } from "react";
-import { X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Plus, Trash2, X } from "lucide-react";
+import { api } from "../api";
 import { groupModelsByTarget, resolveEffectiveTargetModels } from "../utils/targets";
 import type {
   AgentNotifyMode,
   ChatMode,
   JarvisSettings,
+  MemoryCategory,
+  MemoryItem,
   OrchestratorMode,
+  ReasoningEffort,
   RegistryModel,
   VoiceMode,
 } from "../types";
@@ -20,6 +24,40 @@ interface SettingsModalProps {
 export function SettingsModal({ settings, models, onSave, onClose }: SettingsModalProps) {
   const [form, setForm] = useState<JarvisSettings>(settings);
   const [saving, setSaving] = useState(false);
+  const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [memContent, setMemContent] = useState("");
+  const [memCategory, setMemCategory] = useState<MemoryCategory>("preference");
+  const [memProject, setMemProject] = useState("");
+
+  useEffect(() => {
+    void api.listMemories().then(setMemories).catch(() => {});
+  }, []);
+
+  const handleAddMemory = async () => {
+    const trimmed = memContent.trim();
+    if (!trimmed) return;
+    try {
+      const created = await api.createMemory({
+        content: trimmed,
+        category: memCategory,
+        project: memProject.trim(),
+      });
+      setMemories((prev) => [created, ...prev.filter((m) => m.id !== created.id)]);
+      setMemContent("");
+      setMemProject("");
+    } catch {
+      /* ignore transient error */
+    }
+  };
+
+  const handleDeleteMemory = async (id: string) => {
+    try {
+      await api.deleteMemory(id);
+      setMemories((prev) => prev.filter((m) => m.id !== id));
+    } catch {
+      /* ignore */
+    }
+  };
 
   const textModels = models.filter((m) => m.engine !== "sd.cpp" && m.modality !== "image" && m.modality !== "video");
   const imageModels = models.filter((m) => m.engine === "sd.cpp" && m.modality === "image");
@@ -263,35 +301,47 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
             </div>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
             <div>
               <label className="hud-label" style={{ marginBottom: 4 }}>
-                Default Interaction Mode (New Sessions)
+                Default Interaction Mode
               </label>
               <select
                 className="select"
                 value={form.default_chat_mode ?? "act"}
                 onChange={(e) => setForm({ ...form, default_chat_mode: e.target.value as ChatMode })}
               >
-                <option value="act">Act — Full tools enabled (default)</option>
-                <option value="plan">Plan — Read-only discussion &amp; planning first</option>
+                <option value="act">Act — Full tools (default)</option>
+                <option value="plan">Plan — Read-only first</option>
               </select>
             </div>
             <div>
               <label className="hud-label" style={{ marginBottom: 4 }}>
-                Multi-Agent Orchestrator Mode
+                Reasoning Effort (0-reload)
+              </label>
+              <select
+                className="select"
+                value={form.reasoning_effort ?? "auto"}
+                onChange={(e) => setForm({ ...form, reasoning_effort: e.target.value as ReasoningEffort })}
+              >
+                <option value="auto">Auto (Low voice · High typed/Plan)</option>
+                <option value="high">High (Smarter default)</option>
+                <option value="xhigh">XHigh (Deepest reasoning)</option>
+                <option value="low">Low (Fastest TTFT)</option>
+                <option value="off">Off (No thinking tokens)</option>
+              </select>
+            </div>
+            <div>
+              <label className="hud-label" style={{ marginBottom: 4 }}>
+                Multi-Agent Orchestrator
               </label>
               <select
                 className="select"
                 value={form.orchestrator_mode ?? "supervised"}
                 onChange={(e) => setForm({ ...form, orchestrator_mode: e.target.value as OrchestratorMode })}
               >
-                <option value="supervised">
-                  Supervised — You approve branch merges
-                </option>
-                <option value="autonomous">
-                  Autonomous — Auto-merge clean worktrees
-                </option>
+                <option value="supervised">Supervised (Approve merges)</option>
+                <option value="autonomous">Autonomous (Auto-merge)</option>
               </select>
             </div>
           </div>
@@ -337,6 +387,103 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
               />
               Auto-surface Coding Card
             </label>
+          </div>
+
+          <div>
+            <label className="hud-label" style={{ marginBottom: 6 }}>
+              <span>J.A.R.V.I.S. Long-Term Memory ({memories.length})</span>
+            </label>
+            <div style={{ display: "flex", gap: 6, marginBottom: 8 }}>
+              <select
+                className="select"
+                style={{ width: 120, flexShrink: 0 }}
+                value={memCategory}
+                onChange={(e) => setMemCategory(e.target.value as MemoryCategory)}
+              >
+                <option value="preference">preference</option>
+                <option value="project">project</option>
+                <option value="workflow">workflow</option>
+                <option value="hardware">hardware</option>
+                <option value="general">general</option>
+              </select>
+              <input
+                className="input"
+                style={{ width: 110, flexShrink: 0 }}
+                value={memProject}
+                onChange={(e) => setMemProject(e.target.value)}
+                placeholder="Project"
+              />
+              <input
+                className="input"
+                style={{ flex: 1 }}
+                value={memContent}
+                onChange={(e) => setMemContent(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleAddMemory();
+                  }
+                }}
+                placeholder="Add a durable preference or project note..."
+              />
+              <button
+                type="button"
+                className="btn sm primary"
+                onClick={() => void handleAddMemory()}
+                disabled={!memContent.trim()}
+              >
+                <Plus size={13} /> Add
+              </button>
+            </div>
+            {memories.length > 0 ? (
+              <div
+                style={{
+                  maxHeight: 130,
+                  overflowY: "auto",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: 4,
+                  padding: 6,
+                  borderRadius: 8,
+                  border: "1px solid var(--border-subtle)",
+                  background: "rgba(0,0,0,0.22)",
+                }}
+              >
+                {memories.map((mem) => (
+                  <div
+                    key={mem.id}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      fontSize: 11.5,
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <span className="pill muted" style={{ fontSize: 9.5, marginRight: 6 }}>
+                        {mem.category}
+                        {mem.project ? `/${mem.project}` : ""}
+                      </span>
+                      <span>{mem.content}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn ghost sm"
+                      style={{ padding: "2px 5px", flexShrink: 0 }}
+                      onClick={() => void handleDeleteMemory(mem.id)}
+                      title="Delete memory"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                No saved memories yet. J.A.R.V.I.S. can save durable preferences here or you can add them above.
+              </div>
+            )}
           </div>
 
           <div>

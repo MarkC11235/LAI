@@ -34,6 +34,7 @@ import type {
   Mission,
   PeerTelemetry,
   PendingAction,
+  ReasoningEffort,
   RegistryModel,
   Thread,
   ToolCallRecord,
@@ -82,6 +83,7 @@ interface ChatViewProps {
   onInterruptSpeech: () => void;
   onChangeVoiceMode: (mode: VoiceMode) => void;
   onChangeChatMode: (mode: ChatMode) => void;
+  onChangeReasoningEffort: (effort: ReasoningEffort) => void;
   onToggleConfirmBeforeAction: () => void;
   onApproveAction: (actionId: string) => void;
   onRejectAction: (actionId: string) => void;
@@ -135,6 +137,7 @@ export function ChatView({
   onInterruptSpeech,
   onChangeVoiceMode,
   onChangeChatMode,
+  onChangeReasoningEffort,
   onToggleConfirmBeforeAction,
   onApproveAction,
   onRejectAction,
@@ -169,6 +172,10 @@ export function ChatView({
     () => chatModels.find((m) => m.id === activeModelId) ?? null,
     [chatModels, activeModelId],
   );
+  const supportsDynamicEffort = useMemo(() => {
+    const low = activeModelId.toLowerCase();
+    return low.includes("qwen4") && !/(?:-low|-off|-xhigh|-medium)$/.test(low);
+  }, [activeModelId]);
 
   const handleSubmit = () => {
     const trimmed = input.trim();
@@ -318,6 +325,21 @@ export function ChatView({
               <span className="pill muted desktop-only">
                 {activeModel.device} · {(activeModel.slot_context / 1024).toFixed(0)}k CTX
               </span>
+            )}
+            {supportsDynamicEffort && (
+              <select
+                className="select desktop-only"
+                style={{ width: "auto", padding: "3px 8px", fontSize: 10.5, fontFamily: "var(--font-mono)" }}
+                value={settings.reasoning_effort ?? "auto"}
+                onChange={(e) => onChangeReasoningEffort(e.target.value as ReasoningEffort)}
+                title="Per-turn reasoning effort (zero model reload)"
+              >
+                <option value="auto">THINK: AUTO</option>
+                <option value="high">THINK: HIGH</option>
+                <option value="xhigh">THINK: XHIGH</option>
+                <option value="low">THINK: LOW</option>
+                <option value="off">THINK: OFF</option>
+              </select>
             )}
           </div>
 
@@ -495,6 +517,7 @@ export function ChatView({
               {msg.role === "assistant" && msg.meta && (msg.meta.tokens_per_sec || msg.meta.elapsed_s) && (
                 <div style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--text-dim)", display: "flex", gap: 10 }}>
                   <span>{msg.meta.model_id}</span>
+                  {msg.meta.reasoning_effort && <span>think:{msg.meta.reasoning_effort}</span>}
                   {msg.meta.tokens_per_sec && <span>{msg.meta.tokens_per_sec} t/s</span>}
                   {msg.meta.elapsed_s && <span>{msg.meta.elapsed_s}s</span>}
                 </div>

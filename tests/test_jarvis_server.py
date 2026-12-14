@@ -14,8 +14,9 @@ from jarvis.server.telemetry import TelemetryCollector
 def test_db_settings_threads_messages_and_coding_sessions(tmp_path: Path):
     db = JarvisDB(tmp_path / "jarvis.db")
     settings = db.get_settings()
-    assert settings["default_model"] == "qwen4-35b-c0-low"
+    assert settings["default_model"] == "qwen4-35b-c0"
     assert settings["default_coding_model"] == "qwen4-35b-c1"
+    assert settings["reasoning_effort"] == "auto"
     assert settings["projects_root"] == DEFAULT_USER_SETTINGS["projects_root"]
 
     updated = db.update_settings({"projects_root": "/tmp/custom-projects", "voice_mode": "toggle"})
@@ -23,7 +24,7 @@ def test_db_settings_threads_messages_and_coding_sessions(tmp_path: Path):
     assert updated["voice_mode"] == "toggle"
 
     thread = db.create_thread("Test Thread")
-    assert thread["model_id"] == "qwen4-35b-c0-low"
+    assert thread["model_id"] == "qwen4-35b-c0"
     msg = db.add_message(thread["id"], "user", "hello jarvis")
     assert msg["content"] == "hello jarvis"
     assert len(db.list_messages(thread["id"])) == 1
@@ -133,7 +134,7 @@ def test_fastapi_auth_and_settings_endpoints(tmp_path: Path):
     headers = {"Authorization": f"Bearer {token}"}
     r = client.get("/api/settings", headers=headers)
     assert r.status_code == 200
-    assert r.json()["default_model"] == "qwen4-35b-c0-low"
+    assert r.json()["default_model"] == "qwen4-35b-c0"
 
     r2 = client.patch(
         "/api/settings",
@@ -2071,6 +2072,161 @@ def test_stream_chat_turn_enforces_always_confirm_and_plan_mode(tmp_path: Path, 
     assert "upsert_todo" not in plan_tool_names
     assert "propose_plan" in plan_tool_names
     assert db.list_todos() == []
+
+
+def test_adaptive_reasoning_effort_resolution():
+    pytest.importorskip("httpx")
+    from jarvis.server.chat import resolve_reasoning_effort
+
+    # Effort-free qwen4-35b-c0 adapts per turn with zero reload
+    assert resolve_reasoning_effort(
+        "qwen4-35b-c0", "auto", chat_mode="act", spoken=True, user_text="What time is it?"
+    ) == "low"
+    assert resolve_reasoning_effort(
+        "qwen4-35b-c0", "auto", chat_mode="act", spoken=True, user_text="Help me design a plan for auth"
+    ) == "high"
+    assert resolve_reasoning_effort(
+        "qwen4-35b-c0", "auto", chat_mode="plan", spoken=True, user_text="Hey"
+    ) == "high"
+    assert resolve_reasoning_effort(
+        "qwen4-35b-c0", "auto", chat_mode="act", spoken=False, user_text="Quick question"
+    ) == "high"
+    assert resolve_reasoning_effort(
+        "qwen4-35b-c0", "xhigh", chat_mode="act", spoken=True, user_text="Hi"
+    ) == "xhigh"
+    assert resolve_reasoning_effort(
+        "qwen4-35b-c0", "off", chat_mode="plan", spoken=False, user_text="Plan it"
+    ) == "off"
+
+    # Pinned variants and non-Qwen4 models get None so we never clash with setParams/templates
+    assert resolve_reasoning_effort(
+        "qwen4-35b-c0-low", "high", chat_mode="plan", spoken=False, user_text="Plan it"
+    ) is None
+    assert resolve_reasoning_effort(
+        "nanbeige43-3b-c0", "high", chat_mode="plan", spoken=False, user_text="Plan it"
+    ) is None
+
+
+def test_codebase_list_and_search_tools_with_confinement(tmp_path: Path):
+    import asyncio
+
+    pytest.importorskip("httpx")
+    from jarvis.server.opencode import OpenCodeClient
+    from jarvis.server.tools import ToolRuntime
+
+    proj_root = tmp_path / "projects"
+    demo = proj_root / "DemoRepo"
+    (demo / "src").mkdir(parents=True)
+    (demo / "src" / "alpha.py").write_text("def greet():\n    return 'hello_jarvis'\n")
+    (demo / "src" / "beta.ts").write_text("export const MAGIC_TOKEN = 42;\n")
+    (demo / "node_modules" / "pkg").mkdir(parents=True)
+    (demo / "node_modules" / "pkg" / "ignored.js").write_text("hello_jarvis\n")
+    (demo / ".git").mkdir()
+    (demo / ".git" / "config").write_text("hello_jarvis\n")
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    db.update_settings({"projects_root": str(proj_root)})
+    cfg = ServerConfig(
+        host="127.0.0.1", port=3100, db_path=tmp_path / "jarvis.db",
+        secret_file=tmp_path / "s", opencode_password_file=tmp_path / "p",
+        swap_base_url="http://127.0.0.1:1", speaches_url="http://127.0.0.1:1",
+        jarvis_tts_url="http://127.0.0.1:1", chatterbox_url="http://127.0.0.1:1",
+        mcpo_url="http://127.0.0.1:1", searxng_url="http://127.0.0.1:1",
+        opencode_url="http://127.0.0.1:1", ldr_url="http://127.0.0.1:1",
+        webui_url="http://127.0.0.1:1", web_dist_dir=tmp_path / "dist",
+    )
+    rt = ToolRuntime(cfg, db, OpenCodeClient("http://127.0.0.1:1"), TelemetryCollector("http://127.0.0.1:1"))
+
+    listed = asyncio.run(rt.execute("list_project_files", {"project": "DemoRepo"}))
+    assert "src/alpha.py" in listed["entries"]
+    assert "src/beta.ts" in listed["entries"]
+    assert all("node_modules" not in e and ".git" not in e for e in listed["entries"])
+
+    py_only = asyncio.run(rt.execute("list_project_files", {"project": "DemoRepo", "glob": "*.py"}))
+    assert py_only["entries"] == ["src/alpha.py"]
+
+    found = asyncio.run(rt.execute("search_project_code", {"project": "DemoRepo", "query": "hello_jarvis"}))
+    assert found["count"] == 1
+    assert found["matches"][0]["path"] == "src/alpha.py"
+    assert found["matches"][0]["line"] == 2
+
+    # Path traversal is rejected cleanly
+    bad_list = asyncio.run(rt.execute("list_project_files", {"project": "DemoRepo", "path": "../.."}))
+    assert "outside the project" in bad_list["error"]
+    bad_search = asyncio.run(
+        rt.execute("search_project_code", {"project": "DemoRepo", "path": "../..", "query": "x"})
+    )
+    assert "outside the project" in bad_search["error"]
+
+
+def test_persistent_memories_tools_rest_and_context_injection(tmp_path: Path):
+    import asyncio
+
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from jarvis.server.app import create_app
+    from jarvis.server.chat import _build_api_messages
+
+    cfg = ServerConfig(
+        host="127.0.0.1", port=3100, db_path=tmp_path / "jarvis.db",
+        secret_file=tmp_path / "s", opencode_password_file=tmp_path / "p",
+        swap_base_url="http://127.0.0.1:1", speaches_url="http://127.0.0.1:1",
+        jarvis_tts_url="http://127.0.0.1:1", chatterbox_url="http://127.0.0.1:1",
+        mcpo_url="http://127.0.0.1:1", searxng_url="http://127.0.0.1:1",
+        opencode_url="http://127.0.0.1:1", ldr_url="http://127.0.0.1:1",
+        webui_url="http://127.0.0.1:1", web_dist_dir=tmp_path / "dist",
+    )
+    app = create_app(cfg)
+    token = cfg.secret_file.read_text().strip()
+    headers = {"Authorization": f"Bearer {token}"}
+    client = TestClient(app)
+
+    # Save via tool, then update same key in place (no duplicate)
+    s1 = asyncio.run(
+        app.state.tools.execute(
+            "save_memory",
+            {
+                "category": "preference",
+                "key": "tts_backend",
+                "project": "LAI",
+                "content": "Prefer Chatterbox Turbo q4 on CPU",
+            },
+        )
+    )
+    assert s1["ok"] is True
+    s2 = asyncio.run(
+        app.state.tools.execute(
+            "save_memory",
+            {
+                "category": "preference",
+                "key": "tts_backend",
+                "project": "LAI",
+                "content": "Prefer Chatterbox Turbo q4 with chunking",
+            },
+        )
+    )
+    assert s2["memory"]["id"] == s1["memory"]["id"]
+
+    listed = client.get("/api/memories", headers=headers).json()
+    assert len(listed) == 1
+    assert "chunking" in listed[0]["content"]
+
+    # Memory context is injected on latest user turn (system prompt stays immutable)
+    msgs = _build_api_messages(
+        "system",
+        [{"role": "user", "content": "How is TTS configured?"}],
+        model_supports_vision=False,
+        memory_summary="- [preference/LAI] tts_backend: Prefer Chatterbox Turbo q4 with chunking",
+    )
+    assert "tts_backend" not in msgs[0]["content"]
+    assert "tts_backend" in msgs[-1]["content"]
+
+    # Delete via REST
+    del_resp = client.delete(f"/api/memories/{listed[0]['id']}", headers=headers)
+    assert del_resp.status_code == 200
+    assert client.get("/api/memories", headers=headers).json() == []
+
 
 
 

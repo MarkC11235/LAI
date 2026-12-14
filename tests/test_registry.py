@@ -53,6 +53,9 @@ def test_same_weights_variants_differ_only_where_intended(repo_registry):
     c1 = repo_registry.get("qwen4-35b-c1")
     low = repo_registry.get("qwen4-35b-c1-low")
     assert (c0.device, c1.device) == ("SYCL0", "SYCL1")
+    # Default entries omit setParams so clients can vary reasoning_effort per turn without reload
+    assert c0.request_params == {}
+    assert c1.request_params == {}
     assert low.request_params["chat_template_kwargs"]["reasoning_effort"] == "low"
     ignore = {"id", "name", "device", "request_params"}
     assert {k: v for k, v in vars(c1).items() if k not in ignore} == \

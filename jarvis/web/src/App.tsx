@@ -37,6 +37,7 @@ import type {
   JarvisSettings,
   Mission,
   PendingAction,
+  ReasoningEffort,
   RegistryModel,
   TelemetrySnapshot,
   Thread,
@@ -47,8 +48,9 @@ import type {
 import { VoiceEngine } from "./voice/voiceEngine";
 
 const DEFAULT_SETTINGS: JarvisSettings = {
-  default_model: "qwen4-35b-c0-low",
+  default_model: "qwen4-35b-c0",
   default_coding_model: "qwen4-35b-c1",
+  reasoning_effort: "auto",
   agent_models_by_target: {},
   default_image_model: "z-image-turbo",
   default_video_model: "wan22-t2v",
@@ -102,7 +104,7 @@ export function App() {
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [pendingActions, setPendingActions] = useState<PendingAction[]>([]);
-  const [activeModelId, setActiveModelId] = useState<string>("qwen4-35b-c0-low");
+  const [activeModelId, setActiveModelId] = useState<string>("qwen4-35b-c0");
   const [chatMode, setChatMode] = useState<ChatMode>("act");
   const [lastMetrics, setLastMetrics] = useState<Partial<ChatMetrics> | null>(null);
 
@@ -548,6 +550,7 @@ export function App() {
             message: text,
             model_id: activeModelId,
             mode: chatMode,
+            reasoning_effort: settingsRef.current.reasoning_effort ?? "auto",
             confirm_before_action: settingsRef.current.confirm_before_action ?? true,
             images: imgs,
             enable_tools: true,
@@ -819,6 +822,11 @@ export function App() {
       { id: "mode-plan", label: "Interaction Mode: Plan (Read-Only Discussion)", category: "Mode", hint: "Alt+P", run: () => void handleChangeChatMode("plan") },
       { id: "mode-act", label: "Interaction Mode: Act (Execution Enabled)", category: "Mode", hint: "Alt+P", run: () => void handleChangeChatMode("act") },
       { id: "toggle-confirm", label: "Toggle Always Confirm Before Acting", category: "Mode", run: () => void handleToggleConfirmBeforeAction() },
+      { id: "effort-auto", label: "Reasoning Effort: Auto (Low voice · High typed/Plan)", category: "Thinking", run: () => void handleSaveSettings({ reasoning_effort: "auto" }) },
+      { id: "effort-high", label: "Reasoning Effort: High (0-reload)", category: "Thinking", run: () => void handleSaveSettings({ reasoning_effort: "high" }) },
+      { id: "effort-xhigh", label: "Reasoning Effort: XHigh (0-reload)", category: "Thinking", run: () => void handleSaveSettings({ reasoning_effort: "xhigh" }) },
+      { id: "effort-low", label: "Reasoning Effort: Low (0-reload)", category: "Thinking", run: () => void handleSaveSettings({ reasoning_effort: "low" }) },
+      { id: "effort-off", label: "Reasoning Effort: Off (0-reload)", category: "Thinking", run: () => void handleSaveSettings({ reasoning_effort: "off" }) },
       { id: "voice-ptt", label: "Voice Mode: Push-to-Talk (Hold)", category: "Voice", run: () => void handleSaveSettings({ voice_mode: "ptt" }) },
       { id: "voice-toggle", label: "Voice Mode: Toggle (Tap On/Off)", category: "Voice", run: () => void handleSaveSettings({ voice_mode: "toggle" }) },
       { id: "alerts-vocal", label: "Agent Alerts: Vocal (Speak Debrief + Chime)", category: "Agents", run: () => void handleSaveSettings({ agent_notify_mode: "vocal" }) },
@@ -1142,6 +1150,10 @@ export function App() {
               onInterruptSpeech={() => voiceRef.current?.interruptSpeech()}
               onChangeVoiceMode={(mode: VoiceMode) => void handleSaveSettings({ voice_mode: mode })}
               onChangeChatMode={(m: ChatMode) => void handleChangeChatMode(m)}
+              onChangeReasoningEffort={(eff: ReasoningEffort) => {
+                void handleSaveSettings({ reasoning_effort: eff });
+                notify(`Reasoning effort -> ${eff.toUpperCase()} (zero reload)`, "ok");
+              }}
               onToggleConfirmBeforeAction={() => void handleToggleConfirmBeforeAction()}
               onApproveAction={(id) => void handleApproveAction(id)}
               onRejectAction={(id) => void handleRejectAction(id)}

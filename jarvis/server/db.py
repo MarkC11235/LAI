@@ -196,6 +196,20 @@ CREATE TABLE IF NOT EXISTS pending_actions (
 
 CREATE INDEX IF NOT EXISTS idx_pending_actions_thread_status
     ON pending_actions(thread_id, status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS memories (
+    id TEXT PRIMARY KEY,
+    category TEXT NOT NULL DEFAULT 'general',
+    key TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL,
+    project TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'jarvis',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_memories_category_updated
+    ON memories(category, updated_at DESC);
 """
 
 
@@ -1201,3 +1215,94 @@ class JarvisDB:
         with self._connect() as conn:
             conn.execute(f"UPDATE pending_actions SET {', '.join(updates)} WHERE id = ?", params)
         return self.get_pending_action(action_id)
+
+    # --- long-term memories (cross-session preferences & project notes) -------
+
+    def list_memories(
+        self,
+        *,
+        category: str | None = None,
+        project: str | None = None,
+        query: str | None = None,
+        limit: int = 50,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if category:
+            clauses.append("LOWER(category) = LOWER(?)")
+            params.append(category.strip())
+        if project:
+            clauses.append("LOWER(project) = LOWER(?)")
+            params.append(project.strip())
+        if query:
+            like = f"%{query.strip()}%"
+            clauses.append("(content LIKE ? OR key LIKE ? OR category LIKE ? OR project LIKE ?)")
+            params.extend([like, like, like, like])
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(int(limit), 200)))
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM memories {where} ORDER BY updated_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def get_memory(self, memory_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+            return dict(row) if row else None
+
+    def upsert_memory(
+        self,
+        *,
+        content: str,
+        category: str = "general",
+        key: str = "",
+        project: str = "",
+        source: str = "jarvis",
+        memory_id: str | None = None,
+    ) -> dict[str, Any]:
+        cleaned = content.strip()
+        if not cleaned:
+            raise ValueError("memory content cannot be empty")
+        cat = category.strip() or "general"
+        k = key.strip()
+        proj = project.strip()
+        src = source.strip() or "jarvis"
+        now = time.time()
+
+        with self._connect() as conn:
+            existing_id: str | None = None
+            if memory_id:
+                row = conn.execute("SELECT id FROM memories WHERE id = ?", (memory_id,)).fetchone()
+                if row:
+                    existing_id = str(row["id"])
+            if existing_id is None and k:
+                row = conn.execute(
+                    "SELECT id FROM memories WHERE LOWER(key) = LOWER(?) AND LOWER(project) = LOWER(?)",
+                    (k, proj),
+                ).fetchone()
+                if row:
+                    existing_id = str(row["id"])
+
+            if existing_id is not None:
+                conn.execute(
+                    "UPDATE memories SET category = ?, key = ?, content = ?, project = ?, "
+                    "source = ?, updated_at = ? WHERE id = ?",
+                    (cat, k, cleaned, proj, src, now, existing_id),
+                )
+                mid = existing_id
+            else:
+                mid = f"mem_{uuid.uuid4().hex[:10]}"
+                conn.execute(
+                    "INSERT INTO memories "
+                    "(id, category, key, content, project, source, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (mid, cat, k, cleaned, proj, src, now, now),
+                )
+        return self.get_memory(mid)  # type: ignore[return-value]
+
+    def delete_memory(self, memory_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+            return cur.rowcount > 0

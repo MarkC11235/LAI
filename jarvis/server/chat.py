@@ -16,8 +16,56 @@ from jarvis.server.db import JarvisDB
 from jarvis.server.telemetry import TelemetryCollector, effective_target_models
 from jarvis.server.tools import ToolRuntime, describe_action, is_read_only_tool
 
-MAX_TOOL_ROUNDS = 6
+MAX_TOOL_ROUNDS = 10
 _MAX_TOOL_RESULT_CHARS = 10000
+_VALID_QWEN4_EFFORTS = frozenset({"off", "low", "high", "xhigh"})
+_COMPLEX_VOICE_MARKERS = (
+    "plan",
+    "design",
+    "architect",
+    "debug",
+    "refactor",
+    "compare",
+    "trade-off",
+    "tradeoff",
+    "explain",
+    "review",
+    "why ",
+    "investigate",
+    "get back to me",
+)
+
+
+def resolve_reasoning_effort(
+    model_id: str,
+    setting: str | None,
+    *,
+    chat_mode: str,
+    spoken: bool,
+    user_text: str,
+) -> str | None:
+    """Resolve per-request `reasoning_effort` for effort-free Qwen4 models (zero reload).
+
+    Returns None for models that pin effort in llama-swap (`-low`, `-off`, etc.) or
+    non-Qwen4 models whose chat template doesn't accept Qwen4's effort enum.
+    """
+    low_id = model_id.lower()
+    if "qwen4" not in low_id:
+        return None
+    if low_id.endswith(("-low", "-off", "-xhigh", "-medium")):
+        return None
+
+    choice = (setting or "auto").strip().lower()
+    if choice in _VALID_QWEN4_EFFORTS:
+        return choice
+
+    # "auto": high for Plan mode & typed turns; low for quick voice turns unless complex
+    if chat_mode == "plan" or not spoken:
+        return "high"
+    low_txt = user_text.lower()
+    if len(user_text.strip()) >= 160 or any(m in low_txt for m in _COMPLEX_VOICE_MARKERS):
+        return "high"
+    return "low"
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:
@@ -31,6 +79,7 @@ def _build_api_messages(
     *,
     target_summary: str = "",
     mission_summary: str = "",
+    memory_summary: str = "",
     chat_mode: str = "act",
     confirm_before_action: bool = False,
 ) -> list[dict[str, Any]]:
@@ -83,12 +132,14 @@ def _build_api_messages(
             summary = ", ".join(f"{sid} ({proj})" if proj else sid for sid, proj in recent)
             ctx_parts.append(f"active coding sessions: {summary}")
         hint = f"\n[Internal context — do not echo in reply: {'; '.join(ctx_parts)}]"
+        if memory_summary:
+            hint += f"\n[Saved user/project memories — apply silently when relevant:\n{memory_summary}]"
         if chat_mode == "plan":
             hint += (
                 "\n[Mode: PLAN (read-only discussion & planning). You only have read-only inspection tools "
-                "and propose_plan. Converse with the user, inspect code/status if helpful, present ideas, "
-                "trade-offs, and 1–2 clarifying questions, and use propose_plan for structured plans. "
-                "Do not claim to have executed edits or launched agents.]"
+                "and propose_plan. Explore the codebase with list_project_files/search_project_code/"
+                "read_project_file as needed, present thorough ideas, trade-offs, and 1–2 clarifying "
+                "questions, and use propose_plan for structured plans. Do not claim to have executed edits.]"
             )
         elif confirm_before_action:
             hint += (
@@ -115,6 +166,7 @@ async def stream_chat_turn(
     user_text: str,
     model_id: str | None = None,
     mode: str | None = None,
+    reasoning_effort: str | None = None,
     confirm_before_action: bool | None = None,
     images: list[str] | None = None,
     enable_tools: bool = True,
@@ -189,24 +241,53 @@ async def stream_chat_turn(
         tasks = m.get("tasks") or []
         done = sum(1 for t in tasks if t["status"] == "done")
         mission_parts.append(f"{m['id']} ({m['project']}, {m['status']}, {done}/{len(tasks)} done)")
+    memories = db.list_memories(limit=15)
+    mem_lines: list[str] = []
+    mem_chars = 0
+    for mem in memories:
+        proj_suffix = f"/{mem['project']}" if mem.get("project") else ""
+        prefix = f"[{mem['category']}{proj_suffix}] "
+        key_part = f"{mem['key']}: " if mem.get("key") else ""
+        line = f"- {prefix}{key_part}{mem['content']}"
+        if mem_chars + len(line) > 1200:
+            break
+        mem_lines.append(line)
+        mem_chars += len(line)
+
+    resolved_effort = resolve_reasoning_effort(
+        chosen_model,
+        reasoning_effort or str(settings.get("reasoning_effort") or "auto"),
+        chat_mode=chat_mode,
+        spoken=spoken,
+        user_text=user_text,
+    )
+
     api_messages = _build_api_messages(
         str(settings["system_prompt"]),
         history,
         supports_vision,
         target_summary=", ".join(target_parts),
         mission_summary="; ".join(mission_parts),
+        memory_summary="\n".join(mem_lines),
         chat_mode=chat_mode,
         confirm_before_action=require_confirm,
     )
     # Keep the system prefix immutable so llama-server's KV cache stays hot across typed & spoken turns
-    if spoken and api_messages and api_messages[-1]["role"] == "user":
+    if api_messages and api_messages[-1]["role"] == "user":
         last_content = api_messages[-1]["content"]
-        cue = (
-            "\n[Voice turn (Plan mode): give a crisp 2-3 sentence spoken summary with your key idea "
-            "and 1-2 clarifying questions; put detailed steps in text.]"
-            if chat_mode == "plan"
-            else "\n[Voice turn: reply in 1-2 natural spoken sentences, short opening clause, no lists.]"
-        )
+        if spoken:
+            cue = (
+                "\n[Voice turn (Plan mode): lead with a crisp 2-3 sentence spoken summary and "
+                "1-2 clarifying questions; put detailed structured steps in text.]"
+                if chat_mode == "plan"
+                else "\n[Voice turn: reply in 1-3 natural spoken sentences, short opening clause, no lists.]"
+            )
+        else:
+            cue = (
+                "\n[Typed turn: match depth to the question — give thorough technical analysis, "
+                "concrete trade-offs, and clear structure where helpful, leading with a concise "
+                "opening sentence.]"
+            )
         if isinstance(last_content, str):
             api_messages[-1]["content"] = last_content + cue
     tool_schemas = (
@@ -249,6 +330,8 @@ async def stream_chat_turn(
                     "stream": True,
                     "stream_options": {"include_usage": True},
                 }
+                if resolved_effort:
+                    payload["chat_template_kwargs"] = {"reasoning_effort": resolved_effort}
                 if allow_tools:
                     payload["tools"] = tool_schemas
                     payload["tool_choice"] = "auto"
@@ -437,6 +520,7 @@ async def stream_chat_turn(
         elapsed_s = round(time.monotonic() - turn_started, 2)
         metrics = {
             "model_id": chosen_model,
+            "reasoning_effort": resolved_effort,
             "prompt_tokens": total_prompt_tokens,
             "completion_tokens": total_completion_tokens,
             "slot_context": slot_context,

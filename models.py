@@ -216,12 +216,15 @@ QWEN4_THINKING_SAMPLER = {
 
 
 def qwen4_35b(card: str, level: str) -> Model:
-    """Efforts are xhigh, high (the template's default), low, off. High carries no suffix.
+    """Efforts are xhigh, high (the template's default), low, off. High carries no suffix
+    and omits `setParams` so clients (e.g. J.A.R.V.I.S.) can vary `reasoning_effort`
+    per request without reloading the model, while clients omitting it still get `high`.
     Pinned to either card so SYCL0 can host J.A.R.V.I.S. while SYCL1 runs a coding agent."""
     suffix = "" if level == "high" else f"-{level}"
+    label_effort = "adaptive (default high)" if level == "high" else level
     return Model(
         id=f"qwen4-35b-c{card[-1]}{suffix}",
-        name=f"Qwen4-35B-A3B Q4_K_XL · Q8_0 engram · {card} · sparse attn · {level}",
+        name=f"Qwen4-35B-A3B Q4_K_XL · Q8_0 engram · {card} · sparse attn · {label_effort}",
         # Same architecture as Flash-Next, so its qwen4exp rules in `lai check`
         # apply (ubatch <= 2048, f16 KV, mmap).
         arch="qwen4exp",
@@ -254,7 +257,7 @@ def qwen4_35b(card: str, level: str) -> Model:
         ttl=3600,
         reasoning_field="reasoning_content",
         sampler=QWEN4_THINKING_SAMPLER,
-        request_params=effort(level),
+        request_params={} if level == "high" else effort(level),
         extra_args=[
             "-ot", r"per_layer_token_embd\.weight=CPU",
             # The vision encoder gives wrong colours on SYCL with b12973 (solid

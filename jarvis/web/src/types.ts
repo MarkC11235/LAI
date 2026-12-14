@@ -10,6 +10,21 @@ export type VoiceMode = "ptt" | "toggle";
 
 export type ChatMode = "plan" | "act";
 
+export type ReasoningEffort = "auto" | "off" | "low" | "high" | "xhigh";
+
+export type MemoryCategory = "general" | "preference" | "project" | "workflow" | "hardware";
+
+export interface MemoryItem {
+  id: string;
+  category: MemoryCategory | string;
+  key: string;
+  content: string;
+  project: string;
+  source: string;
+  created_at: number;
+  updated_at: number;
+}
+
 export type AgentNotifyMode = "vocal" | "quiet";
 
 export type OrchestratorMode = "supervised" | "autonomous";
@@ -94,6 +109,7 @@ export interface JarvisSettings {
   agent_notify_mode: AgentNotifyMode;
   orchestrator_mode?: OrchestratorMode;
   default_chat_mode?: ChatMode;
+  reasoning_effort?: ReasoningEffort;
   confirm_before_action?: boolean;
   system_prompt: string;
 }
@@ -209,6 +225,7 @@ export interface ToolCallRecord {
 
 export interface ChatMetrics {
   model_id: string;
+  reasoning_effort?: string | null;
   prompt_tokens: number;
   completion_tokens: number;
   slot_context: number;

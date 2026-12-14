@@ -417,6 +417,84 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "list_project_files",
+            "description": (
+                "List files and subdirectories inside a project (read-only, automatically skips "
+                ".git, node_modules, .venv, dist, and build noise). Use before read_project_file "
+                "when exploring a codebase."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "project": {
+                        "type": "string",
+                        "description": "Project folder name under projects_root (e.g. 'LAI').",
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Optional relative subdirectory inside the project.",
+                    },
+                    "glob": {
+                        "type": "string",
+                        "description": "Optional filename glob filter (e.g. '*.py' or '*.tsx').",
+                    },
+                    "max_depth": {
+                        "type": "integer",
+                        "description": "Directory traversal depth (default 3, max 6).",
+                    },
+                    "max_entries": {
+                        "type": "integer",
+                        "description": "Maximum entries to return (default 120, max 300).",
+                    },
+                },
+                "required": ["project"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_project_code",
+            "description": (
+                "Search across files inside a project directory using regex or literal text "
+                "(read-only). Use to locate functions, symbols, config keys, or error messages "
+                "before reading specific files."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "project": {
+                        "type": "string",
+                        "description": "Project folder name under projects_root (e.g. 'LAI').",
+                    },
+                    "query": {
+                        "type": "string",
+                        "description": "Regex or literal text pattern to search for.",
+                    },
+                    "path": {
+                        "type": "string",
+                        "description": "Optional relative subdirectory or file to restrict the search.",
+                    },
+                    "glob": {
+                        "type": "string",
+                        "description": "Optional filename glob filter (e.g. '*.py').",
+                    },
+                    "case_sensitive": {
+                        "type": "boolean",
+                        "description": "Case-sensitive search (default false).",
+                    },
+                    "max_matches": {
+                        "type": "integer",
+                        "description": "Maximum matching lines to return (default 40, max 100).",
+                    },
+                },
+                "required": ["project", "query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "read_project_file",
             "description": (
                 "Read a file inside a project directory (read-only) to answer follow-up questions about "
@@ -852,6 +930,71 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
                     },
                 },
                 "required": ["title", "goal", "steps"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_memories",
+            "description": (
+                "Search or list durable cross-session memories (user preferences, hardware/project "
+                "facts, workflow rules)."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "category": {
+                        "type": "string",
+                        "enum": ["general", "preference", "project", "workflow", "hardware"],
+                    },
+                    "project": {"type": "string", "description": "Optional project filter."},
+                    "query": {"type": "string", "description": "Optional keyword search."},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_memory",
+            "description": (
+                "Save or update a durable cross-session memory (user preference, workflow rule, "
+                "architecture decision, or hardware detail). Use a short stable `key` so updates "
+                "overwrite cleanly instead of duplicating. Never store secrets or one-off chatter."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "content": {"type": "string", "description": "Concise durable fact or preference."},
+                    "category": {
+                        "type": "string",
+                        "enum": ["general", "preference", "project", "workflow", "hardware"],
+                    },
+                    "key": {
+                        "type": "string",
+                        "description": "Optional short unique slug (e.g. 'tts_engine', 'coding_style').",
+                    },
+                    "project": {
+                        "type": "string",
+                        "description": "Optional repo/project name this memory applies to.",
+                    },
+                },
+                "required": ["content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_memory",
+            "description": "Delete an outdated or unwanted memory by memory_id.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "memory_id": {"type": "string"},
+                },
+                "required": ["memory_id"],
             },
         },
     },

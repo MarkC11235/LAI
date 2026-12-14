@@ -8,11 +8,13 @@ import type {
   JarvisSettings,
   MediaJob,
   MediaKind,
+  MemoryItem,
   Mission,
   MissionNote,
   MissionStatusResponse,
   PendingAction,
   ProjectEntry,
+  ReasoningEffort,
   RegistryModel,
   SwapActivityResponse,
   TelemetrySnapshot,
@@ -120,6 +122,19 @@ export const api = {
     req<{ ok: boolean; action: PendingAction }>(`/api/actions/${encodeURIComponent(id)}/reject`, {
       method: "POST",
     }),
+
+  listMemories: (params?: { category?: string; project?: string; q?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.category) qs.set("category", params.category);
+    if (params?.project) qs.set("project", params.project);
+    if (params?.q) qs.set("q", params.q);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return req<MemoryItem[]>(`/api/memories${suffix}`);
+  },
+  createMemory: (body: { content: string; category?: string; key?: string; project?: string }) =>
+    req<MemoryItem>("/api/memories", { method: "POST", body: JSON.stringify(body) }),
+  deleteMemory: (id: string) =>
+    req<{ ok: boolean }>(`/api/memories/${encodeURIComponent(id)}`, { method: "DELETE" }),
 
   transcribe: async (
     blob: Blob,
@@ -368,6 +383,7 @@ export function openEventStream(path: string, onEvent: (event: string, data: unk
     "message_added",
     "action_proposed",
     "action_updated",
+    "memories_updated",
     "error",
   ]) {
     bind(name);
@@ -381,6 +397,7 @@ export async function streamChat(
     message: string;
     model_id?: string;
     mode?: ChatMode;
+    reasoning_effort?: ReasoningEffort;
     confirm_before_action?: boolean;
     images?: string[];
     enable_tools?: boolean;

@@ -122,10 +122,25 @@ class ChatRequest(BaseModel):
     message: str
     model_id: str | None = None
     mode: str | None = None
+    reasoning_effort: str | None = None
     confirm_before_action: bool | None = None
     images: list[str] = []
     enable_tools: bool = True
     spoken: bool = False
+
+
+class CreateMemoryRequest(BaseModel):
+    content: str
+    category: str = "general"
+    key: str = ""
+    project: str = ""
+
+
+class UpdateMemoryRequest(BaseModel):
+    content: str | None = None
+    category: str | None = None
+    key: str | None = None
+    project: str | None = None
 
 
 class TTSRequest(BaseModel):
@@ -629,6 +644,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             user_text=body.message,
             model_id=body.model_id,
             mode=body.mode,
+            reasoning_effort=body.reasoning_effort,
             confirm_before_action=body.confirm_before_action,
             images=body.images,
             enable_tools=body.enable_tools,
@@ -636,6 +652,53 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             publish=hub.publish,
         )
         return StreamingResponse(gen, media_type="text/event-stream")
+
+    # --- Long-Term Memories ---------------------------------------------------
+
+    @app.get("/api/memories")
+    async def api_list_memories(
+        category: str | None = None,
+        project: str | None = None,
+        q: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return db.list_memories(category=category, project=project, query=q)
+
+    @app.post("/api/memories")
+    async def api_create_memory(body: CreateMemoryRequest) -> dict[str, Any]:
+        if not body.content.strip():
+            raise HTTPException(status_code=400, detail="content is required")
+        created = db.upsert_memory(
+            content=body.content,
+            category=body.category,
+            key=body.key,
+            project=body.project,
+            source="user",
+        )
+        hub.publish("memories_updated", {"action": "saved", "memory": created})
+        return created
+
+    @app.patch("/api/memories/{memory_id}")
+    async def api_update_memory(memory_id: str, body: UpdateMemoryRequest) -> dict[str, Any]:
+        existing = db.get_memory(memory_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Memory not found")
+        updated = db.upsert_memory(
+            memory_id=memory_id,
+            content=body.content if body.content is not None else str(existing["content"]),
+            category=body.category if body.category is not None else str(existing["category"]),
+            key=body.key if body.key is not None else str(existing["key"]),
+            project=body.project if body.project is not None else str(existing["project"]),
+            source=str(existing.get("source") or "user"),
+        )
+        hub.publish("memories_updated", {"action": "updated", "memory": updated})
+        return updated
+
+    @app.delete("/api/memories/{memory_id}")
+    async def api_delete_memory(memory_id: str) -> dict[str, Any]:
+        if not db.delete_memory(memory_id):
+            raise HTTPException(status_code=404, detail="Memory not found")
+        hub.publish("memories_updated", {"action": "deleted", "id": memory_id})
+        return {"ok": True}
 
     # --- Pending Action Confirmations (Always Confirm / Plan Proposals) -------
 

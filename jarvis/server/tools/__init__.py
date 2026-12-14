@@ -44,6 +44,8 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset({
     "inspect_worktree_diff",
     "get_mission_status",
     "list_projects",
+    "list_project_files",
+    "search_project_code",
     "read_project_file",
     "inspect_project_git",
     "web_search",
@@ -55,6 +57,8 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset({
     "list_media_jobs",
     "get_system_status",
     "propose_plan",
+    "list_memories",
+    "save_memory",
 })
 
 _READ_ONLY_MCPO_PREFIXES = ("searxng_", "ldr_")
@@ -109,6 +113,8 @@ def describe_action(name: str, args: dict[str, Any]) -> str:
         return f"Load model {args.get('model_id') or ''}".strip()
     if name == "unload_model":
         return f"Unload model {args.get('model_id') or 'all'}".strip()
+    if name == "delete_memory":
+        return f"Delete memory {args.get('memory_id') or ''}".strip()
     return f"Run tool {name}"
 
 
@@ -291,6 +297,14 @@ class ToolRuntime:
                     "projects_root": settings["projects_root"],
                     "projects": self.opencode.list_projects(str(settings["projects_root"])),
                 }
+            if name == "list_project_files":
+                return await asyncio.to_thread(
+                    project.list_project_files, self.db, self.opencode, arguments,
+                )
+            if name == "search_project_code":
+                return await asyncio.to_thread(
+                    project.search_project_code, self.db, self.opencode, arguments,
+                )
             if name == "read_project_file":
                 return await asyncio.to_thread(project.read_project_file, self.db, self.opencode, arguments)
             if name == "inspect_project_git":
@@ -337,6 +351,34 @@ class ToolRuntime:
                 return await self._tool_unload_model(arguments)
             if name == "propose_plan":
                 return self._tool_propose_plan(arguments, thread_id=thread_id)
+            if name == "list_memories":
+                items = self.db.list_memories(
+                    category=arguments.get("category"),
+                    project=arguments.get("project"),
+                    query=arguments.get("query"),
+                )
+                return {"ok": True, "count": len(items), "memories": items}
+            if name == "save_memory":
+                saved = self.db.upsert_memory(
+                    content=str(arguments.get("content", "")),
+                    category=str(arguments.get("category") or "general"),
+                    key=str(arguments.get("key") or ""),
+                    project=str(arguments.get("project") or ""),
+                    source="jarvis",
+                )
+                if self.publish:
+                    self.publish("memories_updated", {"action": "saved", "memory": saved})
+                return {"ok": True, "memory": saved}
+            if name == "delete_memory":
+                mid = str(arguments.get("memory_id") or "").strip()
+                if not mid:
+                    raise ValueError("memory_id is required")
+                deleted = self.db.delete_memory(mid)
+                if not deleted:
+                    return {"ok": False, "error": f"Memory '{mid}' not found"}
+                if self.publish:
+                    self.publish("memories_updated", {"action": "deleted", "id": mid})
+                return {"ok": True, "deleted": mid}
             if name in self._mcpo_map:
                 return await mcpo.execute_mcpo(self.config.mcpo_url, self._mcpo_map[name], arguments)
             return {"error": f"Unknown tool: {name}"}
