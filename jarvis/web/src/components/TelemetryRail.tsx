@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Activity, Cpu, Power, RefreshCw, Server, Trash2 } from "lucide-react";
+import { Activity, ChevronDown, ChevronRight, Cpu, Maximize2, Power, RefreshCw, Server, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { buildCoreSwarmNodes, JarvisCore } from "../core/JarvisCore";
 import { groupModelsByTarget, resolveEffectiveTargetModels } from "../utils/targets";
@@ -33,6 +33,7 @@ interface TelemetryRailProps {
   onStartMic: () => void;
   onStopMic: () => void;
   onToggleMic: () => void;
+  onOpenVoiceFocus: () => void;
   onAssignJarvis: (id: string) => void;
   onAssignAgent: (id: string) => void;
   onAssignTargetAgent: (targetId: string, modelId: string) => void;
@@ -76,6 +77,7 @@ export function TelemetryRail({
   onStartMic,
   onStopMic,
   onToggleMic,
+  onOpenVoiceFocus,
   onAssignJarvis,
   onAssignAgent,
   onAssignTargetAgent,
@@ -84,6 +86,9 @@ export function TelemetryRail({
 }: TelemetryRailProps) {
   const [busyModels, setBusyModels] = useState<Record<string, boolean>>({});
   const [busyServices, setBusyServices] = useState<Record<string, boolean>>({});
+  const [sensorsExpanded, setSensorsExpanded] = useState(false);
+  const [modelsOpen, setModelsOpen] = useState(false);
+  const [servicesOpen, setServicesOpen] = useState(false);
 
   const gpus = telemetry?.gpus ?? [];
   const peers = telemetry?.peers ?? [];
@@ -96,6 +101,7 @@ export function TelemetryRail({
   const targetGroups = groupModelsByTarget(models, peers);
   const effectiveTargets = resolveEffectiveTargetModels(settings, models);
   const localServices = (telemetry?.services ?? []).filter((svc) => !svc.name.startsWith("peer:"));
+  const upServiceCount = localServices.filter((svc) => svc.up).length;
 
   const setModelBusy = (key: string, val: boolean) => {
     setBusyModels((prev) => {
@@ -199,7 +205,18 @@ export function TelemetryRail({
       <div className="hud-card" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
         <div className="hud-label" style={{ width: "100%", marginBottom: 0 }}>
           <span>J.A.R.V.I.S. CORE</span>
-          <span className={`pill ${statePillClass}`}>{coreState}</span>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <span className={`pill ${statePillClass}`}>{coreState}</span>
+            <button
+              type="button"
+              className="btn ghost sm"
+              style={{ padding: "2px 6px" }}
+              onClick={onOpenVoiceFocus}
+              title="Expand full-screen Voice HUD (Alt+V)"
+            >
+              <Maximize2 size={12} />
+            </button>
+          </div>
         </div>
         <JarvisCore
           state={coreState}
@@ -207,7 +224,7 @@ export function TelemetryRail({
           getSpectrum={getSpectrum}
           gpus={gpus}
           swarmNodes={swarmNodes}
-          size={172}
+          size={156}
           {...coreHandlers}
         />
         <div
@@ -227,19 +244,30 @@ export function TelemetryRail({
       <div className="hud-card">
         <div className="hud-label">
           <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            <Cpu size={12} /> DUAL ARC PRO B70 GPUs
+            <Cpu size={12} /> GPUs &amp; PEERS
           </span>
-          {loaded.size > 0 && (
+          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
             <button
               type="button"
               className="btn ghost sm"
-              onClick={() => void handleUnload()}
-              disabled={Boolean(busyModels.__all__)}
-              title="Unload all models to free VRAM"
+              style={{ padding: "1px 5px", fontSize: 9.5 }}
+              onClick={() => setSensorsExpanded((v) => !v)}
+              title="Toggle detailed GPU & CPU sensor readouts"
             >
-              <Trash2 size={11} /> {busyModels.__all__ ? "Freeing..." : "Free All"}
+              {sensorsExpanded ? "Less" : "Sensors"}
             </button>
-          )}
+            {loaded.size > 0 && (
+              <button
+                type="button"
+                className="btn ghost sm"
+                onClick={() => void handleUnload()}
+                disabled={Boolean(busyModels.__all__)}
+                title="Unload all models to free VRAM"
+              >
+                <Trash2 size={11} /> {busyModels.__all__ ? "..." : "Free"}
+              </button>
+            )}
+          </div>
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
@@ -313,27 +341,35 @@ export function TelemetryRail({
                   )}
                 </div>
 
-                <div className="telemetry-grid">
-                  <div className="telemetry-cell">
-                    <span>Core Temp</span>
-                    <strong>{gpu.pkg_temp_c !== null ? `${gpu.pkg_temp_c}°C` : "--"}</strong>
+                {sensorsExpanded ? (
+                  <div className="telemetry-grid">
+                    <div className="telemetry-cell">
+                      <span>Core Temp</span>
+                      <strong>{gpu.pkg_temp_c !== null ? `${gpu.pkg_temp_c}°C` : "--"}</strong>
+                    </div>
+                    <div className="telemetry-cell">
+                      <span>VRAM Temp</span>
+                      <strong>{gpu.vram_temp_c !== null ? `${gpu.vram_temp_c}°C` : "--"}</strong>
+                    </div>
+                    <div className="telemetry-cell">
+                      <span>Board Power</span>
+                      <strong>{gpu.power_w !== null ? `${gpu.power_w} W` : "--"}</strong>
+                    </div>
+                    <div className="telemetry-cell">
+                      <span>Fan / Clock</span>
+                      <strong>
+                        {gpu.fan_rpm !== null ? `${gpu.fan_rpm} RPM` : "--"}
+                        {gpu.freq_mhz !== null ? ` · ${gpu.freq_mhz}MHz` : ""}
+                      </strong>
+                    </div>
                   </div>
-                  <div className="telemetry-cell">
-                    <span>VRAM Temp</span>
-                    <strong>{gpu.vram_temp_c !== null ? `${gpu.vram_temp_c}°C` : "--"}</strong>
+                ) : (
+                  <div className="gpu-stats" style={{ justifyContent: "space-between", fontSize: 9.5 }}>
+                    <span>{gpu.pkg_temp_c !== null ? `${gpu.pkg_temp_c}°C` : "--"}</span>
+                    <span>{gpu.power_w !== null ? `${gpu.power_w}W` : "--"}</span>
+                    <span>{gpu.freq_mhz !== null ? `${gpu.freq_mhz}MHz` : "--"}</span>
                   </div>
-                  <div className="telemetry-cell">
-                    <span>Board Power</span>
-                    <strong>{gpu.power_w !== null ? `${gpu.power_w} W` : "--"}</strong>
-                  </div>
-                  <div className="telemetry-cell">
-                    <span>Fan / Clock</span>
-                    <strong>
-                      {gpu.fan_rpm !== null ? `${gpu.fan_rpm} RPM` : "--"}
-                      {gpu.freq_mhz !== null ? ` · ${gpu.freq_mhz}MHz` : ""}
-                    </strong>
-                  </div>
-                </div>
+                )}
               </div>
             );
           })}
@@ -444,35 +480,44 @@ export function TelemetryRail({
               />
             </div>
 
-            <div className="telemetry-grid">
-              <div className="telemetry-cell">
-                <span>Package Temp</span>
-                <strong>
-                  {telemetry.host.cpu_temp_c !== null ? `${telemetry.host.cpu_temp_c}°C` : "--"}
-                </strong>
+            {sensorsExpanded && (
+              <div className="telemetry-grid">
+                <div className="telemetry-cell">
+                  <span>Package Temp</span>
+                  <strong>
+                    {telemetry.host.cpu_temp_c !== null ? `${telemetry.host.cpu_temp_c}°C` : "--"}
+                  </strong>
+                </div>
+                <div className="telemetry-cell">
+                  <span>Clock Speed</span>
+                  <strong>
+                    {telemetry.host.cpu_ghz !== null ? `${telemetry.host.cpu_ghz} GHz` : "--"}
+                    {telemetry.host.cpu_max_ghz !== null ? ` / ${telemetry.host.cpu_max_ghz}` : ""}
+                  </strong>
+                </div>
+                <div className="telemetry-cell">
+                  <span>CCD1 / CCD2</span>
+                  <strong>
+                    {telemetry.host.ccd1_temp_c !== null ? `${telemetry.host.ccd1_temp_c}°` : "--"}
+                    {" / "}
+                    {telemetry.host.ccd2_temp_c !== null ? `${telemetry.host.ccd2_temp_c}°` : "--"}
+                  </strong>
+                </div>
+                <div className="telemetry-cell">
+                  <span>Load Avg</span>
+                  <strong>
+                    {telemetry.host.load_1m ?? "--"} · {telemetry.host.load_5m ?? "--"}
+                  </strong>
+                </div>
               </div>
-              <div className="telemetry-cell">
-                <span>Clock Speed</span>
-                <strong>
-                  {telemetry.host.cpu_ghz !== null ? `${telemetry.host.cpu_ghz} GHz` : "--"}
-                  {telemetry.host.cpu_max_ghz !== null ? ` / ${telemetry.host.cpu_max_ghz}` : ""}
-                </strong>
+            )}
+            {!sensorsExpanded && (
+              <div className="gpu-stats" style={{ justifyContent: "space-between", fontSize: 9.5 }}>
+                <span>{telemetry.host.cpu_temp_c !== null ? `${telemetry.host.cpu_temp_c}°C` : "--"}</span>
+                <span>{telemetry.host.cpu_ghz !== null ? `${telemetry.host.cpu_ghz} GHz` : "--"}</span>
+                <span>load {telemetry.host.load_1m ?? "--"}</span>
               </div>
-              <div className="telemetry-cell">
-                <span>CCD1 / CCD2</span>
-                <strong>
-                  {telemetry.host.ccd1_temp_c !== null ? `${telemetry.host.ccd1_temp_c}°` : "--"}
-                  {" / "}
-                  {telemetry.host.ccd2_temp_c !== null ? `${telemetry.host.ccd2_temp_c}°` : "--"}
-                </strong>
-              </div>
-              <div className="telemetry-cell">
-                <span>Load Avg</span>
-                <strong>
-                  {telemetry.host.load_1m ?? "--"} · {telemetry.host.load_5m ?? "--"}
-                </strong>
-              </div>
-            </div>
+            )}
 
             <div style={{ marginTop: 4 }}>
               <div style={{ display: "flex", justifyContent: "space-between", fontFamily: "var(--font-mono)", fontSize: 10, marginBottom: 4 }}>
@@ -516,13 +561,24 @@ export function TelemetryRail({
         </div>
       )}
 
-      {/* Per-Machine Model Assignment — controls J.A.R.V.I.S. and per-machine Coding Agent models */}
+      {/* Per-Machine Model Assignment — collapsed by default (full view in Systems tab) */}
       <div className="hud-card">
-        <div className="hud-label">
-          <span>ACTIVE MODEL ASSIGNMENT</span>
-          <span style={{ fontSize: 9, color: "var(--text-dim)" }}>By machine</span>
-        </div>
+        <button
+          type="button"
+          className="rail-accordion-trigger"
+          onClick={() => setModelsOpen((v) => !v)}
+        >
+          <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
+            {modelsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            MODEL ASSIGNMENT
+          </span>
+          <span className="pill muted" style={{ fontSize: 9 }}>
+            {loaded.size} loaded
+          </span>
+        </button>
 
+        {modelsOpen && (
+        <div style={{ marginTop: 10 }}>
         <div className="telemetry-grid" style={{ marginBottom: 8 }}>
           <div className="telemetry-cell">
             <span style={{ color: "var(--cyan)" }}>J.A.R.V.I.S.</span>
@@ -772,15 +828,27 @@ export function TelemetryRail({
             </div>
           );
         })}
+        </div>
+        )}
       </div>
 
-      {/* LAI Stack Services */}
+      {/* LAI Stack Services — collapsed by default */}
       <div className="hud-card">
-        <div className="hud-label">
-          <span>LOCAL STACK SERVICES</span>
-          <span style={{ fontSize: 9, color: "var(--text-dim)" }}>Click to toggle</span>
-        </div>
-        <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+        <button
+          type="button"
+          className="rail-accordion-trigger"
+          onClick={() => setServicesOpen((v) => !v)}
+        >
+          <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
+            {servicesOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            STACK SERVICES
+          </span>
+          <span className={`pill ${upServiceCount === localServices.length && localServices.length > 0 ? "emerald" : "muted"}`} style={{ fontSize: 9 }}>
+            {upServiceCount}/{localServices.length} up
+          </span>
+        </button>
+        {servicesOpen && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 5, marginTop: 10 }}>
           {localServices.map((svc) => {
             const meta = SERVICE_META[svc.name] ?? { label: svc.name, port: "" };
             return (
@@ -844,6 +912,7 @@ export function TelemetryRail({
             );
           })}
         </div>
+        )}
       </div>
     </aside>
   );

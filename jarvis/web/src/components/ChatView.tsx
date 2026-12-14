@@ -1,7 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Bell,
-  BellOff,
   Check,
   Code2,
   ImagePlus,
@@ -321,82 +319,9 @@ export function ChatView({
             {activeModel?.device === "ALL" && (
               <span className="pill crimson desktop-only">DUAL-CARD · EVICTS SYCL0+1</span>
             )}
-            {activeModel && activeModel.device !== "ALL" && (
-              <span className="pill muted desktop-only">
-                {activeModel.device} · {(activeModel.slot_context / 1024).toFixed(0)}k CTX
-              </span>
-            )}
-            {supportsDynamicEffort && (
-              <select
-                className="select desktop-only"
-                style={{ width: "auto", padding: "3px 8px", fontSize: 10.5, fontFamily: "var(--font-mono)" }}
-                value={settings.reasoning_effort ?? "auto"}
-                onChange={(e) => onChangeReasoningEffort(e.target.value as ReasoningEffort)}
-                title="Per-turn reasoning effort (zero model reload)"
-              >
-                <option value="auto">THINK: AUTO</option>
-                <option value="high">THINK: HIGH</option>
-                <option value="xhigh">THINK: XHIGH</option>
-                <option value="low">THINK: LOW</option>
-                <option value="off">THINK: OFF</option>
-              </select>
-            )}
           </div>
 
           <div className="chat-header-controls">
-            <div className="voice-mode-group" title="Interaction Mode (Alt+P): Plan (read-only) vs Act">
-              {(["plan", "act"] as ChatMode[]).map((m) => (
-                <button
-                  type="button"
-                  key={m}
-                  className={`voice-mode-btn ${chatMode === m ? "active" : ""}`}
-                  onClick={() => onChangeChatMode(m)}
-                >
-                  {m === "plan" ? "PLAN" : "ACT"}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              className={`btn sm ${confirmBeforeAction ? "amber" : "ghost"}`}
-              onClick={onToggleConfirmBeforeAction}
-              title={
-                confirmBeforeAction
-                  ? "Always Confirm: ON — J.A.R.V.I.S. asks for approval before executing actions (click to disable)"
-                  : "Always Confirm: OFF — J.A.R.V.I.S. executes actions directly in Act mode (click to enable)"
-              }
-            >
-              {confirmBeforeAction ? <ShieldCheck size={13} /> : <ShieldOff size={13} />}
-              <span className="desktop-only" style={{ fontSize: 10 }}>
-                {confirmBeforeAction ? "Confirm" : "Auto"}
-              </span>
-            </button>
-            <div className="voice-mode-group" title="Voice Input Mode">
-              {(["ptt", "toggle"] as VoiceMode[]).map((m) => (
-                <button
-                  key={m}
-                  className={`voice-mode-btn ${settings.voice_mode === m ? "active" : ""}`}
-                  onClick={() => onChangeVoiceMode(m)}
-                >
-                  {m === "ptt" ? "PTT" : "TOGGLE"}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              className={`btn sm ${settings.agent_notify_mode === "quiet" ? "ghost" : "amber"}`}
-              onClick={onToggleAgentNotifyMode}
-              title={
-                settings.agent_notify_mode === "quiet"
-                  ? "Coding Agent Alerts: QUIET (chat & toast only — click for Vocal)"
-                  : "Coding Agent Alerts: VOCAL (J.A.R.V.I.S. speaks debriefs aloud — click for Quiet)"
-              }
-            >
-              {settings.agent_notify_mode === "quiet" ? <BellOff size={13} /> : <Bell size={13} />}
-              <span className="desktop-only" style={{ fontSize: 10 }}>
-                {settings.agent_notify_mode === "quiet" ? "Quiet" : "Vocal"}
-              </span>
-            </button>
             <button
               type="button"
               className={`btn sm ${settings.tts_enabled ? "" : "ghost"}`}
@@ -407,11 +332,11 @@ export function ChatView({
             </button>
             <button
               type="button"
-              className="btn sm primary"
+              className="btn sm ghost mobile-only"
               onClick={onOpenVoiceFocus}
-              title="Toggle full-screen J.A.R.V.I.S. Voice HUD (Alt+V)"
+              title="Expand Voice HUD (Alt+V)"
             >
-              <Maximize2 size={13} /> <span className="voice-hud-label">Voice HUD</span>
+              <Maximize2 size={14} />
             </button>
           </div>
         </div>
@@ -711,6 +636,51 @@ export function ChatView({
                   <Send size={14} />
                 </button>
               )}
+            </div>
+
+            <div className="composer-toolbar">
+              <div className="composer-toolbar-left">
+                <div className="voice-mode-group" title="Interaction Mode (Alt+P): Plan (read-only) vs Act">
+                  {(["plan", "act"] as ChatMode[]).map((m) => (
+                    <button
+                      type="button"
+                      key={m}
+                      className={`voice-mode-btn ${chatMode === m ? "active" : ""}`}
+                      onClick={() => onChangeChatMode(m)}
+                    >
+                      {m === "plan" ? "PLAN" : "ACT"}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className={`btn sm ${confirmBeforeAction ? "amber" : "ghost"}`}
+                  onClick={onToggleConfirmBeforeAction}
+                  title={
+                    confirmBeforeAction
+                      ? "Always Confirm: ON — asks before executing actions"
+                      : "Always Confirm: OFF — executes actions directly in Act mode"
+                  }
+                >
+                  {confirmBeforeAction ? <ShieldCheck size={12} /> : <ShieldOff size={12} />}
+                  <span style={{ fontSize: 10 }}>{confirmBeforeAction ? "Confirm" : "Auto"}</span>
+                </button>
+                {supportsDynamicEffort && (
+                  <select
+                    className="composer-effort-select"
+                    value={settings.reasoning_effort ?? "auto"}
+                    onChange={(e) => onChangeReasoningEffort(e.target.value as ReasoningEffort)}
+                    title="Per-turn reasoning effort (zero model reload)"
+                  >
+                    <option value="auto">Think: Auto</option>
+                    <option value="high">Think: High</option>
+                    <option value="xhigh">Think: XHigh</option>
+                    <option value="low">Think: Low</option>
+                    <option value="off">Think: Off</option>
+                  </select>
+                )}
+              </div>
+              <span className="composer-hint desktop-only">Alt+P mode · Ctrl+K commands</span>
             </div>
           </div>
         </div>

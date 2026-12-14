@@ -971,9 +971,6 @@ export function App() {
             <span className={`hud-dot ${coreState === "alert" ? "crimson" : coreState === "thinking" ? "amber" : ""}`} />
             J.A.R.V.I.S.
           </div>
-          <span className="pill muted" style={{ display: "inline-flex" }}>
-            {activeTab.toUpperCase()}
-          </span>
         </div>
 
         <div className="hud-drag-spacer" />
@@ -1054,11 +1051,6 @@ export function App() {
           <button type="button" className={`nav-btn ${activeTab === "systems" ? "active" : ""}`} onClick={() => switchTab("systems")} title="Systems · llama-swap Run History & Token Stats (Ctrl+6)">
             <Activity size={18} />
             <span>Systems</span>
-          </button>
-          <div className="nav-spacer" />
-          <button type="button" className="nav-btn" onClick={() => setSettingsOpen(true)} title="Settings">
-            <Settings size={17} />
-            <span>Cfg</span>
           </button>
         </nav>
 
@@ -1238,6 +1230,12 @@ export function App() {
             onStartMic={() => void voiceRef.current?.startListening()}
             onStopMic={() => void voiceRef.current?.stopRecordingAndTranscribe()}
             onToggleMic={() => void voiceRef.current?.toggleListening()}
+            onOpenVoiceFocus={() => {
+              setMobileRailOpen(false);
+              setMobileThreadsOpen(false);
+              setActiveTab("jarvis");
+              setVoiceFocus(true);
+            }}
             onAssignJarvis={(id) => void handleAssignJarvisModel(id)}
             onAssignAgent={(id) => void handleAssignAgentModel(id)}
             onAssignTargetAgent={(target, id) => void handleAssignTargetAgentModel(target, id)}

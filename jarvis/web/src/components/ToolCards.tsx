@@ -70,6 +70,55 @@ export function ToolHoloCard({
   const mediaKind = res.kind === "video" ? "video" : "image";
   const mediaJobId = typeof res.job_id === "string" ? res.job_id : typeof res.id === "string" && isMedia ? res.id : null;
   const argKeys = Object.keys(tool.arguments || {});
+  const isCompactReadOnly =
+    !tool.pending &&
+    !res.error &&
+    !isPlan &&
+    !isAwaitingConfirm &&
+    !sessionId &&
+    !mediaFileUrl &&
+    !(isMedia && mediaJobId);
+
+  if (isCompactReadOnly) {
+    const hint =
+      typeof tool.arguments?.path === "string"
+        ? tool.arguments.path
+        : typeof tool.arguments?.query === "string"
+          ? `"${tool.arguments.query}"`
+          : typeof tool.arguments?.project === "string"
+            ? tool.arguments.project
+            : typeof tool.arguments?.location === "string"
+              ? tool.arguments.location
+              : "";
+    const countNote =
+      typeof res.count === "number" ? ` · ${res.count} hit${res.count === 1 ? "" : "s"}` : "";
+    return (
+      <div className="tool-chip">
+        <button
+          type="button"
+          className="tool-chip-trigger"
+          onClick={() => setOpen((v) => !v)}
+        >
+          <span style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+            <Check size={11} style={{ color: "var(--emerald)", flexShrink: 0 }} />
+            <span style={{ color: "var(--cyan)" }}>{tool.name}</span>
+            {hint && (
+              <span style={{ color: "var(--text-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {hint}
+                {countNote}
+              </span>
+            )}
+          </span>
+          {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        </button>
+        {open && (
+          <pre className="tool-holo-pre">
+            {JSON.stringify({ args: tool.arguments, result: tool.result ?? "(pending)" }, null, 2)}
+          </pre>
+        )}
+      </div>
+    );
+  }
 
   const statusPillClass = tool.pending
     ? "amber"

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, type PointerEventHandler } from "react";
-import { Bell, BellOff, Check, Mic, MicOff, Plus, ShieldCheck, ShieldOff, X } from "lucide-react";
+import { Check, Mic, MicOff, Plus, ShieldCheck, ShieldOff, X } from "lucide-react";
 import { buildCoreSwarmNodes, JarvisCore } from "../core/JarvisCore";
 import { renderSafeMarkdown } from "../utils/markdown";
 import { ActiveAgentsStrip } from "./ActiveAgentsStrip";
@@ -117,8 +117,7 @@ export function VoiceFocusHud({
           <span className="pill">
             {coreState.toUpperCase()} · {settings.voice_mode.toUpperCase()}
           </span>
-          <span className="pill muted desktop-only">JARVIS: {activeModelId}</span>
-          <span className="pill amber desktop-only">AGENT: {settings.default_coding_model}</span>
+          <span className="pill muted desktop-only">{activeModelId}</span>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <div className="voice-mode-group" title="Interaction Mode (Alt+P)">
@@ -139,21 +138,12 @@ export function VoiceFocusHud({
             onClick={onToggleConfirmBeforeAction}
             title={
               confirmBeforeAction
-                ? "Always Confirm: ON — J.A.R.V.I.S. asks before running actions"
-                : "Always Confirm: OFF — J.A.R.V.I.S. executes actions directly in Act mode"
+                ? "Always Confirm: ON — asks before running actions"
+                : "Always Confirm: OFF — executes actions directly in Act mode"
             }
           >
             {confirmBeforeAction ? <ShieldCheck size={13} /> : <ShieldOff size={13} />}
-            {confirmBeforeAction ? "Confirm: ON" : "Confirm: OFF"}
-          </button>
-          <button
-            type="button"
-            className={`btn sm ${settings.agent_notify_mode === "quiet" ? "ghost" : "amber"}`}
-            onClick={onToggleAgentNotifyMode}
-            title="Toggle Vocal vs Quiet coding-agent completion alerts"
-          >
-            {settings.agent_notify_mode === "quiet" ? <BellOff size={13} /> : <Bell size={13} />}
-            {settings.agent_notify_mode === "quiet" ? "Alerts: Quiet" : "Alerts: Vocal"}
+            {confirmBeforeAction ? "Confirm" : "Auto"}
           </button>
           <button
             type="button"
@@ -161,7 +151,7 @@ export function VoiceFocusHud({
             onClick={onClose}
             title="Exit Voice HUD (Alt+V or Esc)"
           >
-            <X size={14} /> Exit Voice HUD
+            <X size={14} /> Exit
           </button>
         </div>
       </div>
