@@ -371,7 +371,10 @@ def foreground_argv(app: App, model: Model, port: int) -> list[str]:
     if weights is None:
         raise LaiError(f"no file matches {app.registry.settings.model_dir / model.weights}")
     mmproj = app.host.find(model.mmproj) if model.mmproj else None
-    groups = render.llama_server_args(model, app.registry.settings, weights, mmproj)
+    ple = app.host.find(model.ple) if model.ple else None
+    if model.ple and ple is None:
+        raise LaiError(f"no file matches {app.registry.settings.model_dir / model.ple}")
+    groups = render.llama_server_args(model, app.registry.settings, weights, mmproj, ple)
     return [str(wrapper)] + [token.replace("${PORT}", str(port)) for group in groups for token in group]
 
 

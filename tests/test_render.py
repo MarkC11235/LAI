@@ -96,7 +96,7 @@ def test_swap_entry_carries_model_env_only_when_set(host_for):
 
 def test_swap_config_parses_and_carries_capabilities(host_for):
     registry = make_registry(
-        make_model(id="a", vision=True, mmproj="a/p.gguf", parallel=2, ttl=60,
+        make_model(id="a", vision=True, mmproj="a/p.gguf", ple="a/engram-q8.gguf_file", parallel=2, ttl=60,
                    request_params={"chat_template_kwargs": {"reasoning_effort": "low"}}),
         make_model(id="b", enabled=False),
     )
@@ -109,6 +109,7 @@ def test_swap_config_parses_and_carries_capabilities(host_for):
     assert entry["ttl"] == 60
     assert entry["setParams"] == {"chat_template_kwargs": {"reasoning_effort": "low"}}
     assert "--mmproj /models/a/p.gguf" in entry["cmd"]
+    assert "--ple /models/a/engram-q8.gguf_file" in entry["cmd"]
 
 
 def test_coresidency_matrix_pairs_one_model_per_card():

@@ -66,7 +66,7 @@ class Settings:
     (e.g. /opt/intel/oneapi/setvars.sh); leave None for builds that need no
     toolchain environment, such as CUDA or CPU."""
     model_dir: Path = HOME / "models"
-    """Root that `Model.weights` and `Model.mmproj` are relative to."""
+    """Root that `Model.weights`, `Model.mmproj`, and `Model.ple` are relative to."""
 
     # --- proxy (llama-swap) ---------------------------------------------------
     listen_host: str = "127.0.0.1"
@@ -162,6 +162,10 @@ class Model:
     batch: int = 4096  # -b
     parallel: int = 1  # --parallel; slots share `context` equally
     mmproj: str | None = None  # --mmproj, relative to Settings.model_dir
+    ple: str | None = None
+    """--ple, relative to Settings.model_dir. Extra per-layer n-gram embedding (engram)
+    GGUF shard (e.g. Qwen4's `engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file`); overrides
+    the bundled shard 2 when present (llama.cpp #31185 / #33626)."""
     sampler: dict[str, float | int | str] = field(default_factory=dict)
     """Server-side sampling defaults, emitted as `--<key> <value>`. Keys may use
     `_` or `-` (`top_p` becomes --top-p)."""

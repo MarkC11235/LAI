@@ -343,11 +343,17 @@ embedding, and 1M native context. Support is llama.cpp PR #33626 (74e7f4465,
 shares the arch and runs on b11783.
 
 Unsloth UD-Q4_K_XL in two shards: 24.7 GB of model on the card, plus the
-11.5 GB IQ4_NL engram in shard 2, held in host RAM by
-`-ot per_layer_token_embd\.weight=CPU` and left memory-mapped (as with
-Flash-Next). Projector `mmproj-F16.gguf`. Only the 10 sparse-attention layers
-keep a KV cache, so 64k of f16 KV is estimated at ~1.3 GB; `vram_gb=29` is an
-estimate.
+bundled 11.5 GB `IQ4_NL` engram in shard 2 (relative RMSE `0.0758` vs BF16 per
+Unsloth's `engram/README.md`). On this 64 GB RAM workstation, `models.py`
+overrides shard 2 via `Model.ple` (`--ple`, supported in `b12973`, PR #31185)
+with Unsloth's 21.76 GB `Qwen4-35B-A3B-engram-Q8_0.gguf_file` (relative RMSE
+`0.0053`, 14× lower quantization error than `IQ4_NL`, 0 GB VRAM cost), held in
+host RAM by `-ot per_layer_token_embd\.weight=CPU` and shared across `SYCL0` /
+`SYCL1` via OS mmap page cache (`load_mode=None`). Verified 2026-12-13 via
+`lai smoke qwen4-35b-c1` (6/6 rungs passed): 7 s cold load, 20,023-token
+prefill in 9 s (~2,227 tok/s — identical to `IQ4_NL`). Projector
+`mmproj-F16.gguf`. Only the 10 sparse-attention layers keep a KV cache, so 64k
+of f16 KV is estimated at ~1.3 GB; `vram_gb=29` is an estimate.
 
 The model card's thinking preset is temp 1.0, top-p 0.95, top-k 20, min-p 0,
 with no separate coding preset. Reasoning efforts are `xhigh`, `high` (the

@@ -82,7 +82,13 @@ def artifacts(registry: Registry, host: Host, gen_dir: Path) -> list[Artifact]:
 # ===========================================================================
 
 
-def llama_server_args(model: Model, settings: Settings, weights: str, mmproj: str | None) -> list[list[str]]:
+def llama_server_args(
+    model: Model,
+    settings: Settings,
+    weights: str,
+    mmproj: str | None,
+    ple: str | None = None,
+) -> list[list[str]]:
     """llama-server arguments as groups of tokens: one group per line of the YAML
     `cmd` block, flattened for `lai run`. `${PORT}` is llama-swap's macro."""
     groups = [
@@ -93,6 +99,8 @@ def llama_server_args(model: Model, settings: Settings, weights: str, mmproj: st
     ]
     if mmproj:
         groups.append(["--mmproj", mmproj])
+    if ple:
+        groups.append(["--ple", ple])
     if model.device:
         groups.append(["--device", model.device])
     groups.append(["-ngl", str(model.gpu_layers)])
@@ -268,8 +276,9 @@ def backend_command(model: Model, settings: Settings, host: Host, gen_dir: Path)
         return "\n".join(lines) + "\n"
     weights = _resolve_weight(model.weights, settings, host)
     mmproj = host.find(model.mmproj) if model.mmproj else None
+    ple = _resolve_weight(model.ple, settings, host) if model.ple else None
     lines = [str(model_wrapper(gen_dir, model))]
-    lines += [shell_join(group) for group in llama_server_args(model, settings, weights, mmproj)]
+    lines += [shell_join(group) for group in llama_server_args(model, settings, weights, mmproj, ple)]
     return "\n".join(lines) + "\n"
 
 

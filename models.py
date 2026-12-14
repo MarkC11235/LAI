@@ -221,20 +221,23 @@ def qwen4_35b(card: str, level: str) -> Model:
     suffix = "" if level == "high" else f"-{level}"
     return Model(
         id=f"qwen4-35b-c{card[-1]}{suffix}",
-        name=f"Qwen4-35B-A3B Q4_K_XL · {card} · sparse attn · {level}",
+        name=f"Qwen4-35B-A3B Q4_K_XL · Q8_0 engram · {card} · sparse attn · {level}",
         # Same architecture as Flash-Next, so its qwen4exp rules in `lai check`
         # apply (ubatch <= 2048, f16 KV, mmap).
         arch="qwen4exp",
-        # Patched llama.cpp: b12973 (59b716523, which has Qwen4 support, PR #33626)
-        # plus the PLE-conv fix (70b9b7359) and a SYCL TOP_K_MASK kernel (e701fdb22),
-        # branch sycl-top-k-mask. Unpatched, any ubatch of 1024+ tokens crashes the
-        # server (docs/findings.md).
+        # Patched llama.cpp: b12973 (59b716523, which has Qwen4 support, PR #33626,
+        # and --ple external engram support, PR #31185) plus the PLE-conv fix
+        # (70b9b7359) and a SYCL TOP_K_MASK kernel (e701fdb22), branch sycl-top-k-mask.
+        # Unpatched, any ubatch of 1024+ tokens crashes the server (docs/findings.md).
         # ARCH_MIN_BUILD keys on the arch, which Flash-Next shares, so it can't
         # enforce this; the pin here does.
         llama_server=HOME / "llama.cpp-qwen4/build-host/bin/llama-server",
-        # Shard 1 (24.7 GB) is the model; shard 2 (11.5 GB) is the IQ4_NL engram
-        # (n-gram/PLE table), kept in host RAM by the -ot below.
+        # Shard 1 (24.7 GB) is the model on GPU. The bundled shard 2 is an 11.5 GB
+        # IQ4_NL engram (RMSE 0.0758 vs BF16); `--ple` overrides it with Unsloth's
+        # 21.8 GB Q8_0 engram (RMSE 0.0053, 14x lower error, 0 GB VRAM cost, shared
+        # across SYCL0/SYCL1 via OS mmap page cache in host RAM).
         weights="Qwen4-35B-A3B/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        ple="Qwen4-35B-A3B/engram/Qwen4-35B-A3B-engram-Q8_0.gguf_file",
         mmproj="Qwen4-35B-A3B/mmproj-F16.gguf",
         vision=True,
         context=131072,

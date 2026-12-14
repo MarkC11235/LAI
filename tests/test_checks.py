@@ -148,7 +148,9 @@ def test_missing_weights_error_for_llama_cpp_warn_for_vllm(host_for):
 # --- llama.cpp rules ------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("flag", ["--mmproj", "-c", "--ctx-size=8192", "-ngl", "--n-cpu-moe"])
+@pytest.mark.parametrize(
+    "flag", ["--mmproj", "--ple", "--shard", "-c", "--ctx-size=8192", "-ngl", "--n-cpu-moe"]
+)
 def test_extra_args_cannot_shadow_a_field(host_for, flag):
     registry = make_registry(make_model(extra_args=[flag, "1"]))
     assert_error(findings(registry, host_for(registry)), "already controls")
@@ -157,6 +159,13 @@ def test_extra_args_cannot_shadow_a_field(host_for, flag):
 def test_extra_args_cannot_shadow_a_sampler_key(host_for):
     registry = make_registry(make_model(sampler={"top_p": 0.9}, extra_args=["--top-p", "0.8"]))
     assert_error(findings(registry, host_for(registry)), "`sampler` already controls")
+
+
+def test_ple_file_must_exist_when_configured(host_for):
+    present = make_registry(make_model(ple="engram/q8.gguf_file"))
+    assert messages(findings(present, host_for(present)), Severity.ERROR) == []
+    missing = make_registry(make_model(ple="engram/q8.gguf_file"))
+    assert_error(findings(missing, host_for(missing, missing={"engram/q8.gguf_file"})), "ple missing")
 
 
 def test_vision_requires_projector_and_projector_implies_vision(host_for):

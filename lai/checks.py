@@ -321,6 +321,7 @@ def weights_present(model: Model, registry: Registry, host: Host) -> Iterable[Fi
 FIELD_OWNED_FLAGS = {
     "-m": "weights", "--model": "weights",
     "--mmproj": "mmproj",
+    "--ple": "ple", "--shard": "ple",
     "--port": "the proxy", "--host": "Settings.listen_host",
     "-a": "id", "--alias": "id",
     "-dev": "device", "--device": "device",
@@ -348,6 +349,12 @@ def extra_args_do_not_shadow_fields(model: Model, registry: Registry, host: Host
                 f"extra_args sets {flag}, which `{owner}` already controls; llama.cpp "
                 "keeps the last occurrence, so the field would be silently ignored"
             )
+
+
+def ple_present(model: Model, registry: Registry, host: Host) -> Iterable[Finding]:
+    """External per-layer n-gram embedding (engram) shard passed via --ple must exist on disk."""
+    if model.ple and host.find(model.ple) is None:
+        yield error(f"ple missing: {registry.settings.model_dir / model.ple}")
 
 
 def vision_has_projector(model: Model, registry: Registry, host: Host) -> Iterable[Finding]:
@@ -546,6 +553,7 @@ COMMON_RULES: tuple[ModelRule, ...] = (
 ENGINE_RULES: dict[str, tuple[ModelRule, ...]] = {
     "llama.cpp": (
         extra_args_do_not_shadow_fields,
+        ple_present,
         vision_has_projector,
         split_mode_known_bad,
         kv_type_known_bad,
