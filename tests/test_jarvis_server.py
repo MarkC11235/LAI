@@ -2841,3 +2841,101 @@ def test_default_system_prompt_states_no_live_machine_facts():
     for stale in ("SYCL0 hosts you", "resident on SYCL0", "dual Intel Arc Pro B70"):
         assert stale not in DEFAULT_SYSTEM_PROMPT
     assert "get_system_status" in DEFAULT_SYSTEM_PROMPT
+
+
+def test_stream_chat_turn_reports_silent_generation_without_capping_output(tmp_path: Path, monkeypatch):
+    import asyncio
+    import json as _json
+
+    pytest.importorskip("httpx")
+    from jarvis.server import chat
+    from jarvis.server.tools import ToolRuntime
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    thread = db.create_thread("Cap Test", mode="act")
+    cfg = ServerConfig(
+        host="127.0.0.1", port=3100, db_path=tmp_path / "jarvis.db",
+        secret_file=tmp_path / "s", opencode_password_file=tmp_path / "p",
+        swap_base_url="http://127.0.0.1:1", speaches_url="http://127.0.0.1:1",
+        jarvis_tts_url="http://127.0.0.1:1", chatterbox_url="http://127.0.0.1:1",
+        mcpo_url="http://127.0.0.1:1", searxng_url="http://127.0.0.1:1",
+        opencode_url="http://127.0.0.1:1", ldr_url="http://127.0.0.1:1",
+        webui_url="http://127.0.0.1:1", web_dist_dir=tmp_path / "dist",
+    )
+
+    class FakeTelemetry:
+        def load_registry_models(self):
+            return {}, [{
+                "id": "qwen38-flash-next", "device": "ALL", "vision": False, "tools": True,
+                "slot_context": 131072, "max_output": 32768,
+            }]
+
+        def snapshot(self, *, include_services: bool = False):
+            return {"loaded_models": ["qwen38-flash-next"]}
+
+    executed: list[str] = []
+
+    class SpyRuntime(ToolRuntime):
+        async def execute(self, name, arguments, *, thread_id=None):
+            executed.append(name)
+            return {"ok": True}
+
+    rt = SpyRuntime(cfg, db, None, FakeTelemetry())  # type: ignore[arg-type]
+    payloads: list[dict] = []
+
+    class FakeStreamResp:
+        status_code = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def aiter_lines(self):
+            # A long silent stretch (queued behind another request), then a tool call
+            await asyncio.sleep(0.2)
+            chunk = {"choices": [{
+                "delta": {"tool_calls": [{
+                    "index": 0, "id": "c1",
+                    "function": {"name": "list_missions", "arguments": "{}"},
+                }]},
+            }]}
+            yield f"data: {_json.dumps(chunk)}"
+            yield "data: [DONE]"
+
+    class FakeClient:
+        def __init__(self, **_kw) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def get(self, *_a, **_kw):
+            import httpx as _httpx
+
+            raise _httpx.ConnectError("offline")
+
+        def stream(self, _method: str, _url: str, *, json: dict):
+            payloads.append(json)
+            return FakeStreamResp()
+
+    monkeypatch.setattr(chat.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(chat, "_SILENT_POLL_S", 0.05)
+    monkeypatch.setattr(chat, "_SILENT_NOTICE_AFTER_S", 0.05)
+
+    async def _run() -> list[str]:
+        return [
+            ev async for ev in chat.stream_chat_turn(
+                config=cfg, db=db, tools_runtime=rt, telemetry=FakeTelemetry(),  # type: ignore[arg-type]
+                thread_id=thread["id"], user_text="Start a swarm", confirm_before_action=False,
+            )
+        ]
+
+    events = asyncio.run(_run())
+    assert "max_tokens" not in payloads[0]  # output is never capped
+    assert any("No visible output for" in e for e in events)
+    assert executed and executed[0] == "list_missions"

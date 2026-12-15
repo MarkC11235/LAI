@@ -21,6 +21,12 @@ from jarvis.server.tools import ToolRuntime, describe_action, is_read_only_tool
 logger = logging.getLogger("jarvis.chat")
 
 MAX_TOOL_ROUNDS = 10
+# Tell the HUD when nothing visible has streamed for this long. Single-slot models
+# (e.g. Flash-Next, --parallel 1) queue a chat turn behind any other request using them,
+# such as a coding agent, and llama-server withholds tool-call text until it is complete;
+# both look like silent "thinking" otherwise.
+_SILENT_NOTICE_AFTER_S = 20.0
+_SILENT_POLL_S = 5.0
 _MAX_TOOL_RESULT_CHARS = 10000
 _CHARS_PER_TOKEN_EST = 3.5
 _MAX_IMAGE_TURNS_KEPT = 2
@@ -468,7 +474,40 @@ async def stream_chat_turn(
                     yield _sse("status", {"phase": "streaming", "model_id": chosen_model, "round": round_idx})
 
                     chunk_count = 0
-                    async for raw_line in resp.aiter_lines():
+                    lines = resp.aiter_lines().__aiter__()
+                    last_visible = time.monotonic()
+                    last_notice = 0.0
+                    next_line: asyncio.Task[str] | None = None
+                    while True:
+                        # Wait for the next line without cancelling the read, so a silent
+                        # stretch can be reported while generation continues.
+                        if next_line is None:
+                            next_line = asyncio.ensure_future(lines.__anext__())
+                        done, _ = await asyncio.wait({next_line}, timeout=_SILENT_POLL_S)
+                        if not done:
+                            now = time.monotonic()
+                            silent_s = now - last_visible
+                            if silent_s >= _SILENT_NOTICE_AFTER_S and now - last_notice >= 2 * _SILENT_POLL_S:
+                                last_notice = now
+                                yield _sse("status", {
+                                    "phase": "silent",
+                                    "model_id": chosen_model,
+                                    "message": (
+                                        f"No visible output for {int(silent_s)}s: the model may be "
+                                        "busy with another request (e.g. a coding agent) or writing "
+                                        "a tool call. Stop to cancel."
+                                    ),
+                                })
+                            if await _client_gone():
+                                next_line.cancel()
+                                aborted = True
+                                break
+                            continue
+                        task_done, next_line = next_line, None
+                        try:
+                            raw_line = task_done.result()
+                        except StopAsyncIteration:
+                            break
                         chunk_count += 1
                         if chunk_count % 16 == 0 and await _client_gone():
                             aborted = True
@@ -506,6 +545,7 @@ async def stream_chat_turn(
                             if first_token_at is None:
                                 first_token_at = time.monotonic()
                             round_tokens += 1
+                            last_visible = time.monotonic()
                             round_reasoning.append(r_chunk)
                             all_reasoning.append(r_chunk)
                             yield _sse("reasoning_delta", {"delta": r_chunk})
@@ -515,9 +555,17 @@ async def stream_chat_turn(
                             if first_token_at is None:
                                 first_token_at = time.monotonic()
                             round_tokens += 1
+                            last_visible = time.monotonic()
                             round_content.append(c_chunk)
                             all_content.append(c_chunk)
                             yield _sse("content_delta", {"delta": c_chunk})
+
+                        if last_notice and last_visible > last_notice:
+                            # Visible output resumed: clear the "silent" notice
+                            last_notice = 0.0
+                            yield _sse(
+                                "status", {"phase": "streaming", "model_id": chosen_model, "message": ""}
+                            )
 
                         tc_deltas = delta.get("tool_calls")
                         if isinstance(tc_deltas, list):
