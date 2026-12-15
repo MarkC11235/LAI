@@ -15,7 +15,7 @@ import httpx
 
 from jarvis.server.config import ServerConfig
 from jarvis.server.db import JarvisDB
-from jarvis.server.telemetry import TelemetryCollector, effective_target_models
+from jarvis.server.telemetry import TelemetryCollector
 from jarvis.server.tools import ToolRuntime, describe_action, is_read_only_tool
 
 logger = logging.getLogger("jarvis.chat")
@@ -184,8 +184,6 @@ def _build_api_messages(
     history: list[dict[str, Any]],
     model_supports_vision: bool,
     *,
-    target_summary: str = "",
-    mission_summary: str = "",
     memory_summary: str = "",
     chat_mode: str = "act",
     confirm_before_action: bool = False,
@@ -240,22 +238,23 @@ def _build_api_messages(
 
     messages = _trim_conversation_messages(system_msg, convo, slot_context=slot_context)
 
-    # Attach current local date/time + compute target map + active session IDs ONLY to
-    # the latest user turn (never system prompt, keeping KV prefix cache hot; never
-    # assistant turns, so the model never echoes bracketed tags in its replies).
+    # Attach request facts (date/time, mode) and session IDs ONLY to the latest user turn
+    # (never system prompt, keeping KV prefix cache hot; never assistant turns, so the
+    # model never echoes bracketed tags in its replies). Live machine state (targets,
+    # loaded models, missions, session status) is deliberately absent: it goes stale, so
+    # the model reads it through tools instead.
     if messages and messages[-1]["role"] == "user":
         now_local = datetime.now().astimezone()
         ctx_parts = [f"current local date/time: {now_local.strftime('%A, %Y-%m-%d %H:%M %Z')}"]
         ctx_parts.append(f"interaction mode: {chat_mode}")
         ctx_parts.append(f"confirm before action: {'on' if confirm_before_action else 'off'}")
-        if target_summary:
-            ctx_parts.append(f"coding targets (target=assigned model): {target_summary}")
-        if mission_summary:
-            ctx_parts.append(f"active missions: {mission_summary}")
         if seen_sessions:
             recent = list(seen_sessions.items())[-3:]
             summary = ", ".join(f"{sid} ({proj})" if proj else sid for sid, proj in recent)
-            ctx_parts.append(f"active coding sessions: {summary}")
+            ctx_parts.append(
+                f"coding sessions mentioned in this thread (status unknown; check with "
+                f"inspect_coding_session or list_coding_sessions): {summary}"
+            )
         hint = f"\n[Internal context — do not echo in reply: {'; '.join(ctx_parts)}]"
         if memory_summary:
             hint += f"\n[Saved user/project memories — apply silently when relevant:\n{memory_summary}]"
@@ -348,25 +347,6 @@ async def stream_chat_turn(
         })
 
     history = db.list_messages(thread_id)
-    target_models = effective_target_models(settings, registry_models)
-    peer_labels = {
-        str(m.get("device") or "").upper(): str(m.get("peer_label") or "")
-        for m in registry_models
-        if m.get("peer_label")
-    }
-    target_parts = []
-    for tgt, mid in target_models.items():
-        lbl = peer_labels.get(tgt)
-        target_parts.append(f"{tgt} ({lbl})={mid}" if lbl else f"{tgt}={mid}")
-    active_missions = [
-        m for m in db.list_missions(limit=10)
-        if m.get("status") in ("running", "reviewing", "awaiting_user")
-    ]
-    mission_parts = []
-    for m in active_missions[:4]:
-        tasks = m.get("tasks") or []
-        done = sum(1 for t in tasks if t["status"] == "done")
-        mission_parts.append(f"{m['id']} ({m['project']}, {m['status']}, {done}/{len(tasks)} done)")
     memories = db.list_memories(limit=15)
     mem_lines: list[str] = []
     mem_chars = 0
@@ -392,8 +372,6 @@ async def stream_chat_turn(
         str(settings["system_prompt"]),
         history,
         supports_vision,
-        target_summary=", ".join(target_parts),
-        mission_summary="; ".join(mission_parts),
         memory_summary="\n".join(mem_lines),
         chat_mode=chat_mode,
         confirm_before_action=require_confirm,

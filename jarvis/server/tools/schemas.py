@@ -325,6 +325,32 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "list_missions",
+            "description": (
+                "List recent multi-agent missions with their status and task progress, newest first. "
+                "Use it to find mission IDs before calling get_mission_status."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "status": {
+                        "type": "string",
+                        "description": (
+                            "Only missions in this status: running, reviewing, awaiting_user, "
+                            "completed, failed or aborted."
+                        ),
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Maximum missions to return (1-30, default 10).",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "update_mission",
             "description": (
                 "Dynamically coordinate an existing mission: add follow-up DAG tasks, steer an active "
@@ -859,7 +885,10 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "get_system_status",
             "description": (
-                "Read live dual Intel Arc B70 GPU telemetry, loaded models, host RAM/CPU, and LAI services."
+                "Read live machine state: which model you (J.A.R.V.I.S.) are running as and which "
+                "GPUs it occupies, per-GPU telemetry and resident models, every coding target with "
+                "its assigned model, whether it is reachable now and what is loaded on it, peer "
+                "machines, host RAM/CPU, and LAI service health."
             ),
             "parameters": {"type": "object", "properties": {}},
         },

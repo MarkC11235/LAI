@@ -15,7 +15,7 @@ from jarvis.server.db import JarvisDB
 from jarvis.server.media import MediaManager
 from jarvis.server.missions import MissionError, MissionManager, is_dual_card_loaded
 from jarvis.server.opencode import OpenCodeClient, OpenCodeError
-from jarvis.server.telemetry import TelemetryCollector, resolve_unload_target
+from jarvis.server.telemetry import TelemetryCollector, effective_target_models, resolve_unload_target
 from jarvis.server.tools import coding, mcpo, planner, project, web
 from jarvis.server.tools import media as media_tools
 from jarvis.server.tools.mcpo import McpoEndpoint, deref_schema, extract_request_schema
@@ -46,6 +46,7 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset({
     "inspect_coding_session",
     "inspect_worktree_diff",
     "get_mission_status",
+    "list_missions",
     "list_projects",
     "list_project_files",
     "search_project_code",
@@ -356,7 +357,9 @@ class ToolRuntime:
                     return {"error": "Media manager is not initialized"}
                 return media_tools.list_media_jobs(self.media, arguments)
             if name == "get_system_status":
-                return await asyncio.to_thread(self.telemetry.snapshot, include_services=True)
+                return await asyncio.to_thread(self._tool_system_status, thread_id)
+            if name == "list_missions":
+                return self._tool_list_missions(arguments)
             if name == "load_model":
                 return await self._tool_load_model(arguments)
             if name == "unload_model":
@@ -408,6 +411,65 @@ class ToolRuntime:
         except Exception as exc:
             logger.exception("Unexpected error executing tool '%s'", name)
             return {"error": f"Internal tool error ({type(exc).__name__}): {exc}"}
+
+    def _tool_system_status(self, thread_id: str | None) -> dict[str, Any]:
+        """Live telemetry plus who J.A.R.V.I.S. is running as and which coding targets are usable."""
+        snap = self.telemetry.snapshot(include_services=True)
+        _, models = self.telemetry.load_registry_models()
+        settings = self.db.get_settings()
+        by_id = {str(m["id"]): m for m in models}
+
+        thread = self.db.get_thread(thread_id) if thread_id else None
+        my_model = str((thread or {}).get("model_id") or settings.get("default_model") or "")
+        my_meta = by_id.get(my_model) or {}
+        my_device = str(my_meta.get("device") or "")
+        loaded = set(snap.get("loaded_models") or [])
+        snap["jarvis"] = {
+            "model_id": my_model,
+            "device": my_device,
+            "uses": "both local GPUs" if my_device == "ALL" else my_device or "unknown",
+            "loaded": my_model in loaded,
+        }
+
+        card_models = {str(g.get("id")): g.get("model_id") for g in snap.get("gpus") or []}
+        peers = {str(p.get("id") or "").upper(): p for p in snap.get("peers") or []}
+        targets: list[dict[str, Any]] = []
+        for target, model_id in effective_target_models(settings, models).items():
+            if target in peers:
+                reachable = bool(peers[target].get("up"))
+                occupied = list(peers[target].get("loaded_models") or [])
+            else:
+                reachable = bool(snap.get("swap_up"))
+                cards = list(card_models) if target == "ALL" else [target]
+                occupied = sorted({str(card_models[c]) for c in cards if card_models.get(c)})
+            targets.append({
+                "target": target,
+                "coding_model": model_id,
+                "reachable": reachable,
+                "loaded_models": occupied,
+            })
+        snap["coding_targets"] = targets
+        return snap
+
+    def _tool_list_missions(self, args: dict[str, Any]) -> dict[str, Any]:
+        status = str(args.get("status") or "").strip() or None
+        try:
+            limit = max(1, min(30, int(args.get("limit") or 10)))
+        except (TypeError, ValueError):
+            limit = 10
+        missions = []
+        for m in self.db.list_missions(status=status, limit=limit):
+            tasks = m.get("tasks") or []
+            missions.append({
+                "mission_id": m["id"],
+                "title": m.get("title"),
+                "project": m.get("project"),
+                "status": m.get("status"),
+                "tasks_done": sum(1 for t in tasks if t.get("status") == "done"),
+                "tasks_total": len(tasks),
+                "updated_at": m.get("updated_at"),
+            })
+        return {"ok": True, "count": len(missions), "missions": missions}
 
     async def _tool_load_model(self, args: dict[str, Any]) -> dict[str, Any]:
         model_id = str(args["model_id"])

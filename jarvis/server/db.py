@@ -304,6 +304,7 @@ class JarvisDB:
                     result[row["key"]] = json.loads(row["value"])
                 except json.JSONDecodeError:
                     result[row["key"]] = row["value"]
+        result["system_prompt_customized"] = result["system_prompt"] != DEFAULT_USER_SETTINGS["system_prompt"]
         return result
 
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
@@ -312,6 +313,13 @@ class JarvisDB:
             for key, value in patch.items():
                 if key not in allowed:
                     continue
+                # A prompt equal to the built-in default (or blank) is stored as "no override",
+                # so the HUD's full-form save never freezes today's default in the database.
+                if key == "system_prompt" and (
+                    not str(value or "").strip()
+                    or str(value).strip() == str(DEFAULT_USER_SETTINGS["system_prompt"]).strip()
+                ):
+                    value = None
                 if value is None:
                     conn.execute("DELETE FROM settings WHERE key = ?", (key,))
                     continue

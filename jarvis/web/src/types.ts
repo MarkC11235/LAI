@@ -112,6 +112,8 @@ export interface JarvisSettings {
   reasoning_effort?: ReasoningEffort;
   confirm_before_action?: boolean;
   system_prompt: string;
+  /** Read-only: true when a saved prompt overrides the built-in default. */
+  system_prompt_customized?: boolean;
 }
 
 export interface RegistryModel {

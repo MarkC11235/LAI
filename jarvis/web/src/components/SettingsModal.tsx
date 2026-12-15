@@ -192,11 +192,30 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
 
               <div>
                 <label className="hud-label" style={{ marginBottom: 4 }}>
-                  <span>System Persona</span>
+                  <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    System Persona
+                    <span
+                      className={`pill ${settings.system_prompt_customized ? "amber" : "muted"}`}
+                      style={{ fontSize: 9.5 }}
+                      title={
+                        settings.system_prompt_customized
+                          ? "A saved custom prompt is in use; built-in prompt updates won't apply until you reset."
+                          : "Using the built-in prompt; it updates automatically with J.A.R.V.I.S."
+                      }
+                    >
+                      {settings.system_prompt_customized ? "CUSTOM" : "BUILT-IN"}
+                    </span>
+                  </span>
                   <button
                     type="button"
                     className="btn ghost sm"
                     onClick={async () => {
+                      if (
+                        settings.system_prompt_customized &&
+                        !window.confirm("Discard your custom system prompt and use the built-in default?")
+                      ) {
+                        return;
+                      }
                       await onSave({ system_prompt: null as unknown as string });
                       onClose();
                     }}

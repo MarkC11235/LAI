@@ -367,6 +367,9 @@ def test_coding_session_watcher_emits_permission_and_completion(tmp_path: Path):
     api_msgs = _build_api_messages("system", db.list_messages(thread["id"]), model_supports_vision=False)
     assert all("ses_watch1" not in str(m["content"]) for m in api_msgs if m["role"] == "assistant")
     assert "ses_watch1" in str(api_msgs[-1]["content"])
+    # Sessions are only known to have been mentioned, so they are never labelled active
+    assert "active coding sessions" not in str(api_msgs[-1]["content"])
+    assert "status unknown" in str(api_msgs[-1]["content"])
     assert "current local date/time:" in str(api_msgs[-1]["content"])
 
 
@@ -839,15 +842,15 @@ def test_per_machine_target_model_resolution_and_coding_dispatch(tmp_path: Path,
         "qwen4-35b-c1",
     )
 
-    # Dynamic chat internal context carries target map without mutating system prompt
+    # The target map is live state: it is read through get_system_status, never injected
     msgs = _build_api_messages(
         "SYS",
         [{"role": "user", "content": "Run tests on HP"}],
         model_supports_vision=False,
-        target_summary="SYCL1=qwen4-35b-c1, HP (mark-HP)=hp/qwen35-9b",
     )
     assert msgs[0]["content"] == "SYS"
-    assert "HP (mark-HP)=hp/qwen35-9b" in msgs[1]["content"]
+    assert "hp/qwen35-9b" not in msgs[1]["content"]
+    assert "coding targets" not in msgs[1]["content"]
 
     # open_coding_session + send_to_coding_session route by target
     proj = tmp_path / "projects" / "LAI"
@@ -2721,3 +2724,117 @@ def test_opencode_delete_session_resolves_owning_directory():
 
 
 
+
+
+def _status_runtime(tmp_path: Path, snapshot: dict, models: list[dict]):
+    from jarvis.server.tools import ToolRuntime
+
+    cfg = ServerConfig(
+        host="127.0.0.1", port=3100, db_path=tmp_path / "jarvis.db",
+        secret_file=tmp_path / "s", opencode_password_file=tmp_path / "p",
+        swap_base_url="http://127.0.0.1:1", speaches_url="http://127.0.0.1:1",
+        jarvis_tts_url="http://127.0.0.1:1", chatterbox_url="http://127.0.0.1:1",
+        mcpo_url="http://127.0.0.1:1", searxng_url="http://127.0.0.1:1",
+        opencode_url="http://127.0.0.1:1", ldr_url="http://127.0.0.1:1",
+        webui_url="http://127.0.0.1:1", web_dist_dir=tmp_path / "dist",
+    )
+
+    class FakeTelemetry:
+        def snapshot(self, include_services: bool = False):
+            return dict(snapshot)
+
+        def load_registry_models(self):
+            return {"SYCL0": 32.0, "SYCL1": 32.0}, models
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    return db, ToolRuntime(cfg, db, None, FakeTelemetry())  # type: ignore[arg-type]
+
+
+def test_system_status_reports_own_model_and_live_coding_targets(tmp_path: Path):
+    import asyncio
+
+    models = [
+        {"id": "qwen38-flash-next", "engine": "llama.cpp", "modality": "text", "device": "ALL"},
+        {"id": "qwen4-35b-c1", "engine": "llama.cpp", "modality": "text", "device": "SYCL1"},
+        {"id": "hp/qwen35-9b", "engine": "llama.cpp", "modality": "text", "device": "HP",
+         "peer": "hp", "peer_label": "mark-HP"},
+        {"id": "victus/qwen35-9b", "engine": "llama.cpp", "modality": "text", "device": "VICTUS",
+         "peer": "victus", "peer_label": "mark-Victus"},
+    ]
+    snapshot = {
+        "swap_up": True,
+        "loaded_models": ["qwen38-flash-next"],
+        "gpus": [
+            {"id": "SYCL0", "model_id": "qwen38-flash-next"},
+            {"id": "SYCL1", "model_id": "qwen38-flash-next"},
+        ],
+        "peers": [
+            {"id": "HP", "up": True, "loaded_models": []},
+            {"id": "VICTUS", "up": False, "loaded_models": []},
+        ],
+    }
+    db, rt = _status_runtime(tmp_path, snapshot, models)
+    db.update_settings({"default_model": "qwen38-flash-next", "default_coding_model": "qwen4-35b-c1"})
+
+    res = asyncio.run(rt.execute("get_system_status", {}))
+    assert res["jarvis"] == {
+        "model_id": "qwen38-flash-next",
+        "device": "ALL",
+        "uses": "both local GPUs",
+        "loaded": True,
+    }
+    targets = {t["target"]: t for t in res["coding_targets"]}
+    # SYCL1 is reachable, but the dual-card J.A.R.V.I.S. model is resident on it
+    assert targets["SYCL1"]["coding_model"] == "qwen4-35b-c1"
+    assert targets["SYCL1"]["loaded_models"] == ["qwen38-flash-next"]
+    assert targets["HP"]["reachable"] is True
+    assert targets["VICTUS"]["reachable"] is False
+
+    # A thread pinned to another model reports that model, not the default
+    thread = db.create_thread("Pinned")
+    db.update_thread(thread["id"], model_id="qwen4-35b-c1")
+    res = asyncio.run(rt.execute("get_system_status", {}, thread_id=thread["id"]))
+    assert res["jarvis"]["model_id"] == "qwen4-35b-c1"
+    assert res["jarvis"]["loaded"] is False
+
+
+def test_list_missions_tool_is_read_only_and_summarises(tmp_path: Path):
+    import asyncio
+
+    from jarvis.server.tools import is_read_only_tool
+
+    assert is_read_only_tool("list_missions")
+    _, rt = _status_runtime(tmp_path, {}, [])
+    res = asyncio.run(rt.execute("list_missions", {"limit": "nonsense"}))
+    assert res == {"ok": True, "count": 0, "missions": []}
+
+
+def test_default_system_prompt_is_never_frozen_into_settings(tmp_path: Path):
+    from jarvis.server.config import DEFAULT_SYSTEM_PROMPT
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    assert db.get_settings()["system_prompt_customized"] is False
+
+    # The HUD saves the whole form; an unchanged default must not become an override
+    db.update_settings({"system_prompt": DEFAULT_SYSTEM_PROMPT, "tts_enabled": False})
+    with db._connect() as conn:
+        keys = {r["key"] for r in conn.execute("SELECT key FROM settings")}
+    assert "system_prompt" not in keys
+    assert "tts_enabled" in keys
+
+    db.update_settings({"system_prompt": "Be brief."})
+    assert db.get_settings()["system_prompt"] == "Be brief."
+    assert db.get_settings()["system_prompt_customized"] is True
+
+    db.update_settings({"system_prompt": "   "})
+    assert db.get_settings()["system_prompt"] == DEFAULT_SYSTEM_PROMPT
+    assert db.get_settings()["system_prompt_customized"] is False
+
+
+def test_default_system_prompt_states_no_live_machine_facts():
+    from jarvis.server.config import DEFAULT_SYSTEM_PROMPT
+
+    # Hardware layout changes with models.py; the prompt must defer to tools instead
+    for stale in ("SYCL0 hosts you", "resident on SYCL0", "dual Intel Arc Pro B70"):
+        assert stale not in DEFAULT_SYSTEM_PROMPT
+    assert "get_system_status" in DEFAULT_SYSTEM_PROMPT

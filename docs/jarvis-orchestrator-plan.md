@@ -94,6 +94,7 @@ J.A.R.V.I.S. Coordinator (SYCL0 — always resident)
 - **New J.A.R.V.I.S. tools:**
   - `create_mission(project, goal, tasks=[{role, title, prompt, target?, depends_on?, worktree?}])`
   - `get_mission_status(mission_id?)` — full worker states, notes, changed files, and pairwise conflict check.
+  - `list_missions(status?, limit?)` — recent missions with status and task progress, for finding mission IDs.
   - `update_mission(mission_id, add_tasks?, steer_task?, retry_task?, post_note?, status?)`
   - `abort_mission(mission_id)`
 
