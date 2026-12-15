@@ -139,6 +139,9 @@ export class VoiceEngine {
   private pcmChunks: Float32Array[] = [];
   private pcmSampleRate = 48000;
   private isListening = false;
+  private stopping = false;
+  private captureGeneration = 0;
+  private stopGraceTimer: number | null = null;
   private mode: VoiceMode = "ptt";
 
   // Streaming TTS queue
@@ -298,15 +301,20 @@ export class VoiceEngine {
     return merged;
   }
 
-  /** Trim dead leading/trailing silence and reject pure room-noise clips before STT. */
+  /**
+   * Trim dead leading/trailing silence, reject pure room-noise clips, and pad the tail
+   * generously so soft-ending syllables and final consonants are never clipped by Whisper.
+   */
   private static trimAndGateSilence(
     pcm16k: Float32Array,
     sampleRate = 16000,
-    ampThreshold = 0.012,
-    padMs = 180,
+    peakGate = 0.012,
+    tailThreshold = 0.0045,
+    leadPadMs = 220,
+    trailPadMs = 450,
+    appendSilenceMs = 350,
   ): Float32Array | null {
     if (pcm16k.length === 0) return null;
-    // Check overall peak & RMS energy so quiet/accidental taps never trigger Whisper phantoms
     let sumSq = 0;
     let peak = 0;
     let firstActive = -1;
@@ -315,19 +323,25 @@ export class VoiceEngine {
       const a = Math.abs(pcm16k[i]);
       sumSq += pcm16k[i] * pcm16k[i];
       if (a > peak) peak = a;
-      if (a >= ampThreshold) {
+      if (a >= tailThreshold) {
         if (firstActive === -1) firstActive = i;
         lastActive = i;
       }
     }
     const rms = Math.sqrt(sumSq / pcm16k.length);
-    if (firstActive === -1 || peak < ampThreshold || rms < 0.0025) {
+    if (firstActive === -1 || peak < peakGate || rms < 0.0022) {
       return null;
     }
-    const pad = Math.floor((sampleRate * padMs) / 1000);
-    const start = Math.max(0, firstActive - pad);
-    const end = Math.min(pcm16k.length, lastActive + pad + 1);
-    return pcm16k.subarray(start, end);
+    const leadPad = Math.floor((sampleRate * leadPadMs) / 1000);
+    const trailPad = Math.floor((sampleRate * trailPadMs) / 1000);
+    const start = Math.max(0, firstActive - leadPad);
+    const end = Math.min(pcm16k.length, lastActive + trailPad + 1);
+    const core = pcm16k.subarray(start, end);
+    const appendSamples = Math.floor((sampleRate * appendSilenceMs) / 1000);
+    if (appendSamples <= 0) return core;
+    const padded = new Float32Array(core.length + appendSamples);
+    padded.set(core, 0);
+    return padded;
   }
 
   private static async resampleTo16k(merged: Float32Array, srcRate: number): Promise<Float32Array> {
@@ -423,7 +437,7 @@ export class VoiceEngine {
   }
 
   async toggleListening(): Promise<void> {
-    if (this.isListening) {
+    if (this.isListening && !this.stopping) {
       await this.stopRecordingAndTranscribe();
     } else {
       await this.startListening();
@@ -431,7 +445,13 @@ export class VoiceEngine {
   }
 
   async startListening(): Promise<void> {
-    if (this.isListening) return;
+    if (this.isListening && !this.stopping) return;
+    if (this.stopGraceTimer !== null) {
+      window.clearTimeout(this.stopGraceTimer);
+      this.stopGraceTimer = null;
+    }
+    this.stopping = false;
+    this.captureGeneration += 1;
     this.interruptSpeech();
     try {
       await this.ensureMic();
@@ -504,17 +524,39 @@ export class VoiceEngine {
   }
 
   async stopRecordingAndTranscribe(): Promise<void> {
-    if (!this.isListening) return;
-    this.isListening = false;
+    if (!this.isListening || this.stopping) return;
+    this.stopping = true;
+    const gen = this.captureGeneration;
+    // Immediately reflect button release in UI while keeping the AudioWorklet attached
+    // for 320 ms to catch the final syllable and drain queued audio worklet frames.
     this.callbacks.onListeningChange(false);
+    this.callbacks.onStatus("Finishing...");
+
+    await new Promise<void>((resolve) => {
+      this.stopGraceTimer = window.setTimeout(() => {
+        this.stopGraceTimer = null;
+        resolve();
+      }, 320);
+    });
+
+    if (gen !== this.captureGeneration) {
+      // A fresh recording started or engine was disposed during the tail grace window
+      return;
+    }
+
+    this.isListening = false;
+    this.stopping = false;
     this.detachPcmCapture();
 
     const chunks = this.pcmChunks;
     this.pcmChunks = [];
     let totalSamples = 0;
     for (const c of chunks) totalSamples += c.length;
-    // Ignore accidental sub-150ms clicks
-    if (totalSamples < Math.floor(this.pcmSampleRate * 0.15)) return;
+    // Ignore accidental sub-150ms clicks (note: grace window adds ~320ms, so speech gate below handles noise)
+    if (totalSamples < Math.floor(this.pcmSampleRate * 0.15)) {
+      this.callbacks.onStatus("");
+      return;
+    }
 
     try {
       this.callbacks.onStatus("Transcribing...");
@@ -679,6 +721,13 @@ export class VoiceEngine {
   }
 
   dispose(): void {
+    this.captureGeneration += 1;
+    if (this.stopGraceTimer !== null) {
+      window.clearTimeout(this.stopGraceTimer);
+      this.stopGraceTimer = null;
+    }
+    this.isListening = false;
+    this.stopping = false;
     this.interruptSpeech();
     this.detachPcmCapture();
     if (this.micStream) {

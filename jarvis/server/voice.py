@@ -176,7 +176,9 @@ async def transcribe_audio(
     form_data: dict[str, str] = {
         "model": model,
         "response_format": "json",
-        "vad_filter": "true",
+        # Browser already gates silence with generous tail padding + trailing zero-pad;
+        # Silero VAD double-trims soft sentence endings on short PTT clips.
+        "vad_filter": "false",
     }
     if language:
         form_data["language"] = language

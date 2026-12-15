@@ -144,6 +144,9 @@ class CodingSessionWatcher:
             saw_busy=False,
         )
 
+    def unwatch(self, session_id: str) -> None:
+        self._active.pop(session_id, None)
+
     async def run_forever(self, interval: float = 3.0) -> None:
         while True:
             try:

@@ -1,14 +1,12 @@
 import { useMemo, useState } from "react";
-import { Activity, ChevronDown, ChevronRight, Cpu, Maximize2, Power, RefreshCw, Server, Trash2 } from "lucide-react";
+import { Activity, ArrowUpRight, Cpu, Maximize2, Server, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { buildCoreSwarmNodes, JarvisCore } from "../core/JarvisCore";
-import { groupModelsByTarget, resolveEffectiveTargetModels } from "../utils/targets";
 import type {
   ChatMetrics,
   CodingPermission,
   CodingSessionSummary,
   CoreState,
-  JarvisSettings,
   Mission,
   RegistryModel,
   TelemetrySnapshot,
@@ -23,9 +21,6 @@ interface TelemetryRailProps {
   missions?: Mission[];
   codingSessions?: CodingSessionSummary[];
   codingPermissions?: CodingPermission[];
-  settings: JarvisSettings;
-  jarvisModelId: string;
-  agentModelId: string;
   voiceMode: VoiceMode;
   lastMetrics: Partial<ChatMetrics> | null;
   getAudioLevel: () => number;
@@ -34,25 +29,10 @@ interface TelemetryRailProps {
   onStopMic: () => void;
   onToggleMic: () => void;
   onOpenVoiceFocus: () => void;
-  onAssignJarvis: (id: string) => void;
-  onAssignAgent: (id: string) => void;
-  onAssignTargetAgent: (targetId: string, modelId: string) => void;
+  onOpenSystems?: () => void;
   onNotify: (text: string, kind?: "info" | "ok" | "error") => void;
   className?: string;
 }
-
-const SERVICE_META: Record<string, { label: string; port: string }> = {
-  "llama-swap": { label: "Inference Proxy", port: ":9090" },
-  jarvis: { label: "J.A.R.V.I.S. Core", port: ":3100" },
-  opencode: { label: "OpenCode Agent", port: ":4096" },
-  speaches: { label: "Whisper STT / Kokoro", port: ":8001" },
-  "jarvis-tts": { label: "J.A.R.V.I.S. Piper TTS", port: ":8003" },
-  chatterbox: { label: "Chatterbox Turbo TTS", port: ":8004" },
-  mcpo: { label: "MCP Tool Bridge", port: ":8002" },
-  searxng: { label: "SearXNG Search", port: ":8888" },
-  ldr: { label: "Deep Research", port: ":5000" },
-  "open-webui": { label: "Open WebUI (Backup)", port: ":3000" },
-};
 
 const CARD_ROLES: Record<string, string> = {
   SYCL0: "Display · J.A.R.V.I.S.",
@@ -67,9 +47,6 @@ export function TelemetryRail({
   missions = [],
   codingSessions = [],
   codingPermissions = [],
-  settings,
-  jarvisModelId,
-  agentModelId,
   voiceMode,
   lastMetrics,
   getAudioLevel,
@@ -78,17 +55,12 @@ export function TelemetryRail({
   onStopMic,
   onToggleMic,
   onOpenVoiceFocus,
-  onAssignJarvis,
-  onAssignAgent,
-  onAssignTargetAgent,
+  onOpenSystems,
   onNotify,
   className = "",
 }: TelemetryRailProps) {
   const [busyModels, setBusyModels] = useState<Record<string, boolean>>({});
-  const [busyServices, setBusyServices] = useState<Record<string, boolean>>({});
   const [sensorsExpanded, setSensorsExpanded] = useState(false);
-  const [modelsOpen, setModelsOpen] = useState(false);
-  const [servicesOpen, setServicesOpen] = useState(false);
 
   const gpus = telemetry?.gpus ?? [];
   const peers = telemetry?.peers ?? [];
@@ -98,11 +70,6 @@ export function TelemetryRail({
     [missions, codingSessions, peers, models, codingPermissions],
   );
 
-  const targetGroups = groupModelsByTarget(models, peers);
-  const effectiveTargets = resolveEffectiveTargetModels(settings, models);
-  const localServices = (telemetry?.services ?? []).filter((svc) => !svc.name.startsWith("peer:"));
-  const upServiceCount = localServices.filter((svc) => svc.up).length;
-
   const setModelBusy = (key: string, val: boolean) => {
     setBusyModels((prev) => {
       const next = { ...prev };
@@ -110,28 +77,6 @@ export function TelemetryRail({
       else delete next[key];
       return next;
     });
-  };
-
-  const setServiceBusy = (key: string, val: boolean) => {
-    setBusyServices((prev) => {
-      const next = { ...prev };
-      if (val) next[key] = true;
-      else delete next[key];
-      return next;
-    });
-  };
-
-  const handleLoad = async (id: string) => {
-    setModelBusy(id, true);
-    onNotify(`Loading ${id} into VRAM...`, "info");
-    try {
-      await api.loadModel(id);
-      onNotify(`Loaded ${id}`, "ok");
-    } catch (err) {
-      onNotify(`Load ${id} failed: ${err instanceof Error ? err.message : String(err)}`, "error");
-    } finally {
-      setModelBusy(id, false);
-    }
   };
 
   const handleUnload = async (id?: string) => {
@@ -145,20 +90,6 @@ export function TelemetryRail({
       onNotify(`Unload failed: ${err instanceof Error ? err.message : String(err)}`, "error");
     } finally {
       setModelBusy(key, false);
-    }
-  };
-
-  const handleServiceToggle = async (name: string, up: boolean) => {
-    const action = up ? "stop" : "start";
-    setServiceBusy(name, true);
-    onNotify(`${action === "start" ? "Starting" : "Stopping"} ${name}...`, "info");
-    try {
-      await api.controlService(name, action);
-      onNotify(`${name} ${action === "start" ? "started" : "stopped"}`, "ok");
-    } catch (err) {
-      onNotify(`${name} ${action} failed: ${err instanceof Error ? err.message : String(err)}`, "error");
-    } finally {
-      setServiceBusy(name, false);
     }
   };
 
@@ -561,359 +492,17 @@ export function TelemetryRail({
         </div>
       )}
 
-      {/* Per-Machine Model Assignment — collapsed by default (full view in Systems tab) */}
-      <div className="hud-card">
+      {onOpenSystems && (
         <button
           type="button"
-          className="rail-accordion-trigger"
-          onClick={() => setModelsOpen((v) => !v)}
+          className="btn ghost sm"
+          onClick={onOpenSystems}
+          style={{ width: "100%", justifyContent: "space-between", padding: "8px 11px", fontSize: 11 }}
         >
-          <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            {modelsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-            MODEL ASSIGNMENT
-          </span>
-          <span className="pill muted" style={{ fontSize: 9 }}>
-            {loaded.size} loaded
-          </span>
+          <span>Manage Models &amp; Stack Services</span>
+          <ArrowUpRight size={13} />
         </button>
-
-        {modelsOpen && (
-        <div style={{ marginTop: 10 }}>
-        <div className="telemetry-grid" style={{ marginBottom: 8 }}>
-          <div className="telemetry-cell">
-            <span style={{ color: "var(--cyan)" }}>J.A.R.V.I.S.</span>
-            <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {jarvisModelId}
-            </strong>
-          </div>
-          <div className="telemetry-cell">
-            <span style={{ color: "var(--amber)" }}>DEFAULT AGENT</span>
-            <strong style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {agentModelId}
-            </strong>
-          </div>
-        </div>
-
-        {targetGroups.filter((g) => g.id !== "SYCL0" && g.id !== "ALL").length > 0 && (
-          <div
-            style={{
-              display: "flex",
-              flexWrap: "wrap",
-              gap: 4,
-              marginBottom: 10,
-            }}
-          >
-            {targetGroups
-              .filter((g) => g.id !== "SYCL0" && g.id !== "ALL")
-              .map((g) => {
-                const assigned = effectiveTargets[g.id];
-                if (!assigned) return null;
-                return (
-                  <span
-                    key={g.id}
-                    className={`pill ${g.isPeer ? "emerald" : "amber"}`}
-                    style={{ fontSize: 9, padding: "2px 6px" }}
-                    title={`Say "do task on ${g.id}" to run ${assigned}`}
-                  >
-                    {g.id}: {assigned}
-                  </span>
-                );
-              })}
-          </div>
-        )}
-
-        {targetGroups.map((group) => {
-          const headerColor =
-            group.tone === "crimson"
-              ? "var(--crimson)"
-              : group.tone === "cyan"
-                ? "var(--cyan)"
-                : group.tone === "emerald"
-                  ? "var(--emerald)"
-                  : "var(--amber)";
-          const targetAssignedId = effectiveTargets[group.id];
-          return (
-            <div key={group.id} style={{ marginBottom: 9 }}>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 6,
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 9,
-                  letterSpacing: "0.08em",
-                  color: headerColor,
-                  marginBottom: 4,
-                }}
-              >
-                <span>{group.subtitle}</span>
-                {group.isPeer && group.peerUp !== undefined && (
-                  <span style={{ color: group.peerUp ? "var(--emerald)" : "var(--text-dim)" }}>
-                    {group.peerUp ? "UP" : "OFF"}
-                  </span>
-                )}
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                {group.models.map((m) => {
-                  const isLoaded = loaded.has(m.id);
-                  const isJarvis = jarvisModelId === m.id;
-                  const isDefaultAgent = agentModelId === m.id;
-                  const isTargetAgent = targetAssignedId === m.id && group.id !== "SYCL0";
-                  const defaultClick = () => {
-                    if (group.id === "SYCL0") onAssignJarvis(m.id);
-                    else if (group.id === "ALL") onAssignJarvis(m.id);
-                    else onAssignTargetAgent(group.id, m.id);
-                  };
-                  const borderColor = isJarvis
-                    ? "var(--border-bright)"
-                    : isTargetAgent || isDefaultAgent
-                      ? group.isPeer
-                        ? "rgba(46,229,157,0.55)"
-                        : "rgba(245,166,35,0.55)"
-                      : "rgba(56,232,255,0.1)";
-                  const bgColor = isJarvis
-                    ? "rgba(56,232,255,0.12)"
-                    : isTargetAgent || isDefaultAgent
-                      ? group.isPeer
-                        ? "rgba(46,229,157,0.09)"
-                        : "rgba(245,166,35,0.1)"
-                      : "rgba(4,10,16,0.55)";
-                  const nameColor = isJarvis
-                    ? "var(--cyan)"
-                    : isTargetAgent || isDefaultAgent
-                      ? group.isPeer
-                        ? "var(--emerald)"
-                        : "var(--amber)"
-                      : "var(--text-main)";
-                  return (
-                    <div
-                      key={m.id}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: 7,
-                        padding: "6px 8px",
-                        borderRadius: 7,
-                        border: `1px solid ${borderColor}`,
-                        background: bgColor,
-                      }}
-                    >
-                      <span className={`hud-dot ${isLoaded ? "emerald" : "off"}`} />
-                      <button
-                        type="button"
-                        onClick={defaultClick}
-                        style={{
-                          flex: 1,
-                          background: "transparent",
-                          border: "none",
-                          textAlign: "left",
-                          cursor: "pointer",
-                          minWidth: 0,
-                          padding: 0,
-                        }}
-                        title={
-                          group.id === "SYCL0"
-                            ? `Click to assign J.A.R.V.I.S. · ${m.notes || m.name}`
-                            : `Click to assign ${group.id} Agent · ${m.notes || m.name}`
-                        }
-                      >
-                        <div
-                          style={{
-                            fontSize: 11.5,
-                            fontWeight: 600,
-                            color: nameColor,
-                            overflow: "hidden",
-                            textOverflow: "ellipsis",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {m.id}
-                        </div>
-                        <div style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, color: "var(--text-muted)" }}>
-                          {m.vram_gb}GB · {(m.slot_context / 1024).toFixed(0)}k ctx
-                          {m.vision ? " · Vision" : ""}
-                        </div>
-                      </button>
-
-                      <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                        {group.id === "ALL" ? (
-                          <>
-                            <button
-                              type="button"
-                              className={`btn sm ${isJarvis ? "primary" : "ghost"}`}
-                              style={{ padding: "1px 5px", fontSize: 9 }}
-                              onClick={() => onAssignJarvis(m.id)}
-                              title="Assign to J.A.R.V.I.S."
-                            >
-                              J
-                            </button>
-                            <button
-                              type="button"
-                              className={`btn sm ${isDefaultAgent ? "amber" : "ghost"}`}
-                              style={{ padding: "1px 5px", fontSize: 9 }}
-                              onClick={() => onAssignAgent(m.id)}
-                              title="Assign to Coding Agents"
-                            >
-                              A
-                            </button>
-                          </>
-                        ) : (
-                          <>
-                            {isJarvis && (
-                              <span className="pill" style={{ fontSize: 8, padding: "1px 5px" }}>
-                                JARVIS
-                              </span>
-                            )}
-                            {isTargetAgent && (
-                              <span
-                                className={`pill ${group.isPeer ? "emerald" : "amber"}`}
-                                style={{ fontSize: 8, padding: "1px 5px" }}
-                                title={`Assigned coding model for ${group.id}`}
-                              >
-                                {group.id}
-                              </span>
-                            )}
-                            {isDefaultAgent ? (
-                              <span
-                                className="pill amber"
-                                style={{ fontSize: 8, padding: "1px 5px" }}
-                                title="Default coding agent when no machine is specified"
-                              >
-                                DEF
-                              </span>
-                            ) : (
-                              group.id !== "SYCL0" && (
-                                <button
-                                  type="button"
-                                  className="btn ghost sm"
-                                  style={{ padding: "1px 5px", fontSize: 8.5 }}
-                                  onClick={() => onAssignAgent(m.id)}
-                                  title="Set as Default Coding Agent (used when no machine is specified)"
-                                >
-                                  DEF
-                                </button>
-                              )
-                            )}
-                          </>
-                        )}
-                        {isLoaded ? (
-                          <button
-                            type="button"
-                            className="btn ghost sm"
-                            onClick={() => void handleUnload(m.id)}
-                            disabled={Boolean(busyModels[m.id])}
-                            title="Unload model from VRAM"
-                            style={{ padding: "2px 6px", fontSize: 10 }}
-                          >
-                            {busyModels[m.id] ? <RefreshCw size={10} /> : "Unload"}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="btn ghost sm"
-                            onClick={() => void handleLoad(m.id)}
-                            disabled={Boolean(busyModels[m.id])}
-                            title="Pre-load model into VRAM"
-                            style={{ padding: "2px 6px", fontSize: 10 }}
-                          >
-                            {busyModels[m.id] ? <RefreshCw size={10} /> : "Load"}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          );
-        })}
-        </div>
-        )}
-      </div>
-
-      {/* LAI Stack Services — collapsed by default */}
-      <div className="hud-card">
-        <button
-          type="button"
-          className="rail-accordion-trigger"
-          onClick={() => setServicesOpen((v) => !v)}
-        >
-          <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-            {servicesOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-            STACK SERVICES
-          </span>
-          <span className={`pill ${upServiceCount === localServices.length && localServices.length > 0 ? "emerald" : "muted"}`} style={{ fontSize: 9 }}>
-            {upServiceCount}/{localServices.length} up
-          </span>
-        </button>
-        {servicesOpen && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 5, marginTop: 10 }}>
-          {localServices.map((svc) => {
-            const meta = SERVICE_META[svc.name] ?? { label: svc.name, port: "" };
-            return (
-              <button
-                type="button"
-                key={svc.name}
-                onClick={() => svc.name !== "jarvis" && void handleServiceToggle(svc.name, svc.up)}
-                disabled={Boolean(busyServices[svc.name]) || svc.name === "jarvis"}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  padding: "6px 8px",
-                  borderRadius: 7,
-                  border: `1px solid ${svc.up ? "rgba(46,229,157,0.22)" : "rgba(56,232,255,0.1)"}`,
-                  background: "rgba(4,10,16,0.6)",
-                  cursor: svc.name === "jarvis" ? "default" : "pointer",
-                  textAlign: "left",
-                }}
-                title={`${svc.url}${svc.detail ? ` — ${svc.detail}` : ""}`}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
-                  <span className={`hud-dot ${svc.up ? "emerald" : "off"}`} />
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 11, fontWeight: 600, color: svc.up ? "var(--text-main)" : "var(--text-muted)" }}>
-                      {meta.label}{" "}
-                      <span style={{ fontFamily: "var(--font-mono)", fontSize: 9, color: "var(--text-dim)" }}>
-                        {meta.port}
-                      </span>
-                    </div>
-                    {svc.detail && (
-                      <div
-                        style={{
-                          fontFamily: "var(--font-mono)",
-                          fontSize: 9,
-                          color: "var(--cyan-dim)",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
-                          whiteSpace: "nowrap",
-                        }}
-                      >
-                        {svc.detail}
-                      </div>
-                    )}
-                  </div>
-                </div>
-                <span style={{ display: "flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
-                  <span
-                    style={{
-                      fontFamily: "var(--font-mono)",
-                      fontSize: 9,
-                      color: svc.up ? "var(--emerald)" : "var(--text-dim)",
-                    }}
-                  >
-                    {busyServices[svc.name] ? "..." : svc.up ? "UP" : "OFF"}
-                  </span>
-                  {svc.name !== "jarvis" && <Power size={11} style={{ opacity: 0.6 }} />}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-        )}
-      </div>
+      )}
     </aside>
   );
 }

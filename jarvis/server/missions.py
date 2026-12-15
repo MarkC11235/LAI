@@ -667,6 +667,34 @@ class MissionManager:
         self._emit("mission_updated", {"mission": updated})
         return {"ok": True, "aborted_sessions": aborted_sessions, "mission": updated}
 
+    async def delete_mission(self, mission_id: str) -> dict[str, Any]:
+        mission = self.db.get_mission(mission_id)
+        if not mission:
+            raise MissionError(f"Mission '{mission_id}' not found.")
+
+        aborted_sessions: list[str] = []
+        worker_sessions: list[str] = []
+        for t in mission.get("tasks") or []:
+            sid = str(t.get("opencode_session_id") or "")
+            if sid:
+                worker_sessions.append(sid)
+            if t["status"] in ("running", "waiting_permission") and sid:
+                with contextlib.suppress(OpenCodeError, Exception):
+                    await self.opencode.abort_session(
+                        sid,
+                        directory=t.get("worktree_dir") or mission["repo_dir"],
+                    )
+                aborted_sessions.append(sid)
+
+        self.db.delete_mission(mission_id)
+        self._emit("mission_deleted", {"id": mission_id})
+        return {
+            "ok": True,
+            "id": mission_id,
+            "aborted_sessions": aborted_sessions,
+            "worker_sessions": worker_sessions,
+        }
+
     def merge_mission(
         self,
         mission_id: str,

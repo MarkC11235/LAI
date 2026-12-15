@@ -298,6 +298,70 @@ class OpenCodeClient:
         resp.raise_for_status()
         return {"aborted": True, "session_id": session_id}
 
+    async def delete_session(
+        self,
+        session_id: str,
+        directory: str | None = None,
+        *,
+        extra_directories: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Delete a session, scoping the request to the directory OpenCode filed it under.
+
+        OpenCode resolves sessions per project instance (the `directory` query param),
+        so a DELETE scoped to the wrong directory 404s even though the session exists.
+        Find the session's own `directory` first, then delete it there.
+        """
+        client = self._get_client()
+        candidates = list(dict.fromkeys([directory, *(extra_directories or []), None]))
+
+        found_dir: str | None = None
+        found = False
+        for cand in candidates:
+            try:
+                r = await client.get(f"/session/{session_id}", params=self._params(cand), timeout=8.0)
+            except httpx.HTTPError:
+                continue
+            if r.status_code == 200:
+                found = True
+                try:
+                    info = r.json()
+                except ValueError:
+                    info = {}
+                own = str(info.get("directory") or "") if isinstance(info, dict) else ""
+                found_dir = own or cand
+                break
+        if not found:
+            # Not visible under any directory we know: nothing left to delete.
+            return {"deleted": False, "not_found": True, "session_id": session_id}
+
+        attempts: list[str] = []
+        for cand in dict.fromkeys([found_dir, *candidates]):
+            headers = {"x-opencode-directory": cand} if cand else None
+            resp = await client.delete(
+                f"/session/{session_id}", params=self._params(cand), headers=headers, timeout=10.0,
+            )
+            if resp.status_code == 404:
+                attempts.append(f"{cand or '(default)'}: 404 {resp.text[:120].strip()}")
+                continue
+            if resp.status_code >= 400:
+                raise OpenCodeError(
+                    f"OpenCode DELETE /session/{session_id} returned {resp.status_code}: "
+                    f"{resp.text[:200].strip()}"
+                )
+            # OpenCode answers `true`/`false`; a `false` body means nothing was removed.
+            try:
+                body = resp.json() if resp.content else True
+            except ValueError:
+                body = True
+            if body is False:
+                raise OpenCodeError(f"OpenCode reported session {session_id} was not deleted")
+            return {"deleted": True, "session_id": session_id, "directory": cand}
+
+        raise OpenCodeError(
+            f"OpenCode lists session {session_id} but refused to delete it ("
+            + "; ".join(attempts) + ")"
+        )
+
     async def list_permissions(self, directory: str | None = None) -> list[dict[str, Any]]:
         try:
             client = self._get_client()

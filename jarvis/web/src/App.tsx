@@ -354,7 +354,7 @@ export function App() {
             setLastMetrics(msg.meta);
           }
         }
-      } else if (ev === "mission_created" || ev === "mission_updated") {
+      } else if (ev === "mission_created" || ev === "mission_updated" || ev === "mission_deleted") {
         setMissionSyncVersion((v) => v + 1);
         void syncAgentActivity();
       } else if (ev === "mission_completed") {
@@ -374,7 +374,12 @@ export function App() {
             voiceRef.current?.speakText(summary);
           }
         }
-      } else if (ev === "coding_session_opened") {
+      } else if (ev === "coding_session_opened" || ev === "coding_session_deleted") {
+        setMissionSyncVersion((v) => v + 1);
+        if (ev === "coding_session_deleted" && payload.id) {
+          const deletedId = String(payload.id);
+          setFocusedCodingSessionId((prev) => (prev === deletedId ? null : prev));
+        }
         void syncAgentActivity();
       } else if (ev === "coding_session_completed" || ev === "coding_permission_needed") {
         void syncAgentActivity();
@@ -1252,9 +1257,6 @@ export function App() {
             missions={liveMissions}
             codingSessions={liveCodingSessions}
             codingPermissions={liveCodingPerms}
-            settings={settings}
-            jarvisModelId={activeModelId}
-            agentModelId={settings.default_coding_model}
             voiceMode={settings.voice_mode}
             lastMetrics={lastMetrics}
             getAudioLevel={getAudioLevel}
@@ -1268,9 +1270,10 @@ export function App() {
               setActiveTab("jarvis");
               setVoiceFocus(true);
             }}
-            onAssignJarvis={(id) => void handleAssignJarvisModel(id)}
-            onAssignAgent={(id) => void handleAssignAgentModel(id)}
-            onAssignTargetAgent={(target, id) => void handleAssignTargetAgentModel(target, id)}
+            onOpenSystems={() => {
+              setMobileRailOpen(false);
+              switchTab("systems");
+            }}
             onNotify={notify}
           />
           </ErrorBoundary>

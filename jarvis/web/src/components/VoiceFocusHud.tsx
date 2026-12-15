@@ -184,7 +184,7 @@ export function VoiceFocusHud({
             getSpectrum={getSpectrum}
             gpus={gpus}
             swarmNodes={swarmNodes}
-            size={Math.min(248, Math.round(window.innerWidth * 0.54))}
+            size={Math.min(window.innerWidth <= 900 ? 176 : 248, Math.round(window.innerWidth * 0.48))}
             {...micButtonHandlers}
           />
           <div

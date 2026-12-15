@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Cpu, Pause, Play, RefreshCw, Server, Terminal, Trash2 } from "lucide-react";
+import { Activity, Cpu, Pause, Play, Power, RefreshCw, Server, Terminal, Trash2 } from "lucide-react";
 import { api, openEventStream } from "../api";
 import { isTextModel, modelTargetId, resolveEffectiveTargetModels } from "../utils/targets";
 import type {
@@ -8,6 +8,19 @@ import type {
   SwapActivityResponse,
   TelemetrySnapshot,
 } from "../types";
+
+const SERVICE_META: Record<string, { label: string; port: string }> = {
+  "llama-swap": { label: "Inference Proxy", port: ":9090" },
+  jarvis: { label: "J.A.R.V.I.S. Core", port: ":3100" },
+  opencode: { label: "OpenCode Agent", port: ":4096" },
+  speaches: { label: "Whisper STT / Kokoro", port: ":8001" },
+  "jarvis-tts": { label: "J.A.R.V.I.S. Piper TTS", port: ":8003" },
+  chatterbox: { label: "Chatterbox Turbo TTS", port: ":8004" },
+  mcpo: { label: "MCP Tool Bridge", port: ":8002" },
+  searxng: { label: "SearXNG Search", port: ":8888" },
+  ldr: { label: "Deep Research", port: ":5000" },
+  "open-webui": { label: "Open WebUI (Backup)", port: ":3000" },
+};
 
 interface SwapSystemsViewProps {
   telemetry: TelemetrySnapshot | null;
@@ -43,6 +56,7 @@ export function SwapSystemsView({
   const [activity, setActivity] = useState<SwapActivityResponse | null>(null);
   const [modelFilter, setModelFilter] = useState<string>("");
   const [busyModels, setBusyModels] = useState<Record<string, boolean>>({});
+  const [busyServices, setBusyServices] = useState<Record<string, boolean>>({});
   const [refreshing, setRefreshing] = useState(false);
 
   // Full-width live log console (collapsed by default so Systems doesn't consume
@@ -109,8 +123,33 @@ export function SwapSystemsView({
 
   const loaded = new Set(telemetry?.loaded_models ?? []);
   const peers = telemetry?.peers ?? [];
+  const localServices = (telemetry?.services ?? []).filter((svc) => !svc.name.startsWith("peer:"));
+  const upServiceCount = localServices.filter((svc) => svc.up).length;
   const modelById = useMemo(() => new Map(models.map((m) => [m.id, m])), [models]);
   const effectiveTargets = useMemo(() => resolveEffectiveTargetModels(settings, models), [settings, models]);
+
+  const setServiceBusy = (key: string, val: boolean) => {
+    setBusyServices((prev) => {
+      const next = { ...prev };
+      if (val) next[key] = true;
+      else delete next[key];
+      return next;
+    });
+  };
+
+  const handleServiceToggle = async (name: string, up: boolean) => {
+    const action = up ? "stop" : "start";
+    setServiceBusy(name, true);
+    onNotify(`${action === "start" ? "Starting" : "Stopping"} ${name}...`, "info");
+    try {
+      await api.controlService(name, action);
+      onNotify(`${name} ${action === "start" ? "started" : "stopped"}`, "ok");
+    } catch (err) {
+      onNotify(`${name} ${action} failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+    } finally {
+      setServiceBusy(name, false);
+    }
+  };
 
   const setModelBusy = (key: string, val: boolean) => {
     setBusyModels((prev) => {
@@ -313,14 +352,14 @@ export function SwapSystemsView({
       <div className="hud-card">
         <div className="hud-label">
           <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <Activity size={13} /> PER-MODEL PERFORMANCE &amp; ROSTER
+            <Activity size={13} /> PER-MODEL PERFORMANCE &amp; ROLE ASSIGNMENT
           </span>
           <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
             JARVIS: <strong style={{ color: "var(--cyan)" }}>{settings.default_model}</strong> · AGENT:{" "}
             <strong style={{ color: "var(--amber)" }}>{settings.default_coding_model}</strong>
           </span>
         </div>
-        <div className="table-scroll">
+        <div className="table-scroll systems-desktop-table">
           <table className="hud-table">
             <thead>
               <tr>
@@ -446,6 +485,143 @@ export function SwapSystemsView({
             </tbody>
           </table>
         </div>
+
+        {/* Mobile Card Roster (replaces 9-column table on phones) */}
+        <div className="systems-mobile-cards">
+          {models.map((m) => {
+            const stat = activity?.by_model.find((b) => b.model_id === m.id);
+            const isLoaded = loaded.has(m.id);
+            const isText = isTextModel(m);
+            const targetId = modelTargetId(m);
+            const isPeer = Boolean(m.peer);
+            const isJarvis = settings.default_model === m.id;
+            const isDefaultAgent = settings.default_coding_model === m.id;
+            const isTargetAgent = isText && effectiveTargets[targetId] === m.id;
+            const badgeClass =
+              targetId === "SYCL0" ? "" : targetId === "SYCL1" ? "amber" : isPeer ? "emerald" : "crimson";
+            return (
+              <div key={m.id} className="systems-model-card">
+                <div className="systems-model-card-top">
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                    <span className={`hud-dot ${isLoaded ? "emerald" : "off"}`} />
+                    <span className="mono" style={{ fontWeight: 600, fontSize: 12, overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {m.id}
+                    </span>
+                  </div>
+                  <span className={`pill ${badgeClass}`} style={{ fontSize: 9 }}>
+                    {targetId}
+                  </span>
+                </div>
+                <div className="systems-model-card-meta">
+                  <span>{m.vram_gb}G · {isText ? `${(m.slot_context / 1024).toFixed(0)}k ctx` : (m.modality || "media")}</span>
+                  {stat?.avg_decode_tps ? <span style={{ color: "var(--emerald)" }}>{stat.avg_decode_tps} t/s</span> : null}
+                  {stat?.runs ? <span>{stat.runs} runs</span> : null}
+                </div>
+                <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+                  {isText ? (
+                    <>
+                      <button type="button" className={`btn sm ${isJarvis ? "primary" : "ghost"}`} onClick={() => onAssignJarvis(m.id)}>
+                        JARVIS
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn sm ${isTargetAgent ? (isPeer ? "primary" : "amber") : "ghost"}`}
+                        onClick={() => onAssignTargetAgent(targetId, m.id)}
+                      >
+                        {targetId}
+                      </button>
+                      <button type="button" className={`btn sm ${isDefaultAgent ? "amber" : "ghost"}`} onClick={() => onAssignAgent(m.id)}>
+                        DEF
+                      </button>
+                    </>
+                  ) : (
+                    <span className="pill muted" style={{ fontSize: 10 }}>STUDIO</span>
+                  )}
+                  {isLoaded ? (
+                    <button type="button" className="btn ghost sm" onClick={() => void handleUnload(m.id)} disabled={Boolean(busyModels[m.id])}>
+                      {busyModels[m.id] ? "..." : "Unload"}
+                    </button>
+                  ) : (
+                    <button type="button" className="btn ghost sm" onClick={() => void handleLoad(m.id)} disabled={Boolean(busyModels[m.id])}>
+                      {busyModels[m.id] ? "..." : "Load"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* LAI Stack Services Control Grid */}
+      <div className="hud-card">
+        <div className="hud-label">
+          <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <Power size={13} /> LAI STACK SERVICES
+          </span>
+          <span
+            className={`pill ${upServiceCount === localServices.length && localServices.length > 0 ? "emerald" : "muted"}`}
+            style={{ fontSize: 10 }}
+          >
+            {upServiceCount}/{localServices.length} UP
+          </span>
+        </div>
+        <div className="systems-services-grid">
+          {localServices.map((svc) => {
+            const meta = SERVICE_META[svc.name] ?? { label: svc.name, port: "" };
+            return (
+              <button
+                type="button"
+                key={svc.name}
+                className={`systems-service-card ${svc.up ? "up" : ""}`}
+                onClick={() => svc.name !== "jarvis" && void handleServiceToggle(svc.name, svc.up)}
+                disabled={Boolean(busyServices[svc.name]) || svc.name === "jarvis"}
+                title={`${svc.url}${svc.detail ? ` — ${svc.detail}` : ""}`}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                  <span className={`hud-dot ${svc.up ? "emerald" : "off"}`} />
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: svc.up ? "var(--text-main)" : "var(--text-muted)" }}>
+                      {meta.label}{" "}
+                      <span style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--text-dim)" }}>
+                        {meta.port}
+                      </span>
+                    </div>
+                    {svc.detail && (
+                      <div
+                        style={{
+                          fontFamily: "var(--font-mono)",
+                          fontSize: 9.5,
+                          color: "var(--cyan-dim)",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {svc.detail}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <span style={{ display: "flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
+                  <span
+                    style={{
+                      fontFamily: "var(--font-mono)",
+                      fontSize: 10,
+                      color: svc.up ? "var(--emerald)" : "var(--text-dim)",
+                    }}
+                  >
+                    {busyServices[svc.name] ? "..." : svc.up ? "UP" : "OFF"}
+                  </span>
+                  {svc.name !== "jarvis" && <Power size={12} style={{ opacity: 0.65 }} />}
+                </span>
+              </button>
+            );
+          })}
+          {localServices.length === 0 && (
+            <div style={{ fontSize: 12, color: "var(--text-dim)" }}>Probing stack services...</div>
+          )}
+        </div>
       </div>
 
       {/* Run History Table */}
@@ -528,6 +704,143 @@ export function SwapSystemsView({
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Mobile Card Roster (replaces 9-column table on phones) */}
+        <div className="systems-mobile-cards">
+          {models.map((m) => {
+            const stat = activity?.by_model.find((b) => b.model_id === m.id);
+            const isLoaded = loaded.has(m.id);
+            const isText = isTextModel(m);
+            const targetId = modelTargetId(m);
+            const isPeer = Boolean(m.peer);
+            const isJarvis = settings.default_model === m.id;
+            const isDefaultAgent = settings.default_coding_model === m.id;
+            const isTargetAgent = isText && effectiveTargets[targetId] === m.id;
+            const badgeClass =
+              targetId === "SYCL0" ? "" : targetId === "SYCL1" ? "amber" : isPeer ? "emerald" : "crimson";
+            return (
+              <div key={m.id} className="systems-model-card">
+                <div className="systems-model-card-top">
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                    <span className={`hud-dot ${isLoaded ? "emerald" : "off"}`} />
+                    <span className="mono" style={{ fontWeight: 600, fontSize: 12, overflow: "hidden", textOverflow: "ellipsis" }}>
+                      {m.id}
+                    </span>
+                  </div>
+                  <span className={`pill ${badgeClass}`} style={{ fontSize: 9 }}>
+                    {targetId}
+                  </span>
+                </div>
+                <div className="systems-model-card-meta">
+                  <span>{m.vram_gb}G · {isText ? `${(m.slot_context / 1024).toFixed(0)}k ctx` : (m.modality || "media")}</span>
+                  {stat?.avg_decode_tps ? <span style={{ color: "var(--emerald)" }}>{stat.avg_decode_tps} t/s</span> : null}
+                  {stat?.runs ? <span>{stat.runs} runs</span> : null}
+                </div>
+                <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+                  {isText ? (
+                    <>
+                      <button type="button" className={`btn sm ${isJarvis ? "primary" : "ghost"}`} onClick={() => onAssignJarvis(m.id)}>
+                        JARVIS
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn sm ${isTargetAgent ? (isPeer ? "primary" : "amber") : "ghost"}`}
+                        onClick={() => onAssignTargetAgent(targetId, m.id)}
+                      >
+                        {targetId}
+                      </button>
+                      <button type="button" className={`btn sm ${isDefaultAgent ? "amber" : "ghost"}`} onClick={() => onAssignAgent(m.id)}>
+                        DEF
+                      </button>
+                    </>
+                  ) : (
+                    <span className="pill muted" style={{ fontSize: 10 }}>STUDIO</span>
+                  )}
+                  {isLoaded ? (
+                    <button type="button" className="btn ghost sm" onClick={() => void handleUnload(m.id)} disabled={Boolean(busyModels[m.id])}>
+                      {busyModels[m.id] ? "..." : "Unload"}
+                    </button>
+                  ) : (
+                    <button type="button" className="btn ghost sm" onClick={() => void handleLoad(m.id)} disabled={Boolean(busyModels[m.id])}>
+                      {busyModels[m.id] ? "..." : "Load"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* LAI Stack Services Control Grid */}
+      <div className="hud-card">
+        <div className="hud-label">
+          <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <Power size={13} /> LAI STACK SERVICES
+          </span>
+          <span
+            className={`pill ${upServiceCount === localServices.length && localServices.length > 0 ? "emerald" : "muted"}`}
+            style={{ fontSize: 10 }}
+          >
+            {upServiceCount}/{localServices.length} UP
+          </span>
+        </div>
+        <div className="systems-services-grid">
+          {localServices.map((svc) => {
+            const meta = SERVICE_META[svc.name] ?? { label: svc.name, port: "" };
+            return (
+              <button
+                type="button"
+                key={svc.name}
+                className={`systems-service-card ${svc.up ? "up" : ""}`}
+                onClick={() => svc.name !== "jarvis" && void handleServiceToggle(svc.name, svc.up)}
+                disabled={Boolean(busyServices[svc.name]) || svc.name === "jarvis"}
+                title={`${svc.url}${svc.detail ? ` — ${svc.detail}` : ""}`}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                  <span className={`hud-dot ${svc.up ? "emerald" : "off"}`} />
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 12, fontWeight: 600, color: svc.up ? "var(--text-main)" : "var(--text-muted)" }}>
+                      {meta.label}{" "}
+                      <span style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--text-dim)" }}>
+                        {meta.port}
+                      </span>
+                    </div>
+                    {svc.detail && (
+                      <div
+                        style={{
+                          fontFamily: "var(--font-mono)",
+                          fontSize: 9.5,
+                          color: "var(--cyan-dim)",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {svc.detail}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <span style={{ display: "flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
+                  <span
+                    style={{
+                      fontFamily: "var(--font-mono)",
+                      fontSize: 10,
+                      color: svc.up ? "var(--emerald)" : "var(--text-dim)",
+                    }}
+                  >
+                    {busyServices[svc.name] ? "..." : svc.up ? "UP" : "OFF"}
+                  </span>
+                  {svc.name !== "jarvis" && <Power size={12} style={{ opacity: 0.65 }} />}
+                </span>
+              </button>
+            );
+          })}
+          {localServices.length === 0 && (
+            <div style={{ fontSize: 12, color: "var(--text-dim)" }}>Probing stack services...</div>
+          )}
         </div>
       </div>
 

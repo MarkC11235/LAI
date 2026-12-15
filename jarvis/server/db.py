@@ -585,6 +585,19 @@ class JarvisDB:
             ).fetchone()
             return dict(row) if row else None
 
+    def delete_coding_session(self, opencode_session_id: str) -> dict[str, Any] | None:
+        existing = self.get_coding_session(opencode_session_id)
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE mission_tasks SET opencode_session_id = '' WHERE opencode_session_id = ?",
+                (opencode_session_id,),
+            )
+            conn.execute(
+                "DELETE FROM coding_sessions WHERE opencode_session_id = ?",
+                (opencode_session_id,),
+            )
+        return existing
+
     # --- calendar events ------------------------------------------------------
 
     @staticmethod
@@ -1033,6 +1046,18 @@ class JarvisDB:
         with self._connect() as conn:
             conn.execute(f"UPDATE missions SET {', '.join(updates)} WHERE id = ?", params)
         return self.get_mission(mission_id)
+
+    def delete_mission(self, mission_id: str) -> dict[str, Any] | None:
+        existing = self.get_mission(mission_id)
+        if not existing:
+            return None
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE coding_sessions SET mission_id = '', role = '' WHERE mission_id = ?",
+                (mission_id,),
+            )
+            conn.execute("DELETE FROM missions WHERE id = ?", (mission_id,))
+        return existing
 
     def add_mission_task(
         self,

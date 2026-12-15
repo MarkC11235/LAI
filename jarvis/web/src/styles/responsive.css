@@ -31,9 +31,12 @@
   .desktop-only {
     display: none !important;
   }
+  .mobile-only-inline {
+    display: inline-flex !important;
+  }
   .hud-titlebar {
-    height: calc(46px + env(safe-area-inset-top, 0px));
-    padding: env(safe-area-inset-top, 0px) 10px 0;
+    height: calc(42px + env(safe-area-inset-top, 0px));
+    padding: env(safe-area-inset-top, 0px) 8px 0;
   }
   .hud-rail,
   .thread-sidebar {
@@ -43,8 +46,8 @@
   .thread-sidebar.mobile-open {
     display: flex;
     position: fixed;
-    top: calc(46px + env(safe-area-inset-top, 0px));
-    bottom: calc(58px + env(safe-area-inset-bottom, 0px));
+    top: calc(42px + env(safe-area-inset-top, 0px));
+    bottom: calc(54px + env(safe-area-inset-bottom, 0px));
     z-index: 30;
     width: min(330px, 88vw);
     box-shadow: 0 0 40px rgba(0, 0, 0, 0.85);
@@ -58,36 +61,76 @@
   .hud-nav {
     display: none;
   }
+
+  /* Single-row slim mobile Comms header (~44px instead of 2 wrapped rows) */
   .chat-header {
-    padding: 8px 10px;
+    padding: 6px 8px;
     gap: 6px;
+    flex-wrap: nowrap;
+    align-items: center;
   }
   .chat-header-model {
-    flex: 1 1 100%;
+    flex: 1 1 auto;
+    min-width: 0;
   }
   .chat-model-select {
     width: 100%;
     font-size: 13px;
-    padding: 7px 9px;
+    padding: 6px 8px;
   }
   .chat-header-controls {
-    width: 100%;
-    justify-content: space-between;
+    width: auto;
+    flex-shrink: 0;
+    gap: 4px;
   }
+
+  /* Give conversation messages generous vertical & horizontal room */
   .chat-messages {
-    padding: 12px 10px;
-    gap: 10px;
+    padding: 10px 8px;
+    gap: 8px;
   }
   .msg-row.user .msg-bubble {
     max-width: 92%;
+    padding: 8px 11px;
   }
+  .msg-row.assistant .msg-bubble {
+    padding: 8px 10px;
+  }
+
+  /* Compact single-line mobile composer & toolbar */
   .composer-wrap {
-    padding: 8px 10px 10px;
+    padding: 6px 8px 7px;
+  }
+  .composer-box {
+    gap: 5px;
   }
   .composer-row {
-    padding: 7px 8px;
+    padding: 5px 6px;
+    gap: 5px;
   }
-  /* 16px prevents iOS Safari auto-zooming on focus */
+  .composer-toolbar {
+    padding-top: 4px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .composer-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+  .composer-toolbar-left {
+    flex-wrap: nowrap;
+    gap: 5px;
+  }
+  .composer-toolbar .btn.sm {
+    min-height: 28px;
+    padding: 3px 7px;
+  }
+  .composer-effort-select {
+    font-size: 11px !important;
+    padding: 4px 6px;
+  }
+
+  /* 16px prevents iOS Safari auto-zooming on text inputs */
   .composer-input,
   .input,
   .select,
@@ -95,17 +138,74 @@
     font-size: 16px;
   }
   .btn.sm {
-    min-height: 36px;
-    padding: 6px 10px;
+    min-height: 34px;
+    padding: 5px 9px;
   }
+
+  /* True mobile master-detail for Agents & Swarms (never stacked vertically) */
   .coding-layout {
     grid-template-columns: 1fr;
-    grid-template-rows: auto 1fr;
+    grid-template-rows: 1fr;
   }
-  .coding-list {
+  .coding-layout.mobile-list .coding-detail {
+    display: none;
+  }
+  .coding-layout.mobile-list .coding-list {
+    display: flex;
     border-right: none;
-    border-bottom: 1px solid var(--border-subtle);
-    max-height: 36vh;
+    border-bottom: none;
+    max-height: none;
+    height: 100%;
+  }
+  .coding-layout.mobile-detail .coding-list {
+    display: none;
+  }
+  .coding-layout.mobile-detail .coding-detail {
+    display: flex;
+    padding: 8px 10px;
+    gap: 8px;
+  }
+  .session-unified-header {
+    padding: 8px 10px;
+  }
+  .swarm-header-card {
+    padding: 10px;
+  }
+
+  /* Responsive Systems, Modals & Voice Focus HUD */
+  .systems-desktop-table {
+    display: none;
+  }
+  .systems-mobile-cards {
+    display: flex;
+  }
+  .systems-services-grid {
+    grid-template-columns: 1fr;
+  }
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 7px;
+  }
+  .kpi-card {
+    padding: 9px 10px;
+  }
+  .kpi-value {
+    font-size: 17px;
+  }
+  .launch-form-grid,
+  .mission-draft-controls {
+    grid-template-columns: 1fr;
+  }
+  .modal-backdrop {
+    padding: 8px;
+  }
+  .modal-panel {
+    padding: 14px;
+    max-height: 92vh;
+  }
+  .voice-focus-top {
+    padding: 8px 10px;
+    gap: 6px;
   }
   .mobile-dock {
     display: flex !important;
@@ -114,13 +214,24 @@
 
 .mobile-dock {
   display: none;
-  height: calc(58px + env(safe-area-inset-bottom, 0px));
+  height: calc(54px + env(safe-area-inset-bottom, 0px));
   flex-shrink: 0;
   background: rgba(5, 11, 18, 0.98);
   border-top: 1px solid var(--border-subtle);
   align-items: center;
   justify-content: space-around;
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding: 0 2px env(safe-area-inset-bottom, 0px);
   z-index: 15;
+}
+
+.mobile-dock .nav-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 4px 2px;
+  gap: 2px;
+}
+
+.mobile-dock .nav-btn span {
+  font-size: 9px;
 }
 

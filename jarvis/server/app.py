@@ -1106,6 +1106,50 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         except (OpenCodeError, httpx.HTTPError) as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+    @app.delete("/api/coding/sessions/{session_id}")
+    async def coding_delete_session(
+        session_id: str,
+        directory: str | None = None,
+    ) -> dict[str, Any]:
+        tracked = db.get_coding_session(session_id)
+        target_dir = (tracked["project_dir"] if tracked else None) or directory
+        watcher.unwatch(session_id)
+
+        deleted_oc = False
+        if await opencode.healthy():
+            with suppress(OpenCodeError, httpx.HTTPError):
+                await opencode.abort_session(session_id, directory=target_dir)
+            try:
+                tracked_dirs = [
+                    str(r["project_dir"]) for r in db.list_coding_sessions(limit=200)
+                    if r.get("project_dir")
+                ]
+                res = await opencode.delete_session(
+                    session_id,
+                    directory=target_dir,
+                    extra_directories=[d for d in [directory, *tracked_dirs] if d],
+                )
+                deleted_oc = bool(res.get("deleted"))
+            except (OpenCodeError, httpx.HTTPError) as exc:
+                # Keep our tracking row: dropping it while OpenCode still has the session
+                # would make it reappear as an untracked session on the next poll.
+                logger.warning("OpenCode refused to delete session %s: %s", session_id, exc)
+                raise HTTPException(
+                    status_code=502, detail=f"OpenCode could not delete the session: {exc}",
+                ) from exc
+
+        deleted_db = db.delete_coding_session(session_id) is not None
+        # Deleting is idempotent: a session that's already gone everywhere is a success,
+        # so the HUD can drop a stale card instead of showing "not found".
+
+        hub.publish("coding_session_deleted", {"id": session_id})
+        return {
+            "ok": True,
+            "id": session_id,
+            "deleted_opencode": deleted_oc,
+            "deleted_db": deleted_db,
+        }
+
     @app.post("/api/coding/sessions/{session_id}/permissions/{permission_id}")
     async def coding_reply_permission(
         session_id: str, permission_id: str, body: PermissionReplyRequest,
@@ -1225,6 +1269,16 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             return await missions.abort_mission(mission_id)
         except MissionError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.delete("/api/missions/{mission_id}")
+    async def api_delete_mission(mission_id: str) -> dict[str, Any]:
+        try:
+            res = await missions.delete_mission(mission_id)
+        except MissionError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        for sid in res.get("aborted_sessions") or []:
+            watcher.unwatch(str(sid))
+        return res
 
     @app.get("/api/coding/events")
     async def coding_events(directory: str | None = None) -> StreamingResponse:

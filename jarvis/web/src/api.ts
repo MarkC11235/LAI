@@ -57,6 +57,11 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
     } catch {
       /* raw text */
     }
+    if (res.status === 405 && (init.method === "DELETE" || init.method === "PATCH")) {
+      throw new Error(
+        "the running J.A.R.V.I.S. server doesn't have this endpoint yet — restart it (systemctl --user restart lai-jarvis)",
+      );
+    }
     throw new Error(detail || `HTTP ${res.status}`);
   }
   return res.json() as Promise<T>;
@@ -243,6 +248,10 @@ export const api = {
     req<{ ok: boolean; mission: Mission }>(`/api/missions/${encodeURIComponent(id)}/abort`, {
       method: "POST",
     }),
+  deleteMission: (id: string) =>
+    req<{ ok: boolean; id: string }>(`/api/missions/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
   codingSessionDetail: (id: string) =>
     req<CodingSessionDetail>(`/api/coding/sessions/${encodeURIComponent(id)}`),
   sendCodingMessage: (id: string, prompt: string, model_id?: string, target?: string) =>
@@ -254,6 +263,13 @@ export const api = {
     req<{ aborted: boolean }>(`/api/coding/sessions/${encodeURIComponent(id)}/abort`, {
       method: "POST",
     }),
+  deleteCodingSession: (id: string, directory?: string) => {
+    const qs = directory ? `?directory=${encodeURIComponent(directory)}` : "";
+    return req<{ ok: boolean; id: string }>(
+      `/api/coding/sessions/${encodeURIComponent(id)}${qs}`,
+      { method: "DELETE" },
+    );
+  },
   replyCodingPermission: (sessionId: string, permissionId: string, decision: "once" | "always" | "reject") =>
     req<{ ok: boolean }>(
       `/api/coding/sessions/${encodeURIComponent(sessionId)}/permissions/${encodeURIComponent(permissionId)}`,

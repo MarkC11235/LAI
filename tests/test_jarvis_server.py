@@ -478,6 +478,7 @@ def test_voice_transcribe_auto_pulls_missing_model_on_404(monkeypatch):
     from jarvis.server import voice
 
     calls: list[tuple[str, str]] = []
+    transcribe_payloads: list[dict] = []
 
     class FakeAsyncClient:
         def __init__(self, **_kw) -> None:
@@ -491,6 +492,8 @@ def test_voice_transcribe_auto_pulls_missing_model_on_404(monkeypatch):
 
         async def post(self, url: str, **_kw):
             calls.append(("POST", url))
+            if url.endswith("/v1/audio/transcriptions"):
+                transcribe_payloads.append(dict(_kw.get("data") or {}))
             req = httpx.Request("POST", url)
             if url.endswith("/v1/audio/transcriptions") and len(calls) == 1:
                 return httpx.Response(404, request=req, json={"detail": "model not installed"})
@@ -512,6 +515,7 @@ def test_voice_transcribe_auto_pulls_missing_model_on_404(monkeypatch):
         ("POST", "http://127.0.0.1:8001/v1/models/Systran/faster-distil-whisper-small.en"),
         ("POST", "http://127.0.0.1:8001/v1/audio/transcriptions"),
     ]
+    assert transcribe_payloads and all(p.get("vad_filter") == "false" for p in transcribe_payloads)
 
 
 def test_chatterbox_token_loop_detector():
@@ -2525,6 +2529,186 @@ def test_flash_next_zero_reload_reasoning_kwargs_and_dual_card_peer_protection()
         avoid_local_gpu=True,
     )
     assert chosen_explicit == "SYCL1"
+
+
+def test_delete_coding_session_and_mission_endpoints(tmp_path: Path, monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from jarvis.server.app import create_app
+
+    cfg = ServerConfig(
+        host="127.0.0.1",
+        port=3100,
+        db_path=tmp_path / "jarvis.db",
+        secret_file=tmp_path / "jarvis.secret",
+        opencode_password_file=tmp_path / "opencode.password",
+        swap_base_url="http://127.0.0.1:1",
+        speaches_url="http://127.0.0.1:1",
+        jarvis_tts_url="http://127.0.0.1:1",
+        chatterbox_url="http://127.0.0.1:1",
+        mcpo_url="http://127.0.0.1:1",
+        searxng_url="http://127.0.0.1:1",
+        opencode_url="http://127.0.0.1:1",
+        ldr_url="http://127.0.0.1:1",
+        webui_url="http://127.0.0.1:1",
+        web_dist_dir=tmp_path / "dist",
+    )
+    app = create_app(cfg)
+    token = cfg.secret_file.read_text().strip()
+    headers = {"Authorization": f"Bearer {token}"}
+    client = TestClient(app)
+
+    db = app.state.db
+    oc = app.state.opencode
+
+    oc_calls: list[tuple[str, str, str | None]] = []
+
+    async def fake_healthy() -> bool:
+        return True
+
+    async def fake_abort(sid: str, directory: str | None = None):
+        oc_calls.append(("abort", sid, directory))
+        return {"aborted": True, "session_id": sid}
+
+    async def fake_delete(sid: str, directory: str | None = None, **_kw):
+        oc_calls.append(("delete", sid, directory))
+        return {"deleted": True, "session_id": sid}
+
+    monkeypatch.setattr(oc, "healthy", fake_healthy)
+    monkeypatch.setattr(oc, "abort_session", fake_abort)
+    monkeypatch.setattr(oc, "delete_session", fake_delete)
+
+    # 1. Seed a mission with a running worker session + note, and a solo coding session
+    mission = db.create_mission(
+        title="Cleanup Test Swarm",
+        goal="Test removal",
+        project="LAI",
+        repo_dir=str(tmp_path),
+    )
+    task = db.add_mission_task(
+        mission_id=mission["id"],
+        role="worker-a",
+        title="Worker A",
+        prompt="Do A",
+    )
+    db.update_mission_task(task["id"], status="running", opencode_session_id="ses_worker_a")
+    db.add_mission_note(mission["id"], "user", "Check cleanup")
+    db.upsert_coding_session(
+        opencode_session_id="ses_worker_a",
+        title="Worker A",
+        project_dir=str(tmp_path),
+        model_id="qwen4-35b-c1",
+        mission_id=mission["id"],
+        role="worker-a",
+    )
+    db.upsert_coding_session(
+        opencode_session_id="ses_solo",
+        title="Solo Session",
+        project_dir=str(tmp_path),
+        model_id="qwen4-35b-c1",
+    )
+
+    # 2. Delete the swarm: aborts running worker, removes mission, unlinks coding_session
+    del_m = client.delete(f"/api/missions/{mission['id']}", headers=headers)
+    assert del_m.status_code == 200
+    assert del_m.json()["ok"] is True
+    assert "ses_worker_a" in del_m.json()["aborted_sessions"]
+    assert db.get_mission(mission["id"]) is None
+    # Worker coding session still exists cleanly without dangling mission_id
+    worker_cs = db.get_coding_session("ses_worker_a")
+    assert worker_cs is not None
+    assert worker_cs["mission_id"] == ""
+    assert worker_cs["role"] == ""
+    # Second delete returns 404
+    assert client.delete(f"/api/missions/{mission['id']}", headers=headers).status_code == 404
+
+    # 3. Delete a coding session: aborts & deletes on OpenCode + removes DB row
+    del_s = client.delete("/api/coding/sessions/ses_solo", headers=headers)
+    assert del_s.status_code == 200
+    body = del_s.json()
+    assert body["ok"] is True
+    assert body["deleted_opencode"] is True
+    assert body["deleted_db"] is True
+    assert db.get_coding_session("ses_solo") is None
+    assert ("delete", "ses_solo", str(tmp_path)) in oc_calls
+
+    # 3b. If OpenCode refuses the delete, keep the tracking row and surface the error
+    from jarvis.server.opencode import OpenCodeError
+
+    async def failing_delete(sid: str, directory: str | None = None, **_kw):
+        raise OpenCodeError("nope")
+
+    monkeypatch.setattr(oc, "delete_session", failing_delete)
+    db.upsert_coding_session(
+        opencode_session_id="ses_stuck",
+        title="Stuck",
+        project_dir=str(tmp_path),
+        model_id="qwen4-35b-c1",
+    )
+    assert client.delete("/api/coding/sessions/ses_stuck", headers=headers).status_code == 502
+    assert db.get_coding_session("ses_stuck") is not None
+    monkeypatch.setattr(oc, "delete_session", fake_delete)
+
+    # 4. Deleting a tracked session still succeeds when OpenCode is offline
+    async def fake_unhealthy() -> bool:
+        return False
+
+    monkeypatch.setattr(oc, "healthy", fake_unhealthy)
+    del_w = client.delete("/api/coding/sessions/ses_worker_a", headers=headers)
+    assert del_w.status_code == 200
+    assert del_w.json()["deleted_db"] is True
+    assert del_w.json()["deleted_opencode"] is False
+    assert db.get_coding_session("ses_worker_a") is None
+    # Unknown session when OpenCode is offline -> idempotent success, nothing deleted
+    gone = client.delete("/api/coding/sessions/ses_nonexistent", headers=headers)
+    assert gone.status_code == 200
+    assert gone.json()["deleted_db"] is False
+    assert gone.json()["deleted_opencode"] is False
+
+
+def test_opencode_delete_session_resolves_owning_directory():
+    import asyncio
+
+    httpx = pytest.importorskip("httpx")
+    from jarvis.server.opencode import OpenCodeClient
+
+    calls: list[tuple[str, str, str | None]] = []
+    owning = "/home/mark/projects/LAI-wt/agent-a"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        d = request.url.params.get("directory")
+        calls.append((request.method, request.url.path, d))
+        if request.url.path != "/session/ses_x":
+            return httpx.Response(404)
+        if request.method == "GET":
+            # Only visible from the default listing, reporting its own worktree directory
+            if d is None:
+                return httpx.Response(200, json={"id": "ses_x", "directory": owning})
+            return httpx.Response(404, json={"name": "NotFoundError"})
+        if request.method == "DELETE":
+            if d == owning and request.headers.get("x-opencode-directory") == owning:
+                return httpx.Response(200, json=True)
+            return httpx.Response(404, json={"name": "NotFoundError"})
+        return httpx.Response(405)
+
+    oc = OpenCodeClient("http://oc.test", password_file=Path("/nonexistent"))
+    oc._shared_client = httpx.AsyncClient(
+        base_url="http://oc.test", transport=httpx.MockTransport(handler),
+    )
+    oc._shared_auth = None
+
+    res = asyncio.run(oc.delete_session("ses_x", directory="/home/mark/projects/LAI"))
+    assert res["deleted"] is True
+    assert res["directory"] == owning
+    assert ("DELETE", "/session/ses_x", owning) in calls
+
+    # Session not visible anywhere -> not_found, no DELETE attempted
+    calls.clear()
+    res2 = asyncio.run(oc.delete_session("ses_missing", directory="/tmp"))
+    assert res2["not_found"] is True
+    assert not any(m == "DELETE" for m, _, _ in calls)
+
 
 
 

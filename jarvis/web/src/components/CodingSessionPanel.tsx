@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDown,
-  Check,
+  ArrowLeft,
   ChevronDown,
   ChevronRight,
   Clock,
@@ -10,6 +10,7 @@ import {
   FolderGit2,
   GitBranch,
   GitMerge,
+  Layers,
   Plus,
   RefreshCw,
   Search,
@@ -19,17 +20,18 @@ import {
   Terminal,
   Trash2,
   Wrench,
-  X,
 } from "lucide-react";
 import { api } from "../api";
 import { renderSafeMarkdown } from "../utils/markdown";
-import { findModelTarget, groupModelsByTarget, resolveEffectiveTargetModels } from "../utils/targets";
-import { MissionBoard } from "./MissionBoard";
+import { findModelTarget } from "../utils/targets";
+import { LaunchAgentModal } from "./LaunchAgentModal";
+import { MissionBoard, missionStatusTone } from "./MissionBoard";
 import type {
   CodingPermission,
   CodingSessionDetail,
   CodingSessionSummary,
   JarvisSettings,
+  Mission,
   ProjectEntry,
   RegistryModel,
   WorktreeInfo,
@@ -44,6 +46,7 @@ interface CodingSessionPanelProps {
 }
 
 type ToolPart = NonNullable<CodingSessionDetail["messages"][number]["parts"]>[number];
+type SidebarTab = "sessions" | "swarms";
 
 function repoName(dir: string | undefined | null): string {
   if (!dir) return "workspace";
@@ -191,60 +194,52 @@ export function CodingSessionPanel({
 }: CodingSessionPanelProps) {
   const [opencodeUp, setOpencodeUp] = useState(false);
   const [sessions, setSessions] = useState<CodingSessionSummary[]>([]);
+  const [missions, setMissions] = useState<Mission[]>([]);
   const [permissions, setPermissions] = useState<CodingPermission[]>([]);
   const [projects, setProjects] = useState<ProjectEntry[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(initialSessionId ?? null);
-  const [detail, setDetail] = useState<CodingSessionDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Left sidebar filter & new session drawer
-  const [sessionFilter, setSessionFilter] = useState("");
-  const [newOpen, setNewOpen] = useState(false);
-  const [projectInput, setProjectInput] = useState("");
-  const [taskInput, setTaskInput] = useState("");
-  const [selectedTarget, setSelectedTarget] = useState<string>("");
-  const [codingModel, setCodingModel] = useState(settings.default_coding_model);
-  const [useWorktree, setUseWorktree] = useState(false);
-  const [creating, setCreating] = useState(false);
+  // Navigation state: unified Sessions | Swarms sidebar + full-height right pane
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>("sessions");
+  const [viewKind, setViewKind] = useState<"session" | "swarm">("session");
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(initialSessionId ?? null);
+  const [selectedMissionId, setSelectedMissionId] = useState<string | null>(null);
+  const [returnToMission, setReturnToMission] = useState<Mission | null>(null);
+  const [mobilePane, setMobilePane] = useState<"list" | "detail">(initialSessionId ? "detail" : "list");
 
-  // Worktree inspection & merge controls for isolated sessions
+  // Search, launcher modal & session detail state
+  const [searchFilter, setSearchFilter] = useState("");
+  const [launchModalOpen, setLaunchModalOpen] = useState(false);
+  const [detail, setDetail] = useState<CodingSessionDetail | null>(null);
   const [worktreeInfo, setWorktreeInfo] = useState<WorktreeInfo | null>(null);
   const [wtBusy, setWtBusy] = useState(false);
+  const [filesOpen, setFilesOpen] = useState(false);
 
-  const targetGroups = useMemo(() => groupModelsByTarget(models), [models]);
-  const effectiveTargets = useMemo(
-    () => resolveEffectiveTargetModels(settings, models),
-    [settings, models],
-  );
-
-  // Transcript controls: controlled tool dropdown state + smart auto-scroll
+  // Transcript controls
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [showJumpBottom, setShowJumpBottom] = useState(false);
-
-  // Follow-up control
   const [followUp, setFollowUp] = useState("");
   const [sending, setSending] = useState(false);
   const [waking, setWaking] = useState(false);
 
-  const selectedIdRef = useRef<string | null>(selectedId);
+  const selectedIdRef = useRef<string | null>(selectedSessionId);
   const listInFlightRef = useRef(false);
+  // Ids removed in this tab: an in-flight poll started before the delete must not bring them back.
+  const deletedSessionIdsRef = useRef<Set<string>>(new Set());
+  const deletedMissionIdsRef = useRef<Set<string>>(new Set());
   const detailInFlightRef = useRef(false);
   const transcriptRef = useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = useRef(true);
   const lastScrolledSessionRef = useRef<string | null>(null);
-  selectedIdRef.current = selectedId;
+  selectedIdRef.current = selectedSessionId;
 
-  // Sync coding model whenever user switches machine target or default coding model
   useEffect(() => {
-    if (selectedTarget && effectiveTargets[selectedTarget]) {
-      setCodingModel(effectiveTargets[selectedTarget]);
-    } else if (!selectedTarget) {
-      setCodingModel(settings.default_coding_model);
+    if (initialSessionId) {
+      setSelectedSessionId(initialSessionId);
+      setViewKind("session");
+      setReturnToMission(null);
+      setMobilePane("detail");
     }
-  }, [selectedTarget, effectiveTargets, settings.default_coding_model]);
-
-  useEffect(() => {
-    if (initialSessionId) setSelectedId(initialSessionId);
   }, [initialSessionId]);
 
   const scrollTranscriptToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
@@ -255,21 +250,35 @@ export function CodingSessionPanel({
     setShowJumpBottom(false);
   }, []);
 
+  const refreshMissions = useCallback(async () => {
+    try {
+      const mList = (await api.listMissions(undefined, 25)).filter(
+        (m) => !deletedMissionIdsRef.current.has(m.id),
+      );
+      setMissions(mList);
+      setSelectedMissionId((prev) => {
+        if (prev && mList.some((m) => m.id === prev)) return prev;
+        return mList[0]?.id ?? null;
+      });
+    } catch {
+      /* transient error */
+    }
+  }, []);
+
   const refreshList = useCallback(async () => {
     if (listInFlightRef.current) return;
     listInFlightRef.current = true;
     try {
       const [sessRes, projRes] = await Promise.all([api.codingSessions(), api.codingProjects()]);
+      const liveSessions = sessRes.sessions.filter((s) => !deletedSessionIdsRef.current.has(s.id));
       setOpencodeUp(sessRes.opencode_up);
-      setSessions(sessRes.sessions);
+      setSessions(liveSessions);
       setPermissions(sessRes.permissions);
       setProjects(projRes.projects);
-      if (projRes.projects.length > 0) {
-        setProjectInput((prev) => prev || projRes.projects[0].name);
-      }
-      if (sessRes.sessions.length > 0) {
-        setSelectedId((prev) => prev || sessRes.sessions[0].id);
-      }
+      setSelectedSessionId((prev) => {
+        if (prev && liveSessions.some((s) => s.id === prev)) return prev;
+        return liveSessions[0]?.id ?? null;
+      });
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -295,35 +304,44 @@ export function CodingSessionPanel({
 
   useEffect(() => {
     void refreshList();
+    void refreshMissions();
     const timer = window.setInterval(() => {
       void refreshList();
       if (selectedIdRef.current) void refreshDetail(selectedIdRef.current);
     }, 4000);
     return () => clearInterval(timer);
-  }, [refreshList, refreshDetail]);
+  }, [refreshList, refreshMissions, refreshDetail]);
 
   useEffect(() => {
-    if (!selectedId) return;
+    void refreshMissions();
+    void refreshList();
+  }, [missionSyncVersion, refreshMissions, refreshList]);
+
+  useEffect(() => {
+    if (!selectedSessionId) {
+      setDetail(null);
+      return;
+    }
     stickToBottomRef.current = true;
     lastScrolledSessionRef.current = null;
     setExpandedTools({});
+    setFilesOpen(false);
     setShowJumpBottom(false);
-    void refreshDetail(selectedId);
-  }, [selectedId, refreshDetail]);
+    void refreshDetail(selectedSessionId);
+  }, [selectedSessionId, refreshDetail]);
 
-  // Snap to latest message whenever a session loads, and keep following if user is near bottom
   const msgCount = detail?.messages.length ?? 0;
   const lastMsgParts = detail?.messages[msgCount - 1]?.parts?.length ?? 0;
   useEffect(() => {
-    if (!detail || !selectedId || detail.id !== selectedId) return;
-    const isFirstPaintForSession = lastScrolledSessionRef.current !== selectedId;
+    if (viewKind !== "session" || !detail || !selectedSessionId || detail.id !== selectedSessionId) return;
+    const isFirstPaintForSession = lastScrolledSessionRef.current !== selectedSessionId;
     if (isFirstPaintForSession) {
-      lastScrolledSessionRef.current = selectedId;
+      lastScrolledSessionRef.current = selectedSessionId;
       requestAnimationFrame(() => scrollTranscriptToBottom("auto"));
     } else if (stickToBottomRef.current) {
       requestAnimationFrame(() => scrollTranscriptToBottom("smooth"));
     }
-  }, [detail, selectedId, msgCount, lastMsgParts, scrollTranscriptToBottom]);
+  }, [viewKind, detail, selectedSessionId, msgCount, lastMsgParts, scrollTranscriptToBottom]);
 
   const handleTranscriptScroll = () => {
     const el = transcriptRef.current;
@@ -338,48 +356,123 @@ export function CodingSessionPanel({
     setExpandedTools((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const handleCreate = async () => {
-    if (!projectInput.trim() || !taskInput.trim()) return;
-    setCreating(true);
-    setError(null);
-    try {
-      const res = await api.createCodingSession({
-        project: projectInput.trim(),
-        task: taskInput.trim(),
-        model_id: codingModel,
-        target: selectedTarget || undefined,
-        worktree: useWorktree,
-      });
-      const sid = String(res.session_id || "");
-      setTaskInput("");
-      setNewOpen(false);
-      onNotify(
-        selectedTarget
-          ? `Coding session launched on ${selectedTarget} (${codingModel})`
-          : `Coding session launched (${codingModel})`,
-        "ok",
-      );
-      await refreshList();
-      if (sid) setSelectedId(sid);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setError(msg);
-      onNotify(`Launch failed: ${msg}`, "error");
-    } finally {
-      setCreating(false);
+  // Map each session_id belonging to a swarm -> { mission, role }
+  const swarmInfoBySession = useMemo(() => {
+    const map = new Map<string, { mission: Mission; role: string }>();
+    for (const m of missions) {
+      for (const t of m.tasks) {
+        if (t.opencode_session_id) {
+          map.set(t.opencode_session_id, { mission: m, role: t.role });
+        }
+      }
     }
+    return map;
+  }, [missions]);
+
+  const permsBySession = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of permissions) {
+      const sid = p.sessionID || "";
+      if (sid) map.set(sid, (map.get(sid) ?? 0) + 1);
+    }
+    return map;
+  }, [permissions]);
+
+  const activeSessionCount = useMemo(
+    () =>
+      sessions.filter(
+        (s) => Boolean(s.status?.type && s.status.type !== "idle") || (permsBySession.get(s.id) ?? 0) > 0,
+      ).length,
+    [sessions, permsBySession],
+  );
+
+  const activeSwarmCount = useMemo(
+    () => missions.filter((m) => ["running", "reviewing", "awaiting_user"].includes(m.status)).length,
+    [missions],
+  );
+
+  const filteredSessions = useMemo(() => {
+    const q = searchFilter.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter((s) => {
+      const sw = swarmInfoBySession.get(s.id);
+      return (
+        s.title.toLowerCase().includes(q) ||
+        (s.project_dir || "").toLowerCase().includes(q) ||
+        (s.model_id || "").toLowerCase().includes(q) ||
+        (sw?.role || "").toLowerCase().includes(q) ||
+        (sw?.mission.title || "").toLowerCase().includes(q)
+      );
+    });
+  }, [sessions, searchFilter, swarmInfoBySession]);
+
+  const { activeSessions, recentSessions } = useMemo(() => {
+    const active: CodingSessionSummary[] = [];
+    const recent: CodingSessionSummary[] = [];
+    for (const s of filteredSessions) {
+      const busy = Boolean(s.status?.type && s.status.type !== "idle");
+      const hasPerm = (permsBySession.get(s.id) ?? 0) > 0;
+      if (busy || hasPerm) active.push(s);
+      else recent.push(s);
+    }
+    return { activeSessions: active, recentSessions: recent };
+  }, [filteredSessions, permsBySession]);
+
+  const filteredMissions = useMemo(() => {
+    const q = searchFilter.trim().toLowerCase();
+    if (!q) return missions;
+    return missions.filter(
+      (m) =>
+        m.title.toLowerCase().includes(q) ||
+        m.goal.toLowerCase().includes(q) ||
+        m.project.toLowerCase().includes(q),
+    );
+  }, [missions, searchFilter]);
+
+  const selectedSummary = sessions.find((s) => s.id === selectedSessionId) ?? null;
+  const selectedMission = missions.find((m) => m.id === selectedMissionId) ?? null;
+
+  const refreshWorktree = useCallback(async (id: string) => {
+    try {
+      const info = await api.codingWorktree(id);
+      if (selectedIdRef.current === id) setWorktreeInfo(info);
+    } catch {
+      if (selectedIdRef.current === id) setWorktreeInfo(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (selectedSummary?.branch_name && selectedSessionId) {
+      void refreshWorktree(selectedSessionId);
+    } else {
+      setWorktreeInfo(null);
+    }
+  }, [selectedSessionId, selectedSummary?.branch_name, refreshWorktree]);
+
+  const openSession = (sid: string, fromMission: Mission | null = null) => {
+    setSelectedSessionId(sid);
+    setReturnToMission(fromMission);
+    setViewKind("session");
+    setMobilePane("detail");
+  };
+
+  const openSwarm = (mid: string) => {
+    setSelectedMissionId(mid);
+    setViewKind("swarm");
+    setReturnToMission(null);
+    setMobilePane("detail");
   };
 
   const handleFollowUp = async () => {
-    if (!selectedId || !followUp.trim()) return;
+    if (!selectedSessionId || !followUp.trim()) return;
     setSending(true);
     stickToBottomRef.current = true;
     try {
-      const sessionModel = selectedSummary?.model_id || codingModel;
-      await api.sendCodingMessage(selectedId, followUp.trim(), sessionModel);
+      const sessionModel = selectedSummary?.model_id || settings.default_coding_model;
+      await api.sendCodingMessage(selectedSessionId, followUp.trim(), sessionModel);
       setFollowUp("");
       onNotify("Instruction sent to coding agent", "ok");
-      await refreshDetail(selectedId);
+      await refreshDetail(selectedSessionId);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setError(msg);
@@ -415,55 +508,11 @@ export function CodingSessionPanel({
     }
   };
 
-  const permsBySession = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const p of permissions) {
-      const sid = p.sessionID || "";
-      if (sid) map.set(sid, (map.get(sid) ?? 0) + 1);
-    }
-    return map;
-  }, [permissions]);
-
-  const activeCount = useMemo(
-    () => sessions.filter((s) => s.status?.type && s.status.type !== "idle").length,
-    [sessions],
-  );
-
-  const filteredSessions = useMemo(() => {
-    const q = sessionFilter.trim().toLowerCase();
-    if (!q) return sessions;
-    return sessions.filter(
-      (s) =>
-        s.title.toLowerCase().includes(q) ||
-        (s.project_dir || "").toLowerCase().includes(q) ||
-        (s.model_id || "").toLowerCase().includes(q),
-    );
-  }, [sessions, sessionFilter]);
-
-  const selectedSummary = sessions.find((s) => s.id === selectedId) ?? null;
-
-  const refreshWorktree = useCallback(async (id: string) => {
-    try {
-      const info = await api.codingWorktree(id);
-      if (selectedIdRef.current === id) setWorktreeInfo(info);
-    } catch {
-      if (selectedIdRef.current === id) setWorktreeInfo(null);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (selectedSummary?.branch_name && selectedId) {
-      void refreshWorktree(selectedId);
-    } else {
-      setWorktreeInfo(null);
-    }
-  }, [selectedId, selectedSummary?.branch_name, refreshWorktree]);
-
   const handleMergeWorktree = async (commitUncommitted: boolean) => {
-    if (!selectedId) return;
+    if (!selectedSessionId) return;
     setWtBusy(true);
     try {
-      const res = await api.mergeCodingWorktree(selectedId, {
+      const res = await api.mergeCodingWorktree(selectedSessionId, {
         commit_uncommitted: commitUncommitted,
         cleanup: true,
       });
@@ -473,7 +522,7 @@ export function CodingSessionPanel({
           : "Branch merged",
         "ok",
       );
-      await refreshWorktree(selectedId);
+      await refreshWorktree(selectedSessionId);
       await refreshList();
     } catch (err) {
       onNotify(`Merge failed: ${err instanceof Error ? err.message : String(err)}`, "error");
@@ -483,12 +532,12 @@ export function CodingSessionPanel({
   };
 
   const handleCleanupWorktree = async () => {
-    if (!selectedId) return;
+    if (!selectedSessionId) return;
     setWtBusy(true);
     try {
-      await api.cleanupCodingWorktree(selectedId, { delete_branch: true, force: true });
+      await api.cleanupCodingWorktree(selectedSessionId, { delete_branch: true, force: true });
       onNotify("Worktree removed", "ok");
-      await refreshWorktree(selectedId);
+      await refreshWorktree(selectedSessionId);
       await refreshList();
     } catch (err) {
       onNotify(`Cleanup failed: ${err instanceof Error ? err.message : String(err)}`, "error");
@@ -497,20 +546,161 @@ export function CodingSessionPanel({
     }
   };
 
+  const handleDeleteSession = async (session: CodingSessionSummary) => {
+    const id = session.id;
+    deletedSessionIdsRef.current.add(id);
+    setSessions((prev) => {
+      const next = prev.filter((s) => s.id !== id);
+      if (selectedIdRef.current === id) {
+        const fallback = next[0]?.id ?? null;
+        setSelectedSessionId(fallback);
+        if (!fallback) {
+          setDetail(null);
+          setMobilePane("list");
+        }
+      }
+      return next;
+    });
+    try {
+      await api.deleteCodingSession(id, session.project_dir || undefined);
+      onNotify("Session removed", "ok");
+      void refreshList();
+      void refreshMissions();
+    } catch (err) {
+      deletedSessionIdsRef.current.delete(id);
+      onNotify(`Remove failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      void refreshList();
+    }
+  };
+
+  const handleDeleteMission = async (missionId: string) => {
+    deletedMissionIdsRef.current.add(missionId);
+    setMissions((prev) => {
+      const next = prev.filter((m) => m.id !== missionId);
+      if (selectedMissionId === missionId) {
+        const fallback = next[0]?.id ?? null;
+        setSelectedMissionId(fallback);
+        if (!fallback) {
+          setMobilePane("list");
+        }
+      }
+      return next;
+    });
+    setReturnToMission((prev) => (prev?.id === missionId ? null : prev));
+    try {
+      await api.deleteMission(missionId);
+      onNotify("Swarm removed", "ok");
+      void refreshMissions();
+      void refreshList();
+    } catch (err) {
+      deletedMissionIdsRef.current.delete(missionId);
+      onNotify(`Remove failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      void refreshMissions();
+    }
+  };
+
+  const renderSessionCard = (s: CodingSessionSummary) => {
+    const busy = Boolean(s.status?.type && s.status.type !== "idle");
+    const permCount = permsBySession.get(s.id) ?? 0;
+    const isSelected = viewKind === "session" && selectedSessionId === s.id;
+    const stateClass = permCount > 0 ? "perm" : busy ? "busy" : "idle";
+    const sw = swarmInfoBySession.get(s.id);
+    return (
+      <div
+        role="button"
+        tabIndex={0}
+        key={s.id}
+        className={`coding-session-card ${isSelected ? "selected" : ""} ${stateClass}`}
+        onClick={() => openSession(s.id, null)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            openSession(s.id, null);
+          }
+        }}
+        title={`${s.title}\n${s.project_dir || s.id}`}
+      >
+        <div className="coding-session-top">
+          <span className="coding-session-title">{s.title}</span>
+          <div className="coding-card-top-right">
+            <span
+              className={`pill ${permCount > 0 ? "crimson" : busy ? "amber" : "muted"}`}
+              style={{ fontSize: 9, padding: "1px 6px", flexShrink: 0 }}
+            >
+              {permCount > 0 ? "APPROVAL" : busy ? s.status?.type || "busy" : "idle"}
+            </span>
+            <button
+              type="button"
+              className="btn ghost sm coding-card-del"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                void handleDeleteSession(s);
+              }}
+              title="Remove session"
+            >
+              <Trash2 size={12} />
+            </button>
+          </div>
+        </div>
+
+        <div className="coding-session-meta">
+          <span className="coding-meta-chip">
+            <FolderGit2 size={10} />
+            {repoName(s.repo_dir || s.project_dir || s.id)}
+          </span>
+          {sw && (
+            <span className="coding-meta-chip swarm" title={`Swarm: ${sw.mission.title}`}>
+              <Layers size={9} />
+              {sw.role}
+            </span>
+          )}
+          {s.branch_name && (
+            <span className="coding-meta-chip" style={{ color: "var(--emerald)" }} title={s.branch_name}>
+              <GitBranch size={10} />
+              {s.branch_name.replace(/^jarvis\//, "")}
+            </span>
+          )}
+          {s.model_id && (
+            <span className="coding-meta-chip muted">
+              <Cpu size={10} />
+              {(() => {
+                const tgt = findModelTarget(s.model_id, models);
+                const short = s.model_id.replace("-mtp", "");
+                return tgt && !short.toLowerCase().startsWith(`${tgt.toLowerCase()}/`)
+                  ? `${tgt} · ${short}`
+                  : short;
+              })()}
+            </span>
+          )}
+          {s.updated_at > 0 && (
+            <span className="coding-meta-time">
+              <Clock size={9} />
+              {fmtAgo(s.updated_at)}
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const parentSwarmForSession =
+    returnToMission ?? (selectedSessionId ? swarmInfoBySession.get(selectedSessionId)?.mission ?? null : null);
+
   return (
-    <div className="coding-layout">
-      {/* Left: Stark Coding Agent Sidebar */}
+    <div className={`coding-layout mobile-${mobilePane}`}>
+      {/* Left: Unified Sessions | Swarms Sidebar */}
       <aside className="coding-list">
         <div className="coding-list-header">
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
               <span className={`hud-dot ${opencodeUp ? "emerald" : "off"}`} />
               <div style={{ minWidth: 0 }}>
-                <div className="coding-list-brand">OPENCODE AGENTS</div>
+                <div className="coding-list-brand">AGENTS</div>
                 <div className="coding-list-sub">
                   {opencodeUp
-                    ? `${activeCount} running · ${sessions.length} total`
-                    : "Standby (:4096)"}
+                    ? `${activeSessionCount} active · ${sessions.length} sessions`
+                    : "OpenCode standby (:4096)"}
                 </div>
               </div>
             </div>
@@ -518,38 +708,69 @@ export function CodingSessionPanel({
               <button
                 type="button"
                 className="btn ghost sm"
-                onClick={() => void refreshList()}
-                title="Refresh coding sessions"
+                onClick={() => {
+                  void refreshList();
+                  void refreshMissions();
+                }}
+                title="Refresh agents and swarms"
               >
                 <RefreshCw size={12} />
               </button>
               <button
                 type="button"
-                className={`btn sm ${newOpen ? "amber" : "primary"}`}
-                onClick={() => setNewOpen((v) => !v)}
+                className="btn sm primary"
+                onClick={() => setLaunchModalOpen(true)}
               >
-                {newOpen ? <X size={12} /> : <Plus size={12} />} {newOpen ? "Close" : "New"}
+                <Plus size={12} /> New
               </button>
             </div>
           </div>
 
-          {sessions.length > 3 && (
-            <div className="coding-search-wrap">
-              <Search size={12} className="coding-search-icon" />
-              <input
-                className="input coding-search-input"
-                value={sessionFilter}
-                onChange={(e) => setSessionFilter(e.target.value)}
-                placeholder="Filter sessions or repos..."
-              />
-            </div>
-          )}
+          <div className="agents-seg-tabs">
+            <button
+              type="button"
+              className={`agents-seg-btn ${sidebarTab === "sessions" ? "active" : ""}`}
+              onClick={() => setSidebarTab("sessions")}
+            >
+              <Terminal size={12} />
+              <span>Sessions</span>
+              <span className={`agents-seg-count ${activeSessionCount > 0 ? "amber" : ""}`}>
+                {sessions.length}
+              </span>
+            </button>
+            <button
+              type="button"
+              className={`agents-seg-btn ${sidebarTab === "swarms" ? "active" : ""}`}
+              onClick={() => {
+                setSidebarTab("swarms");
+                if (selectedMissionId) {
+                  setViewKind("swarm");
+                }
+              }}
+            >
+              <Layers size={12} />
+              <span>Swarms</span>
+              <span className={`agents-seg-count ${activeSwarmCount > 0 ? "amber" : ""}`}>
+                {missions.length}
+              </span>
+            </button>
+          </div>
+
+          <div className="coding-search-wrap">
+            <Search size={12} className="coding-search-icon" />
+            <input
+              className="input coding-search-input"
+              value={searchFilter}
+              onChange={(e) => setSearchFilter(e.target.value)}
+              placeholder={sidebarTab === "sessions" ? "Filter sessions, repos, roles..." : "Filter swarms..."}
+            />
+          </div>
         </div>
 
         <div className="coding-list-scroll">
           {!opencodeUp && (
             <div className="hud-card" style={{ fontSize: 12, color: "var(--text-muted)" }}>
-              OpenCode (:4096) is in standby. Starting a new session wakes it automatically on SYCL1.
+              OpenCode (:4096) is in standby. Starting a session wakes it automatically.
               <button
                 type="button"
                 className="btn sm amber"
@@ -574,379 +795,290 @@ export function CodingSessionPanel({
             </div>
           )}
 
-          {newOpen && (
-            <div className="hud-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <div className="hud-label" style={{ marginBottom: 0 }}>
-                <span>DISPATCH CODING AGENT</span>
-              </div>
-              <div>
-                <div style={{ fontSize: 10, color: "var(--text-muted)", marginBottom: 3 }}>
-                  Project (under {settings.projects_root} or full path)
-                </div>
-                <input
-                  className="input"
-                  list="jarvis-projects-list"
-                  value={projectInput}
-                  onChange={(e) => setProjectInput(e.target.value)}
-                  placeholder="LAI"
-                />
-                <datalist id="jarvis-projects-list">
-                  {projects.map((p) => (
-                    <option key={p.path} value={p.name} />
-                  ))}
-                </datalist>
-              </div>
-              <div>
-                <div style={{ fontSize: 10, color: "var(--text-muted)", marginBottom: 4 }}>
-                  Machine / Compute Target
-                </div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 6 }}>
-                  <button
-                    type="button"
-                    className={`btn sm ${selectedTarget === "" ? "primary" : "ghost"}`}
-                    style={{ fontSize: 10, padding: "2px 7px" }}
-                    onClick={() => {
-                      setSelectedTarget("");
-                      setCodingModel(settings.default_coding_model);
-                    }}
-                  >
-                    Default
-                  </button>
-                  {targetGroups.map((g) => (
-                    <button
-                      type="button"
-                      key={g.id}
-                      className={`btn sm ${selectedTarget === g.id ? (g.isPeer ? "primary" : "amber") : "ghost"}`}
-                      style={{ fontSize: 10, padding: "2px 7px" }}
-                      onClick={() => {
-                        setSelectedTarget(g.id);
-                        if (effectiveTargets[g.id]) setCodingModel(effectiveTargets[g.id]);
-                      }}
-                      title={`Run on ${g.label} (${effectiveTargets[g.id] ?? ""})`}
-                    >
-                      {g.id}
-                    </button>
-                  ))}
-                </div>
-                <div style={{ fontSize: 10, color: "var(--text-muted)", marginBottom: 3 }}>
-                  Model
-                </div>
-                <select
-                  className="select"
-                  value={codingModel}
-                  onChange={(e) => {
-                    const nextModel = e.target.value;
-                    setCodingModel(nextModel);
-                    const tgt = findModelTarget(nextModel, models);
-                    if (tgt) setSelectedTarget(tgt);
-                  }}
-                >
-                  {targetGroups.map((g) => (
-                    <optgroup key={g.id} label={g.label}>
-                      {g.models.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          [{g.id}] {m.id}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
-              </div>
-              <label
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                  fontSize: 11,
-                  color: "var(--text-muted)",
-                  cursor: "pointer",
-                }}
-                title="Creates a separate git worktree + branch so multiple agents can edit this repo concurrently"
-              >
-                <input
-                  type="checkbox"
-                  checked={useWorktree}
-                  onChange={(e) => setUseWorktree(e.target.checked)}
-                />
-                <GitBranch size={11} />
-                <span>Isolate in git worktree (safe for parallel agents)</span>
-              </label>
-              <textarea
-                className="textarea"
-                rows={3}
-                value={taskInput}
-                onChange={(e) => setTaskInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-                    e.preventDefault();
-                    void handleCreate();
-                  }
-                }}
-                placeholder="Describe the engineering task..."
-              />
-              <button
-                type="button"
-                className="btn primary"
-                onClick={() => void handleCreate()}
-                disabled={creating || !projectInput.trim() || !taskInput.trim()}
-              >
-                {creating ? "Initializing..." : "Launch Session"}
-              </button>
-            </div>
-          )}
-
           {permissions.length > 0 && (
-            <div className="hud-card" style={{ borderColor: "rgba(255,77,94,0.55)" }}>
-              <div className="hud-label" style={{ color: "var(--crimson)" }}>
-                <span style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                  <ShieldAlert size={12} /> {permissions.length} PERMISSION(S) WAITING
-                </span>
-              </div>
-              {permissions.map((perm) => (
-                <div key={perm.id} style={{ fontSize: 11, marginBottom: 8 }}>
-                  <div style={{ fontFamily: "var(--font-mono)", color: "var(--text-main)" }}>
-                    {perm.title || perm.permission || perm.id}
-                  </div>
-                  <div style={{ display: "flex", gap: 5, marginTop: 5 }}>
-                    <button
-                      type="button"
-                      className="btn sm primary"
-                      onClick={() => void handlePermission(perm.sessionID || selectedId || "", perm.id, "once")}
-                    >
-                      <Check size={11} /> Once
-                    </button>
-                    <button
-                      type="button"
-                      className="btn sm amber"
-                      onClick={() => void handlePermission(perm.sessionID || selectedId || "", perm.id, "always")}
-                    >
-                      Always
-                    </button>
-                    <button
-                      type="button"
-                      className="btn sm danger"
-                      onClick={() => void handlePermission(perm.sessionID || selectedId || "", perm.id, "reject")}
-                    >
-                      <X size={11} /> Deny
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
+            <button
+              type="button"
+              className="agents-approval-banner"
+              onClick={() => {
+                const targetSid = permissions[0]?.sessionID || selectedSessionId;
+                if (targetSid) openSession(targetSid, null);
+              }}
+            >
+              <ShieldAlert size={13} />
+              <span>
+                {permissions.length} Approval{permissions.length > 1 ? "s" : ""} Waiting — Click to Review
+              </span>
+            </button>
           )}
 
           {error && (
             <div style={{ fontSize: 11, color: "var(--crimson)", fontFamily: "var(--font-mono)" }}>{error}</div>
           )}
 
-          <div className="coding-session-list">
-            {filteredSessions.map((s) => {
-              const busy = Boolean(s.status?.type && s.status.type !== "idle");
-              const permCount = permsBySession.get(s.id) ?? 0;
-              const isSelected = selectedId === s.id;
-              const stateClass = permCount > 0 ? "perm" : busy ? "busy" : "idle";
-              return (
-                <button
-                  type="button"
-                  key={s.id}
-                  className={`coding-session-card ${isSelected ? "selected" : ""} ${stateClass}`}
-                  onClick={() => setSelectedId(s.id)}
-                  title={`${s.title}\n${s.project_dir || s.id}`}
-                >
-                  <div className="coding-session-top">
-                    <span className="coding-session-title">{s.title}</span>
-                    <span
-                      className={`pill ${permCount > 0 ? "crimson" : busy ? "amber" : "muted"}`}
-                      style={{ fontSize: 9, padding: "1px 6px", flexShrink: 0 }}
-                    >
-                      {permCount > 0 ? "APPROVAL" : busy ? s.status?.type || "busy" : "idle"}
-                    </span>
-                  </div>
-
-                  <div className="coding-session-meta">
-                    <span className="coding-meta-chip">
-                      <FolderGit2 size={10} />
-                      {repoName(s.repo_dir || s.project_dir || s.id)}
-                    </span>
-                    {s.branch_name && (
-                      <span className="coding-meta-chip" style={{ color: "var(--emerald)" }} title={s.branch_name}>
-                        <GitBranch size={10} />
-                        {s.branch_name.replace(/^jarvis\//, "")}
+          {sidebarTab === "sessions" ? (
+            <div className="coding-session-list">
+              {activeSessions.length > 0 && (
+                <>
+                  <div className="agents-group-label amber">ACTIVE ({activeSessions.length})</div>
+                  {activeSessions.map(renderSessionCard)}
+                </>
+              )}
+              {recentSessions.length > 0 && (
+                <>
+                  {activeSessions.length > 0 && (
+                    <div className="agents-group-label">RECENT ({recentSessions.length})</div>
+                  )}
+                  {recentSessions.map(renderSessionCard)}
+                </>
+              )}
+              {filteredSessions.length === 0 && (
+                <div style={{ fontSize: 12, color: "var(--text-dim)", textAlign: "center", padding: 18 }}>
+                  {sessions.length === 0
+                    ? "No coding sessions yet. Ask J.A.R.V.I.S. or click + New."
+                    : "No sessions match that filter."}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="coding-session-list">
+              {filteredMissions.map((m) => {
+                const done = m.tasks.filter((t) => t.status === "done").length;
+                const isSelected = viewKind === "swarm" && selectedMissionId === m.id;
+                const isRunning = ["running", "reviewing", "awaiting_user"].includes(m.status);
+                return (
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    key={m.id}
+                    className={`coding-session-card ${isSelected ? "selected" : ""} ${isRunning ? "busy" : "idle"}`}
+                    onClick={() => openSwarm(m.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        openSwarm(m.id);
+                      }
+                    }}
+                  >
+                    <div className="coding-session-top">
+                      <span className="coding-session-title">{m.title}</span>
+                      <div className="coding-card-top-right">
+                        <span
+                          className={`pill ${missionStatusTone(m.status)}`}
+                          style={{ fontSize: 9, padding: "1px 6px", flexShrink: 0 }}
+                        >
+                          {m.status === "awaiting_user" ? "READY" : m.status.toUpperCase()}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn ghost sm coding-card-del"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            void handleDeleteMission(m.id);
+                          }}
+                          title="Remove swarm"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    </div>
+                    <div className="coding-session-meta">
+                      <span className="coding-meta-chip">
+                        <FolderGit2 size={10} /> {m.project}
                       </span>
-                    )}
-                    {s.model_id && (
                       <span className="coding-meta-chip muted">
-                        <Cpu size={10} />
-                        {(() => {
-                          const tgt = findModelTarget(s.model_id, models);
-                          const short = s.model_id.replace("-mtp", "");
-                          return tgt && !short.toLowerCase().startsWith(`${tgt.toLowerCase()}/`)
-                            ? `${tgt} · ${short}`
-                            : short;
-                        })()}
+                        <Layers size={9} /> {done}/{m.tasks.length} done
                       </span>
-                    )}
-                    {s.updated_at > 0 && (
-                      <span className="coding-meta-time">
-                        <Clock size={9} />
-                        {fmtAgo(s.updated_at)}
-                      </span>
-                    )}
+                      <span className="coding-meta-chip muted">{m.mode}</span>
+                    </div>
                   </div>
-                </button>
-              );
-            })}
-            {filteredSessions.length === 0 && (
-              <div style={{ fontSize: 12, color: "var(--text-dim)", textAlign: "center", padding: 18 }}>
-                {sessions.length === 0
-                  ? "No coding sessions yet. Ask J.A.R.V.I.S. or click New."
-                  : "No sessions match that filter."}
-              </div>
-            )}
-          </div>
+                );
+              })}
+              {filteredMissions.length === 0 && (
+                <div style={{ fontSize: 12, color: "var(--text-dim)", textAlign: "center", padding: 18 }}>
+                  {missions.length === 0
+                    ? "No swarms yet. Ask J.A.R.V.I.S. to coordinate a swarm or click + New."
+                    : "No swarms match that filter."}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </aside>
 
-      {/* Right: Swarm Mission Control + Pinned Header + Auto-Scrolling Transcript + Pinned Composer */}
+      {/* Right: Full-Height Focused Session OR Swarm Workspace */}
       <div className="coding-detail">
-        <div style={{ flexShrink: 0, padding: "10px 12px 0" }}>
+        {viewKind === "swarm" && selectedMission ? (
           <MissionBoard
-            settings={settings}
-            models={models}
-            projects={projects}
-            selectedSessionId={selectedId}
+            mission={selectedMission}
             syncVersion={missionSyncVersion}
-            onSelectSession={(sid) => {
-              setSelectedId(sid);
+            selectedSessionId={selectedSessionId}
+            onSelectSession={(sid, fromMission) => {
+              openSession(sid, fromMission);
               void refreshList();
             }}
+            onBackMobile={() => setMobilePane("list")}
+            onRefreshMissions={refreshMissions}
+            onDeleteMission={(mid) => void handleDeleteMission(mid)}
             onNotify={onNotify}
           />
-        </div>
-        {selectedId && detail ? (
+        ) : viewKind === "session" && selectedSessionId && detail ? (
           <>
-            {/* Pinned Session Header */}
+            {/* Compact Unified Session Header */}
             <div className="coding-detail-top">
-              <div
-                className="hud-card"
-                style={{
-                  display: "flex",
-                  flexWrap: "wrap",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 10,
-                }}
-              >
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontSize: 15, fontWeight: 600 }}>
-                    {String(detail.session?.title || selectedSummary?.title || selectedId)}
-                  </div>
-                  <div style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-muted)" }}>
-                    {repoName(selectedSummary?.repo_dir || selectedSummary?.project_dir || String(detail.session?.directory || ""))} ·{" "}
-                    {selectedSummary?.model_id || settings.default_coding_model} · {selectedId}
-                  </div>
-                </div>
-                <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-                  <span className={`pill ${detail.status?.type !== "idle" ? "amber" : "emerald"}`}>
-                    {detail.status?.type || "idle"}
-                  </span>
-                  <button
-                    type="button"
-                    className="btn ghost sm"
-                    onClick={() => scrollTranscriptToBottom("smooth")}
-                    title="Jump to latest output"
-                  >
-                    <ArrowDown size={12} /> Latest
-                  </button>
-                  <button type="button" className="btn danger sm" onClick={() => void handleAbort(selectedId)}>
-                    <Square size={11} /> Abort
-                  </button>
-                </div>
-              </div>
-
-              {/* Isolated Git Worktree Controls */}
-              {selectedSummary?.branch_name && (
-                <div
-                  className="hud-card"
-                  style={{
-                    padding: "8px 12px",
-                    display: "flex",
-                    flexWrap: "wrap",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    borderColor: worktreeInfo?.merge_check?.clean === false
-                      ? "rgba(255,77,94,0.55)"
-                      : "rgba(46,229,157,0.35)",
-                  }}
-                >
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", minWidth: 0 }}>
-                    <span className="pill emerald" style={{ fontSize: 10 }}>
-                      <GitBranch size={10} /> {selectedSummary.branch_name}
-                    </span>
-                    {worktreeInfo && (
-                      <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-muted)" }}>
-                        {worktreeInfo.commits.length} commit(s)
-                        {worktreeInfo.uncommitted_files.length > 0
-                          ? ` · ${worktreeInfo.uncommitted_files.length} uncommitted`
-                          : ""}
-                        {worktreeInfo.merge_check.clean
-                          ? " · Clean merge"
-                          : ` · Conflicts: ${worktreeInfo.merge_check.conflicts.slice(0, 3).join(", ")}`}
-                      </span>
+              <div className="hud-card session-unified-header">
+                <div className="session-header-row">
+                  <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0, flexWrap: "wrap" }}>
+                    <button
+                      type="button"
+                      className="btn ghost sm mobile-only-inline"
+                      onClick={() => setMobilePane("list")}
+                    >
+                      <ArrowLeft size={13} /> List
+                    </button>
+                    {parentSwarmForSession && (
+                      <button
+                        type="button"
+                        className="btn ghost sm"
+                        style={{ padding: "2px 7px", fontSize: 10.5, color: "var(--cyan)" }}
+                        onClick={() => {
+                          setSidebarTab("swarms");
+                          openSwarm(parentSwarmForSession.id);
+                        }}
+                        title={`Return to Swarm: ${parentSwarmForSession.title}`}
+                      >
+                        <ArrowLeft size={11} /> Swarm: {parentSwarmForSession.title.slice(0, 24)}
+                      </button>
                     )}
+                    <div className="session-header-title">
+                      {String(detail.session?.title || selectedSummary?.title || selectedSessionId)}
+                    </div>
                   </div>
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", flexShrink: 0 }}>
+                    <span className={`pill ${detail.status?.type !== "idle" ? "amber" : "emerald"}`}>
+                      {detail.status?.type || "idle"}
+                    </span>
                     <button
                       type="button"
                       className="btn ghost sm"
-                      onClick={() => selectedId && void refreshWorktree(selectedId)}
-                      disabled={wtBusy}
+                      onClick={() => scrollTranscriptToBottom("smooth")}
+                      title="Jump to latest output"
                     >
-                      <RefreshCw size={11} /> Check
+                      <ArrowDown size={12} /> <span className="desktop-only">Latest</span>
                     </button>
-                    {worktreeInfo?.branch_exists && worktreeInfo.has_changes && (
+                    <button
+                      type="button"
+                      className="btn danger sm"
+                      onClick={() => void handleAbort(selectedSessionId)}
+                    >
+                      <Square size={11} /> Abort
+                    </button>
+                    {selectedSummary && (
                       <button
                         type="button"
-                        className="btn primary sm"
-                        onClick={() => void handleMergeWorktree(worktreeInfo.uncommitted_files.length > 0)}
-                        disabled={wtBusy || !worktreeInfo.main_repo_clean || !worktreeInfo.merge_check.clean}
-                        title={
-                          !worktreeInfo.main_repo_clean
-                            ? "Main repo has uncommitted changes — commit or stash before merging"
-                            : !worktreeInfo.merge_check.clean
-                              ? "Merge conflicts detected"
-                              : "Merge branch into main repo and clean up worktree"
-                        }
+                        className="btn ghost sm coding-header-del"
+                        onClick={() => void handleDeleteSession(selectedSummary)}
+                        title="Remove session"
                       >
-                        <GitMerge size={11} /> {wtBusy ? "Merging..." : "Merge & Clean"}
-                      </button>
-                    )}
-                    {worktreeInfo?.exists && (
-                      <button
-                        type="button"
-                        className="btn danger sm"
-                        onClick={() => void handleCleanupWorktree()}
-                        disabled={wtBusy}
-                        title="Discard worktree directory and jarvis/* branch"
-                      >
-                        <Trash2 size={11} /> Discard
+                        <Trash2 size={12} />
                       </button>
                     )}
                   </div>
                 </div>
-              )}
 
-              {/* Session-level pending permissions */}
+                <div className="session-header-subrow">
+                  <span className="session-meta-text">
+                    {repoName(selectedSummary?.repo_dir || selectedSummary?.project_dir || String(detail.session?.directory || ""))} ·{" "}
+                    {selectedSummary?.model_id || settings.default_coding_model}
+                  </span>
+
+                  <div style={{ display: "flex", gap: 5, flexWrap: "wrap", alignItems: "center" }}>
+                    {selectedSummary?.branch_name && (
+                      <>
+                        <span
+                          className={`pill ${worktreeInfo?.merge_check?.clean === false ? "crimson" : "emerald"}`}
+                          style={{ fontSize: 10 }}
+                          title={selectedSummary.branch_name}
+                        >
+                          <GitBranch size={10} /> {selectedSummary.branch_name.replace(/^jarvis\//, "")}
+                          {worktreeInfo
+                            ? worktreeInfo.merge_check.clean
+                              ? ` · ${worktreeInfo.commits.length}c clean`
+                              : ` · ${worktreeInfo.merge_check.conflicts.length} conflict(s)`
+                            : ""}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          style={{ padding: "2px 6px", fontSize: 10 }}
+                          onClick={() => void refreshWorktree(selectedSessionId)}
+                          disabled={wtBusy}
+                          title="Re-check git worktree status"
+                        >
+                          <RefreshCw size={10} />
+                        </button>
+                        {worktreeInfo?.branch_exists && worktreeInfo.has_changes && (
+                          <button
+                            type="button"
+                            className="btn primary sm"
+                            style={{ padding: "2px 8px", fontSize: 10.5 }}
+                            onClick={() => void handleMergeWorktree(worktreeInfo.uncommitted_files.length > 0)}
+                            disabled={wtBusy || !worktreeInfo.main_repo_clean || !worktreeInfo.merge_check.clean}
+                          >
+                            <GitMerge size={11} /> {wtBusy ? "Merging..." : "Merge"}
+                          </button>
+                        )}
+                        {worktreeInfo?.exists && (
+                          <button
+                            type="button"
+                            className="btn danger sm"
+                            style={{ padding: "2px 7px", fontSize: 10.5 }}
+                            onClick={() => void handleCleanupWorktree()}
+                            disabled={wtBusy}
+                            title="Discard worktree directory and branch"
+                          >
+                            <Trash2 size={10} />
+                          </button>
+                        )}
+                      </>
+                    )}
+
+                    {detail.diffs.length > 0 && (
+                      <button
+                        type="button"
+                        className={`btn ghost sm ${filesOpen ? "primary" : ""}`}
+                        style={{ padding: "2px 8px", fontSize: 10.5 }}
+                        onClick={() => setFilesOpen((v) => !v)}
+                      >
+                        <FileCode2 size={11} /> Files ({detail.diffs.length}){" "}
+                        {filesOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {filesOpen && detail.diffs.length > 0 && (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 5, paddingTop: 7, borderTop: "1px solid var(--border-subtle)" }}>
+                    {detail.diffs.map((d, idx) => (
+                      <span key={idx} className="pill muted" style={{ fontSize: 10 }}>
+                        {d.file || d.path || "file"}
+                        {d.additions !== undefined ? ` +${d.additions}/-${d.deletions ?? 0}` : ""}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Session-level pending permissions (only shown here, never duplicated) */}
               {detail.permissions.length > 0 && (
-                <div className="hud-card" style={{ borderColor: "var(--crimson)" }}>
-                  <div className="hud-label" style={{ color: "var(--crimson)" }}>
-                    <span>ACTION REQUIRED — APPROVAL PROMPT</span>
+                <div className="hud-card" style={{ borderColor: "var(--crimson)", padding: "9px 12px" }}>
+                  <div className="hud-label" style={{ color: "var(--crimson)", marginBottom: 6 }}>
+                    <span>APPROVAL REQUIRED</span>
                   </div>
                   {detail.permissions.map((perm) => (
                     <div
                       key={perm.id}
-                      style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}
+                      style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}
                     >
                       <span style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>
                         {perm.title || perm.permission || perm.id}
@@ -955,21 +1087,21 @@ export function CodingSessionPanel({
                         <button
                           type="button"
                           className="btn sm primary"
-                          onClick={() => void handlePermission(selectedId, perm.id, "once")}
+                          onClick={() => void handlePermission(selectedSessionId, perm.id, "once")}
                         >
                           Approve Once
                         </button>
                         <button
                           type="button"
                           className="btn sm amber"
-                          onClick={() => void handlePermission(selectedId, perm.id, "always")}
+                          onClick={() => void handlePermission(selectedSessionId, perm.id, "always")}
                         >
                           Always
                         </button>
                         <button
                           type="button"
                           className="btn sm danger"
-                          onClick={() => void handlePermission(selectedId, perm.id, "reject")}
+                          onClick={() => void handlePermission(selectedSessionId, perm.id, "reject")}
                         >
                           Deny
                         </button>
@@ -978,26 +1110,9 @@ export function CodingSessionPanel({
                   ))}
                 </div>
               )}
-
-              {/* Changed files summary */}
-              {detail.diffs.length > 0 && (
-                <div className="hud-card" style={{ padding: "8px 12px" }}>
-                  <div className="hud-label" style={{ marginBottom: 5 }}>
-                    <span>MODIFIED FILES ({detail.diffs.length})</span>
-                  </div>
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                    {detail.diffs.map((d, idx) => (
-                      <span key={idx} className="pill muted">
-                        {d.file || d.path || "file"}
-                        {d.additions !== undefined ? ` +${d.additions}/-${d.deletions ?? 0}` : ""}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
 
-            {/* Scrollable Live Transcript & Tool Activity (opens pinned to latest) */}
+            {/* Full-Height Scrollable Transcript */}
             <div className="coding-transcript-wrap">
               <div
                 ref={transcriptRef}
@@ -1057,14 +1172,14 @@ export function CodingSessionPanel({
               )}
             </div>
 
-            {/* Pinned Direct Human Intervention Prompt */}
+            {/* Pinned Direct Steer Prompt */}
             <div className="coding-composer">
               <input
                 className="input"
                 value={followUp}
                 onChange={(e) => setFollowUp(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && !e.shiftKey && void handleFollowUp()}
-                placeholder="Steer this coding session directly (both you and J.A.R.V.I.S. share control)..."
+                placeholder="Steer this coding session directly..."
               />
               <button
                 type="button"
@@ -1077,16 +1192,42 @@ export function CodingSessionPanel({
             </div>
           </>
         ) : (
-          <div style={{ margin: "auto", textAlign: "center", color: "var(--text-muted)", maxWidth: 420 }}>
+          <div style={{ margin: "auto", textAlign: "center", color: "var(--text-muted)", maxWidth: 420, padding: 20 }}>
             <div style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--cyan)", marginBottom: 8 }}>
-              SHARED CODING COMMAND CENTER
+              AGENTS &amp; SWARM COMMAND CENTER
             </div>
-            Select an OpenCode session on the left, launch a new one, or tell J.A.R.V.I.S. verbally to open a
-            coding session in any repository. Both you and J.A.R.V.I.S. can monitor output, approve permissions,
-            or steer tasks directly.
+            <p style={{ fontSize: 13, lineHeight: 1.5, margin: "0 0 14px" }}>
+              Select a session or swarm on the left, click <strong>+ New</strong> to dispatch work, or ask
+              J.A.R.V.I.S. verbally.
+            </p>
+            <button type="button" className="btn primary" onClick={() => setLaunchModalOpen(true)}>
+              <Plus size={14} /> Launch Agent or Swarm
+            </button>
           </div>
         )}
       </div>
+
+      {launchModalOpen && (
+        <LaunchAgentModal
+          initialKind={sidebarTab === "swarms" ? "swarm" : "session"}
+          settings={settings}
+          models={models}
+          projects={projects}
+          onClose={() => setLaunchModalOpen(false)}
+          onSessionLaunched={(sid) => {
+            setSidebarTab("sessions");
+            openSession(sid, null);
+            void refreshList();
+          }}
+          onSwarmLaunched={(mid) => {
+            setSidebarTab("swarms");
+            openSwarm(mid);
+            void refreshMissions();
+            void refreshList();
+          }}
+          onNotify={onNotify}
+        />
+      )}
     </div>
   );
 }
