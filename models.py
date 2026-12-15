@@ -171,12 +171,12 @@ QWEN38_FLASH_NEXT = Model(
     weights="Qwen3.8-Flash-Next/UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
     mmproj="Qwen3.8-Flash-Next/mmproj-F16.gguf",
     vision=True,
-    context=65536,
+    context=131072,
     max_output=32768,
-    # ~60.4 GiB GPU weights minus 3 offloaded MoE expert layers (~3.6 GiB) = ~56.8 GiB on both
-    # cards (62.6 GiB usable) + ~1.5 GiB f16 KV + compute buffers; the 26.8 GiB n-gram (PLE)
-    # table + 3 MoE layers (~30.4 GiB total) stay in host RAM.
-    vram_gb=59,
+    # ~60.4 GiB GPU weights minus 5 offloaded MoE expert layers (~6.0 GiB) = ~54.4 GiB on both
+    # cards (62.6 GiB usable) + ~3.0 GiB f16 KV at 131k + compute buffers; the 26.8 GiB n-gram
+    # (PLE) table + 5 MoE layers (~32.8 GiB total) stay in host RAM.
+    vram_gb=60,
     device=None,  # needs both cards
     # The architecture's hard limits, all enforced by `lai check`:
     ubatch=2048,  # its sparse-attention budget; 2049 aborts with DEVICE_LOST
@@ -192,11 +192,12 @@ QWEN38_FLASH_NEXT = Model(
     # --chat-template-kwargs (avoiding runaway 32k-token default 'xhigh' turns).
     request_params={},
     extra_args=[
-        # Keep the 51B n-gram embedding table in host RAM, plus offload 4 of 48 MoE expert
-        # layers (blk.20 & blk.21 on SYCL0, blk.46 & blk.47 on SYCL1 -> ~4.8 GiB freed balanced
-        # across both cards). Must be comma-separated in a single `-ot` flag (repeated `-ot`
-        # keeps only the last value). Never combine with cpu_moe_layers (`--n-cpu-moe`).
-        "-ot", r"per_layer_token_embd\.weight=CPU,blk\.(20|21|46|47)\.ffn_.*_exps\.weight=CPU",
+        # Keep the 51B n-gram embedding table in host RAM, plus offload 5 of 48 MoE expert
+        # layers (blk.20 & blk.21 on SYCL0, blk.45-47 on SYCL1 -> ~6.0 GiB freed balanced
+        # across both cards so 131k f16 KV + compute buffers fit cleanly). Must be comma-separated
+        # in a single `-ot` flag (repeated `-ot` keeps only the last value). Never combine with
+        # cpu_moe_layers (`--n-cpu-moe`).
+        "-ot", r"per_layer_token_embd\.weight=CPU,blk\.(20|21|45|46|47)\.ffn_.*_exps\.weight=CPU",
         # Bias split toward SYCL1 to offset SYCL0's ~1.2 GiB display VRAM overhead.
         "-ts", "47,53",
         # Vision encoder on CPU on b12973 (SYCL misreads colours; also frees ~0.86 GiB VRAM).

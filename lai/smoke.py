@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import struct
 import time
 import zlib
@@ -187,17 +188,19 @@ def sees_images(ctx: SmokeContext) -> str:
                 )
             raise RungFailed(f"HTTP {response.status}: {response.text[:400]}", hint)
         message = _message(response)
-        # Read both: a thinking model often names the colour in its reasoning and
-        # is cut off before writing content.
-        said = f"{message.get('content') or ''} {_reasoning(message, ctx.model)}".lower()
-        if name not in said:
+        # Prefer visible content when present; fall back to reasoning when a thinking
+        # model runs out of tokens before emitting content. Use whole-word matching so
+        # words like "colored" or "required" do not false-match "red".
+        content_txt = (message.get("content") or "").strip().lower()
+        said = content_txt or _reasoning(message, ctx.model).strip().lower()
+        if not re.search(rf"\b{re.escape(name)}\b", said):
             raise RungFailed(
-                f"solid {name} image not identified: {said.strip()[:200]!r}",
+                f"solid {name} image not identified: {said[:200]!r}",
                 hint="Coherent but colour-blind: the vision encoder runs but is wrong. "
                 "\"Cannot see images\": the image never reached the server.",
             )
         other = next(c for c in colours if c != name)
-        if other in said:
+        if re.search(rf"\b{re.escape(other)}\b", said):
             raise RungFailed(f"the answer for the {name} image also mentions {other}: "
                              "the model is not looking at this request's image")
     return "solid red and solid blue both identified"

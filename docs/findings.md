@@ -331,10 +331,17 @@ the server default, overridden per request with zero reload via `chat_template_k
 
 For **`UD-IQ4_XS`** (87.24 GiB total = 60.41 GiB backbone + 26.82 GiB CPU engram), all 48 layers missed
 VRAM by ~1 GiB (`SYCL0` loses ~1.2 GiB to the display). Offloading 4 balanced MoE expert layers
-(`-ot 'per_layer_token_embd\.weight=CPU,blk\.(20|21|46|47)\.ffn_.*_exps\.weight=CPU'`, single comma-separated
-`-ot` because repeated `-ot` keeps only the last value) plus `-ts 47,53` fits cleanly at 64k with zero
-SYCL host-memory spill (decode stays flat `39.1 → 37.3 tok/s` to 32k, **+91%** over old `b11783` `IQ3_XXS`)
-and passes 6/6 `lai smoke` rungs.
+(`blk.20, 21, 46, 47`) plus `-ts 47,53` fits cleanly at 64k, and offloading **5 MoE expert layers**
+(`-ot 'per_layer_token_embd\.weight=CPU,blk\.(20|21|45|46|47)\.ffn_.*_exps\.weight=CPU'`, single comma-separated
+`-ot` because repeated `-ot` keeps only the last value) fits **`131,072` context** cleanly with zero SYCL
+host-memory spill (verified out to 80k prompt tokens, `enable_thinking=False`, 256-token decode):
+
+| `UD-IQ4_XS` @ 131k (`5/48` CPU MoE) | Prefill | Decode |
+|---|---|---|
+| 171 tokens | 193.5 tok/s | **39.2 tok/s** |
+| 26,693 tokens | **825.0 tok/s** | **37.2 tok/s** |
+| 53,323 tokens | **694.1 tok/s** | **36.1 tok/s** |
+| 79,957 tokens | **607.6 tok/s** | **35.2 tok/s** |
 
 Zero-reload effort sweep on the same loaded instance confirmed `enable_thinking: false` (`off`: 0 thinking
 chars, ~2.0 s total) and `low` / `medium` / `xhigh` all switch cleanly with no model reload (`39.1–39.4 tok/s`
@@ -342,12 +349,10 @@ on `UD-IQ4_XS`; `42.8–43.5 tok/s` on `UD-IQ3_XXS`). Because neither `off` nor 
 `reasoning_instructions` block to the system prompt, switching between `off` and `medium` also preserves
 the KV prompt cache.
 
-Context headroom: only 12 of 48 layers carry a KV cache (the rest hold
-fixed-size recurrent state), at ~24 KB per token in f16, so 131,072 tokens need
-~3.1 GB of KV and should fit; compute buffers at `-ub 2048` are the real limit.
-262,144 is architecturally blocked (a grid-dimension overflow in `rms_norm` at
-exactly that size; the practical ceiling is 261,888). The registry uses 65,536;
-131,072 is untested.
+Context headroom: only 12 of 48 layers carry a KV cache (the rest hold fixed-size recurrent state), at
+~24 KB per token in f16 (~1.5 GiB at 64k, ~3.0 GiB at 131k). `262,144` is architecturally blocked (a
+grid-dimension overflow in `rms_norm` at exactly that size; the practical ceiling is `261,888`). The
+registry now runs **`131,072`** cleanly on `UD-IQ4_XS`.
 
 ### Qwen3.6-35B-A3B (`qwen36-moe-c1-mtp`)
 

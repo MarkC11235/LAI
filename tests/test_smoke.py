@@ -122,6 +122,16 @@ def test_vision_passes_when_colours_are_named_in_reasoning_only():
     assert "both identified" in smoke.sees_images(context(proxy, vision=True, mmproj="p"))
 
 
+def test_vision_does_not_false_match_red_inside_colored_or_required():
+    proxy = ScriptedProxy(
+        chat=lambda **r: reply(
+            colour_of(r).capitalize(),
+            reasoning_content=f"A single word is required; this is a solid {colour_of(r)} colored square.",
+        )
+    )
+    assert "both identified" in smoke.sees_images(context(proxy, vision=True, mmproj="p"))
+
+
 def test_vision_fails_when_the_model_guesses_one_colour():
     proxy = ScriptedProxy(chat=lambda **_: reply("red"))
     with pytest.raises(smoke.RungFailed, match="solid blue image not identified"):
