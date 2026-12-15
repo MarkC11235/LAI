@@ -1270,10 +1270,6 @@ export function App() {
               setActiveTab("jarvis");
               setVoiceFocus(true);
             }}
-            onOpenSystems={() => {
-              setMobileRailOpen(false);
-              switchTab("systems");
-            }}
             onNotify={notify}
           />
           </ErrorBoundary>

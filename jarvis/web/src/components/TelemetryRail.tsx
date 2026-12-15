@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Activity, ArrowUpRight, Cpu, Maximize2, Server, Trash2 } from "lucide-react";
+import { Activity, Cpu, Maximize2, Server, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { buildCoreSwarmNodes, JarvisCore } from "../core/JarvisCore";
 import type {
@@ -29,7 +29,6 @@ interface TelemetryRailProps {
   onStopMic: () => void;
   onToggleMic: () => void;
   onOpenVoiceFocus: () => void;
-  onOpenSystems?: () => void;
   onNotify: (text: string, kind?: "info" | "ok" | "error") => void;
   className?: string;
 }
@@ -55,7 +54,6 @@ export function TelemetryRail({
   onStopMic,
   onToggleMic,
   onOpenVoiceFocus,
-  onOpenSystems,
   onNotify,
   className = "",
 }: TelemetryRailProps) {
@@ -492,17 +490,6 @@ export function TelemetryRail({
         </div>
       )}
 
-      {onOpenSystems && (
-        <button
-          type="button"
-          className="btn ghost sm"
-          onClick={onOpenSystems}
-          style={{ width: "100%", justifyContent: "space-between", padding: "8px 11px", fontSize: 11 }}
-        >
-          <span>Manage Models &amp; Stack Services</span>
-          <ArrowUpRight size={13} />
-        </button>
-      )}
     </aside>
   );
 }
