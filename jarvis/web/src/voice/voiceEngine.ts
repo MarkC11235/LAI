@@ -140,6 +140,12 @@ export class VoiceEngine {
   private pcmSampleRate = 48000;
   private isListening = false;
   private stopping = false;
+  // True while startListening is opening the mic; a release in that window is queued.
+  private starting = false;
+  private stopRequested = false;
+  // Capture timing, shown after each transcription so lost audio can be located.
+  private pressedAt = 0;
+  private micReadyMs: number | null = null;
   private captureGeneration = 0;
   private stopGraceTimer: number | null = null;
   private mode: VoiceMode = "ptt";
@@ -215,7 +221,9 @@ export class VoiceEngine {
       comp.connect(this.analyser);
       this.dspEntry = highpass;
     }
-    if (this.audioCtx.state === "suspended") {
+    // Mobile browsers leave the context "suspended" or (Safari) "interrupted" after
+    // backgrounding, a call, or other apps' audio; nothing is captured until it resumes.
+    if (this.audioCtx.state !== "running" && this.audioCtx.state !== "closed") {
       void this.audioCtx.resume();
     }
     return this.audioCtx;
@@ -437,6 +445,10 @@ export class VoiceEngine {
   }
 
   async toggleListening(): Promise<void> {
+    if (this.starting) {
+      this.stopRequested = true;
+      return;
+    }
     if (this.isListening && !this.stopping) {
       await this.stopRecordingAndTranscribe();
     } else {
@@ -445,17 +457,29 @@ export class VoiceEngine {
   }
 
   async startListening(): Promise<void> {
-    if (this.isListening && !this.stopping) return;
+    if (this.starting || (this.isListening && !this.stopping)) return;
     if (this.stopGraceTimer !== null) {
       window.clearTimeout(this.stopGraceTimer);
       this.stopGraceTimer = null;
     }
     this.stopping = false;
+    this.starting = true;
+    this.stopRequested = false;
     this.captureGeneration += 1;
+    this.pressedAt = performance.now();
+    this.micReadyMs = null;
     this.interruptSpeech();
+    this.callbacks.onStatus("Opening mic...");
     try {
       await this.ensureMic();
       const ctx = this.ensureAudioContext();
+      if (ctx.state !== "running") {
+        try {
+          await ctx.resume();
+        } catch {
+          /* resume needs a user gesture on some browsers; the press usually counts */
+        }
+      }
       this.pcmSampleRate = ctx.sampleRate || 48000;
       this.pcmChunks = [];
       this.detachPcmCapture();
@@ -487,6 +511,7 @@ export class VoiceEngine {
           node.port.onmessage = (ev: MessageEvent<Float32Array>) => {
             if (!this.isListening) return;
             if (ev.data && ev.data.length > 0) {
+              this.onFirstFrame();
               this.pcmChunks.push(ev.data);
             }
           };
@@ -506,6 +531,7 @@ export class VoiceEngine {
         proc.onaudioprocess = (ev) => {
           if (!this.isListening) return;
           const input = ev.inputBuffer.getChannelData(0);
+          this.onFirstFrame();
           this.pcmChunks.push(new Float32Array(input));
         };
         this.micSource!.connect(proc);
@@ -515,15 +541,36 @@ export class VoiceEngine {
         this.silentGain = gain;
       }
 
+      // The "listening" state and chime wait for the first captured frame (onFirstFrame),
+      // so they mean "speak now" rather than "the button was pressed".
       this.isListening = true;
-      this.playSfx("listen");
-      this.callbacks.onListeningChange(true);
+      this.starting = false;
+      if (this.stopRequested) {
+        // Released while the mic was still opening
+        this.stopRequested = false;
+        await this.stopRecordingAndTranscribe();
+      }
     } catch (err) {
+      this.starting = false;
+      this.stopRequested = false;
       this.callbacks.onStatus(`Mic unavailable: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
+  private onFirstFrame(): void {
+    if (this.micReadyMs !== null) return;
+    this.micReadyMs = Math.round(performance.now() - this.pressedAt);
+    if (this.stopping) return;
+    this.playSfx("listen");
+    this.callbacks.onListeningChange(true);
+    this.callbacks.onStatus("");
+  }
+
   async stopRecordingAndTranscribe(): Promise<void> {
+    if (this.starting) {
+      this.stopRequested = true;
+      return;
+    }
     if (!this.isListening || this.stopping) return;
     this.stopping = true;
     const gen = this.captureGeneration;
@@ -569,10 +616,17 @@ export class VoiceEngine {
       }
       const wavBlob = VoiceEngine.encodeWavPcm16(trimmed, 16000);
       const { text, suspicious, elapsed_ms } = await api.transcribe(wavBlob, "speech.wav");
+      // Captured vs. sent audio and mic start-up delay locate lost words: a short capture
+      // or a slow mic means the browser missed speech; a full capture means Whisper did.
+      const capturedS = (totalSamples / this.pcmSampleRate).toFixed(1);
+      const sentS = (trimmed.length / 16000).toFixed(1);
+      const micMs = this.micReadyMs ?? 0;
+      const timing = `heard ${capturedS}s, sent ${sentS}s, mic ready after ${micMs} ms`;
       if (suspicious) {
-        this.callbacks.onStatus("Transcript looked noisy — placed in composer for review");
+        this.callbacks.onStatus(`Transcript looked noisy — placed in composer for review (${timing})`);
       } else {
-        this.callbacks.onStatus(elapsed_ms ? `Transcribed in ${(elapsed_ms / 1000).toFixed(2)}s` : "");
+        const stt = elapsed_ms ? `Transcribed in ${(elapsed_ms / 1000).toFixed(2)}s · ` : "";
+        this.callbacks.onStatus(`${stt}${timing}`);
       }
       if (text) this.callbacks.onTranscript(text, Boolean(suspicious));
     } catch (err) {
@@ -728,6 +782,8 @@ export class VoiceEngine {
     }
     this.isListening = false;
     this.stopping = false;
+    this.starting = false;
+    this.stopRequested = false;
     this.interruptSpeech();
     this.detachPcmCapture();
     if (this.micStream) {
