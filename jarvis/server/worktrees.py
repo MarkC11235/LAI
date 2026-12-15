@@ -22,13 +22,17 @@ class WorktreeError(RuntimeError):
 
 
 def _git(cwd: Path, *args: str, timeout: float = 20.0) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", "-C", str(cwd), *args],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
+    try:
+        return subprocess.run(
+            ["git", "-C", str(cwd), *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        subcmd = args[0] if args else "command"
+        raise WorktreeError(f"git {subcmd} timed out after {timeout:.0f}s in '{cwd}'") from exc
 
 
 def _slugify(raw: str, max_len: int = 28) -> str:

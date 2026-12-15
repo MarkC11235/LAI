@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Callable
 from typing import Any
@@ -22,6 +23,8 @@ from jarvis.server.tools.schemas import BUILTIN_SCHEMAS
 from jarvis.server.tools.web import assert_public_url
 from jarvis.server.worktrees import WorktreeError
 from lai.proxy import Proxy
+
+logger = logging.getLogger("jarvis.tools")
 
 __all__ = [
     "BUILTIN_SCHEMAS",
@@ -382,8 +385,20 @@ class ToolRuntime:
             if name in self._mcpo_map:
                 return await mcpo.execute_mcpo(self.config.mcpo_url, self._mcpo_map[name], arguments)
             return {"error": f"Unknown tool: {name}"}
-        except (OpenCodeError, WorktreeError, MissionError, httpx.HTTPError, ValueError, OSError) as exc:
+        except (
+            OpenCodeError,
+            WorktreeError,
+            MissionError,
+            httpx.HTTPError,
+            ValueError,
+            KeyError,
+            TypeError,
+            OSError,
+        ) as exc:
             return {"error": str(exc)}
+        except Exception as exc:
+            logger.exception("Unexpected error executing tool '%s'", name)
+            return {"error": f"Internal tool error ({type(exc).__name__}): {exc}"}
 
     async def _tool_load_model(self, args: dict[str, Any]) -> dict[str, Any]:
         model_id = str(args["model_id"])

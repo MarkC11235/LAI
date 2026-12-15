@@ -2228,6 +2228,235 @@ def test_persistent_memories_tools_rest_and_context_injection(tmp_path: Path):
     assert client.get("/api/memories", headers=headers).json() == []
 
 
+def test_atomic_pending_action_claim_and_error_recovery(tmp_path: Path, monkeypatch):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from jarvis.server.app import create_app
+
+    cfg = ServerConfig(
+        host="127.0.0.1", port=3100, db_path=tmp_path / "jarvis.db",
+        secret_file=tmp_path / "s", opencode_password_file=tmp_path / "p",
+        swap_base_url="http://127.0.0.1:1", speaches_url="http://127.0.0.1:1",
+        jarvis_tts_url="http://127.0.0.1:1", chatterbox_url="http://127.0.0.1:1",
+        mcpo_url="http://127.0.0.1:1", searxng_url="http://127.0.0.1:1",
+        opencode_url="http://127.0.0.1:1", ldr_url="http://127.0.0.1:1",
+        webui_url="http://127.0.0.1:1", web_dist_dir=tmp_path / "dist",
+    )
+    app = create_app(cfg)
+    token = cfg.secret_file.read_text().strip()
+    headers = {"Authorization": f"Bearer {token}"}
+    client = TestClient(app)
+
+    th = app.state.db.create_thread("Action Race")
+    act = app.state.db.create_pending_action(
+        thread_id=th["id"],
+        tool_name="upsert_todo",
+        arguments={"title": "Verify atomic claim"},
+        summary="Save TODO: Verify atomic claim",
+    )
+
+    # Direct atomic claim succeeds once and rejects subsequent claims
+    claimed = app.state.db.claim_pending_action(act["id"], new_status="approved")
+    assert claimed is not None and claimed["status"] == "approved"
+    assert app.state.db.claim_pending_action(act["id"], new_status="approved") is None
+    assert client.post(f"/api/actions/{act['id']}/approve", headers=headers).status_code == 409
+
+    # Unexpected exception during execute transitions action to 'failed' instead of hanging in 'approved'
+    act2 = app.state.db.create_pending_action(
+        thread_id=th["id"],
+        tool_name="upsert_todo",
+        arguments={"title": "Boom"},
+        summary="Save TODO: Boom",
+    )
+
+    async def boom_execute(*args, **kwargs):
+        raise RuntimeError("simulated unexpected failure")
+
+    monkeypatch.setattr(app.state.tools, "execute", boom_execute)
+    resp = client.post(f"/api/actions/{act2['id']}/approve", headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["ok"] is False
+    assert body["action"]["status"] == "failed"
+    assert "simulated unexpected failure" in body["action"]["error"]
+
+
+def test_watcher_reconciles_completed_and_lost_mission_tasks_after_restart(tmp_path: Path):
+    import asyncio
+
+    import httpx
+
+    from jarvis.server.missions import MissionManager
+    from jarvis.server.orchestrator import MissionOrchestrator
+    from jarvis.server.tools import ToolRuntime
+    from jarvis.server.watcher import CodingSessionWatcher
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    thread = db.create_thread("Restart Recovery")
+    m = db.create_mission(
+        title="Restarted Mission",
+        goal="Recover cleanly",
+        project="demo",
+        repo_dir=str(tmp_path),
+        mode="supervised",
+        max_turns=0,
+        thread_id=thread["id"],
+    )
+    t_done = db.add_mission_task(
+        mission_id=m["id"], role="done_worker", title="Done Worker", prompt="finish", use_worktree=False,
+    )
+    t_lost = db.add_mission_task(
+        mission_id=m["id"], role="lost_worker", title="Lost Worker", prompt="vanish", use_worktree=False,
+    )
+    db.update_mission_task(t_done["id"], status="running", opencode_session_id="ses_done")
+    db.update_mission_task(t_lost["id"], status="running", opencode_session_id="ses_lost")
+
+    class RestartOpenCode:
+        async def healthy(self) -> bool:
+            return True
+
+        async def get_all_statuses(self, dirs):
+            return {}  # Both sessions already idle/gone when JARVIS came back up
+
+        async def list_all_permissions(self, dirs):
+            return []
+
+        async def get_session_detail(self, sid: str, directory=None):
+            if sid == "ses_lost":
+                req = httpx.Request("GET", f"http://127.0.0.1:4096/session/{sid}")
+                resp = httpx.Response(404, request=req)
+                raise httpx.HTTPStatusError("Not Found", request=req, response=resp)
+            return {
+                "session": {"id": sid},
+                "status": {"type": "idle"},
+                "messages": [{
+                    "info": {"role": "assistant"},
+                    "parts": [{"type": "text", "text": "Finished refactoring cleanly."}],
+                }],
+                "diffs": [{"file": "app.py"}],
+                "permissions": [],
+            }
+
+    class DummyTelemetry:
+        def load_registry_models(self):
+            return {}, []
+
+        def snapshot(self, include_services: bool = False):
+            return {"swap_up": True, "loaded_models": [], "peers": []}
+
+    cfg = ServerConfig(
+        host="127.0.0.1", port=3100, db_path=tmp_path / "jarvis.db",
+        secret_file=tmp_path / "s", opencode_password_file=tmp_path / "p",
+        swap_base_url="http://127.0.0.1:1", speaches_url="http://127.0.0.1:1",
+        jarvis_tts_url="http://127.0.0.1:1", chatterbox_url="http://127.0.0.1:1",
+        mcpo_url="http://127.0.0.1:1", searxng_url="http://127.0.0.1:1",
+        opencode_url="http://127.0.0.1:1", ldr_url="http://127.0.0.1:1",
+        webui_url="http://127.0.0.1:1", web_dist_dir=tmp_path / "dist",
+    )
+    oc = RestartOpenCode()
+    tel = DummyTelemetry()
+    mgr = MissionManager(db=db, opencode=oc, telemetry=tel)  # type: ignore[arg-type]
+    tools = ToolRuntime(cfg, db, oc, tel, missions=mgr)  # type: ignore[arg-type]
+    orch = MissionOrchestrator(config=cfg, db=db, missions=mgr, tools=tools)
+    watcher = CodingSessionWatcher(
+        config=cfg, db=db, opencode=oc, telemetry=tel, publish=lambda *a: None,  # type: ignore[arg-type]
+    )
+    watcher.orchestrator = orch
+
+    # Fresh watcher has empty _active; single poll reconciles both running tasks!
+    asyncio.run(watcher.poll_once())
+    refreshed = db.get_mission(m["id"])
+    assert refreshed is not None
+    by_role = {t["role"]: t for t in refreshed["tasks"]}
+    assert by_role["done_worker"]["status"] == "done"
+    assert by_role["done_worker"]["changed_files"] == ["app.py"]
+    assert by_role["lost_worker"]["status"] == "failed"
+    assert "lost across restart" in by_role["lost_worker"]["error"].lower()
+
+
+def test_chat_context_trimming_and_older_image_pruning():
+    from jarvis.server.chat import _build_api_messages
+
+    history = []
+    for i in range(6):
+        history.append({
+            "role": "user",
+            "content": f"Turn {i}: " + ("x" * 2400),
+            "images": [f"data:image/png;base64,IMG{i}"],
+        })
+        history.append({"role": "assistant", "content": f"Reply {i}: " + ("y" * 2400)})
+    history.append({"role": "user", "content": "Latest question?"})
+
+    # Tight slot_context forces trimming while keeping system prompt and latest turn
+    msgs = _build_api_messages(
+        "SYS",
+        history,
+        model_supports_vision=True,
+        slot_context=12000,
+        max_image_turns=2,
+    )
+    assert msgs[0] == {"role": "system", "content": "SYS"}
+    assert "Latest question?" in str(msgs[-1]["content"])
+    assert any("earlier message(s) in this thread were omitted" in str(m["content"]) for m in msgs)
+
+    # Large context keeps all turns, but prunes base64 payloads from older image turns (keeps latest 2)
+    msgs_wide = _build_api_messages(
+        "SYS",
+        history,
+        model_supports_vision=True,
+        slot_context=131072,
+        max_image_turns=2,
+    )
+    image_urls = [
+        p["image_url"]["url"]
+        for m in msgs_wide
+        if isinstance(m.get("content"), list)
+        for p in m["content"]
+        if isinstance(p, dict) and p.get("type") == "image_url"
+    ]
+    assert image_urls == ["data:image/png;base64,IMG4", "data:image/png;base64,IMG5"]
+    assert any("earlier attached image(s) omitted" in str(m["content"]) for m in msgs_wide)
+
+
+def test_tool_runtime_contains_unexpected_errors_and_worktree_timeout(tmp_path: Path, monkeypatch):
+    import asyncio
+    import subprocess
+
+    from jarvis.server import worktrees
+    from jarvis.server.tools import ToolRuntime
+
+    # Worktree timeout converts to WorktreeError cleanly
+    def fake_run(*args, **kwargs):
+        raise subprocess.TimeoutExpired(cmd=["git", "status"], timeout=20.0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(worktrees.WorktreeError, match="timed out"):
+        worktrees._git(tmp_path, "status")
+
+    # ToolRuntime catches unexpected exceptions instead of crashing callers
+    db = JarvisDB(tmp_path / "jarvis.db")
+    cfg = ServerConfig(
+        host="127.0.0.1", port=3100, db_path=tmp_path / "jarvis.db",
+        secret_file=tmp_path / "s", opencode_password_file=tmp_path / "p",
+        swap_base_url="http://127.0.0.1:1", speaches_url="http://127.0.0.1:1",
+        jarvis_tts_url="http://127.0.0.1:1", chatterbox_url="http://127.0.0.1:1",
+        mcpo_url="http://127.0.0.1:1", searxng_url="http://127.0.0.1:1",
+        opencode_url="http://127.0.0.1:1", ldr_url="http://127.0.0.1:1",
+        webui_url="http://127.0.0.1:1", web_dist_dir=tmp_path / "dist",
+    )
+
+    class BrokenTelemetry:
+        def snapshot(self, include_services: bool = False):
+            raise RuntimeError("sysfs exploded")
+
+    rt = ToolRuntime(cfg, db, None, BrokenTelemetry())  # type: ignore[arg-type]
+    res = asyncio.run(rt.execute("get_system_status", {}))
+    assert "Internal tool error" in res["error"]
+    assert "sysfs exploded" in res["error"]
+
+
+
 
 
 

@@ -308,12 +308,12 @@ class MissionManager:
 
         validate_task_dag(tasks)
         any_worktree = any(bool(t.get("worktree", True)) for t in tasks)
-        if any_worktree and not worktrees.is_git_repo(repo_dir):
+        if any_worktree and not await asyncio.to_thread(worktrees.is_git_repo, repo_dir):
             raise MissionError(
                 f"Project '{repo_dir.name}' is not a git repository; set worktree=false or init git first."
             )
 
-        base_branch, base_commit = self._git_head_info(repo_dir)
+        base_branch, base_commit = await asyncio.to_thread(self._git_head_info, repo_dir)
         mission_title = (title or goal).strip()[:80]
         mission = self.db.create_mission(
             title=mission_title,
@@ -362,7 +362,7 @@ class MissionManager:
             if not missions:
                 return []
 
-            settings, models, eff_targets, online_peers = self._fleet_state()
+            settings, models, eff_targets, online_peers = await asyncio.to_thread(self._fleet_state)
             target_tiers = settings.get("target_tiers")
             busy_targets = {
                 str(t.get("resolved_target") or "").upper()

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -16,8 +18,13 @@ from jarvis.server.db import JarvisDB
 from jarvis.server.telemetry import TelemetryCollector, effective_target_models
 from jarvis.server.tools import ToolRuntime, describe_action, is_read_only_tool
 
+logger = logging.getLogger("jarvis.chat")
+
 MAX_TOOL_ROUNDS = 10
 _MAX_TOOL_RESULT_CHARS = 10000
+_CHARS_PER_TOKEN_EST = 3.5
+_MAX_IMAGE_TURNS_KEPT = 2
+_EST_TOKENS_PER_IMAGE = 1024
 _VALID_QWEN4_EFFORTS = frozenset({"off", "low", "high", "xhigh"})
 _COMPLEX_VOICE_MARKERS = (
     "plan",
@@ -72,6 +79,66 @@ def _sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
+def _estimate_message_tokens(msg: dict[str, Any]) -> int:
+    content = msg.get("content")
+    if isinstance(content, str):
+        return max(4, int(len(content) / _CHARS_PER_TOKEN_EST) + 4)
+    if isinstance(content, list):
+        total = 4
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") == "text":
+                total += int(len(str(part.get("text") or "")) / _CHARS_PER_TOKEN_EST)
+            elif part.get("type") == "image_url":
+                total += _EST_TOKENS_PER_IMAGE
+        return max(4, total)
+    return 4
+
+
+def _trim_conversation_messages(
+    system_msg: dict[str, Any],
+    convo_messages: list[dict[str, Any]],
+    *,
+    slot_context: int,
+    reserved_tokens: int = 6144,
+) -> list[dict[str, Any]]:
+    """Trim oldest turns when history approaches `slot_context` so llama-server never overflows."""
+    if not convo_messages:
+        return [system_msg]
+
+    max_budget = max(2048, int(slot_context * 0.78) - reserved_tokens)
+    sys_tokens = _estimate_message_tokens(system_msg)
+    avail = max(1024, max_budget - sys_tokens)
+
+    total = sum(_estimate_message_tokens(m) for m in convo_messages)
+    if total <= avail:
+        return [system_msg, *convo_messages]
+
+    # Always keep the latest user message, then walk backwards adding as many recent turns as fit.
+    kept: list[dict[str, Any]] = [convo_messages[-1]]
+    used = _estimate_message_tokens(convo_messages[-1])
+    for msg in reversed(convo_messages[:-1]):
+        cost = _estimate_message_tokens(msg)
+        if used + cost > avail:
+            break
+        kept.append(msg)
+        used += cost
+    kept.reverse()
+
+    omitted = len(convo_messages) - len(kept)
+    if omitted > 0:
+        notice = {
+            "role": "user",
+            "content": (
+                f"[Internal context notice: {omitted} earlier message(s) in this thread were "
+                "omitted to stay within the model's context window.]"
+            ),
+        }
+        return [system_msg, notice, *kept]
+    return [system_msg, *kept]
+
+
 def _build_api_messages(
     system_prompt: str,
     history: list[dict[str, Any]],
@@ -82,10 +149,22 @@ def _build_api_messages(
     memory_summary: str = "",
     chat_mode: str = "act",
     confirm_before_action: bool = False,
+    slot_context: int = 65536,
+    max_image_turns: int = _MAX_IMAGE_TURNS_KEPT,
 ) -> list[dict[str, Any]]:
-    messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+    system_msg: dict[str, Any] = {"role": "system", "content": system_prompt}
+    convo: list[dict[str, Any]] = []
     seen_sessions: dict[str, str] = {}
-    for msg in history:
+
+    # Identify which user messages with images are recent enough to keep full base64 payloads
+    image_turn_indices = [
+        idx
+        for idx, msg in enumerate(history)
+        if msg.get("role") == "user" and (msg.get("images") or [])
+    ]
+    keep_image_indices = set(image_turn_indices[-max(0, max_image_turns):]) if max_image_turns > 0 else set()
+
+    for idx, msg in enumerate(history):
         role = msg["role"]
         if role not in ("user", "assistant"):
             continue
@@ -105,15 +184,21 @@ def _build_api_messages(
                 proj = str((msg.get("meta") or {}).get("project") or "")
                 seen_sessions[str(meta_sid)] = proj
         images = msg.get("images") or []
-        if role == "user" and images and model_supports_vision:
+        if role == "user" and images and model_supports_vision and idx in keep_image_indices:
             parts: list[dict[str, Any]] = []
             if msg.get("content"):
                 parts.append({"type": "text", "text": msg["content"]})
             for data_url in images:
                 parts.append({"type": "image_url", "image_url": {"url": data_url}})
-            messages.append({"role": "user", "content": parts})
+            convo.append({"role": "user", "content": parts})
+        elif role == "user" and images:
+            text_body = str(msg.get("content") or "")
+            img_note = f"[{len(images)} earlier attached image(s) omitted]"
+            convo.append({"role": "user", "content": f"{text_body}\n{img_note}".strip()})
         else:
-            messages.append({"role": role, "content": msg.get("content", "")})
+            convo.append({"role": role, "content": msg.get("content", "")})
+
+    messages = _trim_conversation_messages(system_msg, convo, slot_context=slot_context)
 
     # Attach current local date/time + compute target map + active session IDs ONLY to
     # the latest user turn (never system prompt, keeping KV prefix cache hot; never
@@ -172,6 +257,7 @@ async def stream_chat_turn(
     enable_tools: bool = True,
     spoken: bool = False,
     publish: Any | None = None,
+    is_disconnected: Callable[[], Awaitable[bool]] | None = None,
 ) -> AsyncIterator[str]:
     """Persist user message, stream llama-swap + tool execution as SSE, persist assistant reply."""
     thread = db.get_thread(thread_id)
@@ -213,7 +299,7 @@ async def stream_chat_turn(
     slot_context = int(model_meta["slot_context"]) if model_meta else 65536
 
     # Check whether the model is already resident so HUD can show a clear cold-load state
-    snap = telemetry.snapshot(include_services=False)
+    snap = await asyncio.to_thread(telemetry.snapshot, include_services=False)
     if chosen_model not in snap["loaded_models"]:
         yield _sse("status", {
             "phase": "loading_model",
@@ -271,6 +357,7 @@ async def stream_chat_turn(
         memory_summary="\n".join(mem_lines),
         chat_mode=chat_mode,
         confirm_before_action=require_confirm,
+        slot_context=slot_context,
     )
     # Keep the system prefix immutable so llama-server's KV cache stays hot across typed & spoken turns
     if api_messages and api_messages[-1]["role"] == "user":
@@ -308,6 +395,15 @@ async def stream_chat_turn(
     last_tps: float | None = None
     last_prefill_tps: float | None = None
     turn_started = time.monotonic()
+    aborted = False
+
+    async def _client_gone() -> bool:
+        if is_disconnected is None:
+            return False
+        try:
+            return bool(await is_disconnected())
+        except Exception:
+            return False
 
     try:
         timeout = httpx.Timeout(900.0, connect=10.0)
@@ -315,6 +411,9 @@ async def stream_chat_turn(
             # Allow up to MAX_TOOL_ROUNDS of tool calls, plus 1 final tool-free synthesis round
             # so hitting the tool limit NEVER leaves the user with an empty assistant reply.
             for round_idx in range(MAX_TOOL_ROUNDS + 1):
+                if await _client_gone():
+                    aborted = True
+                    break
                 allow_tools = bool(tool_schemas) and round_idx < MAX_TOOL_ROUNDS
                 if not allow_tools and recorded_tools and not "".join(all_content).strip():
                     api_messages.append({
@@ -350,7 +449,12 @@ async def stream_chat_turn(
 
                     yield _sse("status", {"phase": "streaming", "model_id": chosen_model, "round": round_idx})
 
+                    chunk_count = 0
                     async for raw_line in resp.aiter_lines():
+                        chunk_count += 1
+                        if chunk_count % 16 == 0 and await _client_gone():
+                            aborted = True
+                            break
                         if not raw_line.startswith("data:"):
                             continue
                         data_str = raw_line[5:].strip()
@@ -417,7 +521,7 @@ async def stream_chat_turn(
                     dt = max(0.05, time.monotonic() - first_token_at)
                     last_tps = round(round_tokens / dt, 1)
 
-                if not pending_tool_calls or not allow_tools:
+                if aborted or not pending_tool_calls or not allow_tools:
                     break
 
                 # Execute requested tools and loop back for the model's synthesis
@@ -517,6 +621,25 @@ async def stream_chat_turn(
                         "content": serialized,
                     })
 
+        if aborted:
+            partial_text = "".join(all_content).strip()
+            if partial_text or recorded_tools:
+                assistant_msg = db.add_message(
+                    thread_id,
+                    "assistant",
+                    partial_text or "[Response stopped before completion.]",
+                    reasoning="".join(all_reasoning),
+                    tool_calls=recorded_tools,
+                    meta={
+                        "model_id": chosen_model,
+                        "aborted": True,
+                        "elapsed_s": round(time.monotonic() - turn_started, 2),
+                    },
+                )
+                if publish:
+                    publish("message_added", {"thread_id": thread_id, "message": assistant_msg})
+            return
+
         elapsed_s = round(time.monotonic() - turn_started, 2)
         metrics = {
             "model_id": chosen_model,
@@ -550,5 +673,27 @@ async def stream_chat_turn(
         yield _sse("done", {"message": assistant_msg, "metrics": metrics})
         if publish:
             publish("message_added", {"thread_id": thread_id, "message": assistant_msg})
+    except asyncio.CancelledError:
+        partial_text = "".join(all_content).strip()
+        if partial_text or recorded_tools:
+            assistant_msg = db.add_message(
+                thread_id,
+                "assistant",
+                partial_text or "[Response cancelled.]",
+                reasoning="".join(all_reasoning),
+                tool_calls=recorded_tools,
+                meta={
+                    "model_id": chosen_model,
+                    "aborted": True,
+                    "elapsed_s": round(time.monotonic() - turn_started, 2),
+                },
+            )
+            if publish:
+                publish("message_added", {"thread_id": thread_id, "message": assistant_msg})
+        raise
     except httpx.HTTPError as exc:
+        logger.warning("llama-swap stream error on thread %s: %s", thread_id, exc)
         yield _sse("error", {"message": f"Backend connection error: {exc}"})
+    except Exception as exc:
+        logger.exception("Unexpected error during chat stream on thread %s", thread_id)
+        yield _sse("error", {"message": f"Unexpected server error ({type(exc).__name__}): {exc}"})

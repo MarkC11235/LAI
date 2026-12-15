@@ -344,14 +344,40 @@ export const api = {
     req<{ ok: boolean }>(`/api/media/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
+export type StreamState = "connecting" | "connected" | "reconnecting";
+
 /**
  * EventSource cannot send an Authorization header, so streams authenticate with the
  * httpOnly session cookie only (the server no longer accepts ?token= in URLs, which
  * would leak the secret into history and logs). The desktop shell gets that cookie by
  * logging in with its injected token at startup.
  */
-export function openEventStream(path: string, onEvent: (event: string, data: unknown) => void): () => void {
+export function openEventStream(
+  path: string,
+  onEvent: (event: string, data: unknown) => void,
+  onStateChange?: (state: StreamState, reconnected: boolean) => void,
+): () => void {
   const es = new EventSource(path, { withCredentials: true });
+  let openedOnce = false;
+  let wasDisconnected = false;
+
+  const markConnected = () => {
+    const reconnected = openedOnce && wasDisconnected;
+    openedOnce = true;
+    wasDisconnected = false;
+    onStateChange?.("connected", reconnected);
+  };
+
+  onStateChange?.("connecting", false);
+  es.onopen = markConnected;
+  es.addEventListener("connected", markConnected);
+  es.onerror = () => {
+    if (openedOnce) {
+      wasDisconnected = true;
+    }
+    onStateChange?.("reconnecting", false);
+  };
+
   const bind = (name: string) => {
     es.addEventListener(name, (ev) => {
       try {
@@ -422,6 +448,30 @@ export async function streamChat(
   const decoder = new TextDecoder();
   let buffer = "";
   let currentEvent = "message";
+  let sawTerminal = false;
+
+  const processLine = (rawLine: string) => {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (line === "") {
+      currentEvent = "message";
+      return;
+    }
+    if (line.startsWith("event:")) {
+      currentEvent = line.slice(6).trim();
+    } else if (line.startsWith("data:")) {
+      const raw = line.slice(5).trim();
+      if (!raw) return;
+      try {
+        const parsed = JSON.parse(raw) as Record<string, unknown>;
+        if (currentEvent === "done" || currentEvent === "error") {
+          sawTerminal = true;
+        }
+        onEvent(currentEvent, parsed);
+      } catch {
+        /* ignore malformed/partial JSON chunk */
+      }
+    }
+  };
 
   while (true) {
     const { done, value } = await reader.read();
@@ -430,17 +480,16 @@ export async function streamChat(
     const lines = buffer.split("\n");
     buffer = lines.pop() ?? "";
     for (const line of lines) {
-      if (line.startsWith("event:")) {
-        currentEvent = line.slice(6).trim();
-      } else if (line.startsWith("data:")) {
-        const raw = line.slice(5).trim();
-        if (!raw) continue;
-        try {
-          onEvent(currentEvent, JSON.parse(raw));
-        } catch {
-          /* ignore partial */
-        }
-      }
+      processLine(line);
     }
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) {
+    for (const line of buffer.split("\n")) {
+      processLine(line);
+    }
+  }
+  if (!sawTerminal && !signal?.aborted) {
+    onEvent("error", { message: "Stream ended unexpectedly (server connection dropped)." });
   }
 }

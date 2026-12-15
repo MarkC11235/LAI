@@ -56,6 +56,29 @@ if (!gotLock) {
 }
 
 let mainWindow = null;
+let reloadTimer = null;
+
+function retryPageHtml(attempt, reason) {
+  const safeReason = String(reason || "Server unavailable").replace(/[<>&"]/g, "");
+  return (
+    "data:text/html;charset=utf-8," +
+    encodeURIComponent(`<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>J.A.R.V.I.S. — Connecting</title>
+<style>
+  body { margin:0; height:100vh; display:flex; align-items:center; justify-content:center;
+    background:#04080d; color:#d8eefc; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; }
+  .box { border:1px solid rgba(56,189,248,0.35); border-radius:10px; padding:20px 26px;
+    background:rgba(10,19,31,0.92); max-width:440px; text-align:center; }
+  .title { color:#38bdf8; letter-spacing:0.14em; font-size:13px; margin-bottom:10px; }
+  .sub { font-size:12px; opacity:0.8; line-height:1.5; }
+</style></head>
+<body><div class="box">
+  <div class="title">J.A.R.V.I.S. // CONNECTING</div>
+  <div class="sub">Waiting for local HUD server at 127.0.0.1:${JARVIS_PORT} (attempt ${attempt})…<br/>${safeReason}</div>
+</div></body></html>`)
+  );
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -83,9 +106,54 @@ function createWindow() {
     }
   });
 
+  let failCount = 0;
+  mainWindow.webContents.on("did-finish-load", () => {
+    if ((mainWindow?.webContents.getURL() || "").startsWith(JARVIS_URL)) {
+      failCount = 0;
+      if (reloadTimer) {
+        clearTimeout(reloadTimer);
+        reloadTimer = null;
+      }
+    }
+  });
+
+  mainWindow.webContents.on("did-fail-load", (_ev, errorCode, errorDesc, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3 || !mainWindow || mainWindow.isDestroyed()) return;
+    if (validatedURL && !validatedURL.startsWith(JARVIS_URL)) return;
+    failCount += 1;
+    const delayMs = Math.min(5000, 1200 + failCount * 400);
+    void mainWindow.loadURL(retryPageHtml(failCount, errorDesc));
+    if (reloadTimer) clearTimeout(reloadTimer);
+    reloadTimer = setTimeout(() => {
+      reloadTimer = null;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        void mainWindow.loadURL(JARVIS_URL);
+      }
+    }, delayMs);
+  });
+
+  mainWindow.webContents.on("render-process-gone", (_ev, details) => {
+    if (details.reason === "clean-exit" || !mainWindow || mainWindow.isDestroyed()) return;
+    setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        void mainWindow.loadURL(JARVIS_URL);
+      }
+    }, 1000);
+  });
+
+  mainWindow.on("closed", () => {
+    if (reloadTimer) {
+      clearTimeout(reloadTimer);
+      reloadTimer = null;
+    }
+    mainWindow = null;
+  });
+
   // Clear stale HTTP cache on launch so rebuilt HUD assets always load fresh
   void mainWindow.webContents.session.clearCache().then(() => {
-    void mainWindow.loadURL(JARVIS_URL);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      void mainWindow.loadURL(JARVIS_URL);
+    }
   });
 }
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import secrets
 import subprocess
@@ -36,6 +37,7 @@ from lai import paths, stack
 from lai.proxy import Proxy
 
 AUTH_COOKIE = "jarvis_token"
+logger = logging.getLogger("jarvis.server")
 
 
 class EventHub:
@@ -306,6 +308,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     access_token = _load_or_create_secret(cfg.secret_file)
 
     _refresh_task: asyncio.Task[None] | None = None
+    _active_chat_threads: set[str] = set()
 
     def _schedule_telemetry_refresh() -> None:
         nonlocal _refresh_task
@@ -317,12 +320,13 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                 snap = await asyncio.to_thread(telemetry.snapshot, include_services=True)
                 hub.publish("telemetry", snap)
             except Exception:
-                pass
+                logger.exception("Telemetry refresh task failed")
 
         _refresh_task = asyncio.create_task(_run())
 
     async def _telemetry_broadcaster() -> None:
         tick = 0
+        consecutive_errors = 0
         while True:
             if hub.subscriber_count > 0:
                 try:
@@ -330,8 +334,14 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                         telemetry.snapshot, include_services=(tick % 3 == 0),
                     )
                     hub.publish("telemetry", snap)
+                    consecutive_errors = 0
                 except Exception:
-                    pass
+                    consecutive_errors += 1
+                    if consecutive_errors == 1 or consecutive_errors % 10 == 0:
+                        logger.exception(
+                            "Telemetry broadcaster failed (consecutive=%d)",
+                            consecutive_errors,
+                        )
                 tick += 1
             await asyncio.sleep(2.0)
 
@@ -348,6 +358,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             if _refresh_task is not None and not _refresh_task.done():
                 _refresh_task.cancel()
             await media.shutdown()
+            await opencode.aclose()
             with suppress(asyncio.CancelledError):
                 await telemetry_task
             with suppress(asyncio.CancelledError):
@@ -634,24 +645,42 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         return db.list_messages(thread_id)
 
     @app.post("/api/chat")
-    async def chat_stream(body: ChatRequest) -> StreamingResponse:
-        gen = stream_chat_turn(
-            config=cfg,
-            db=db,
-            tools_runtime=tools_runtime,
-            telemetry=telemetry,
-            thread_id=body.thread_id,
-            user_text=body.message,
-            model_id=body.model_id,
-            mode=body.mode,
-            reasoning_effort=body.reasoning_effort,
-            confirm_before_action=body.confirm_before_action,
-            images=body.images,
-            enable_tools=body.enable_tools,
-            spoken=body.spoken,
-            publish=hub.publish,
+    async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
+        if body.thread_id in _active_chat_threads:
+            raise HTTPException(
+                status_code=409,
+                detail="A response is already streaming in this thread. Wait for it or click Stop.",
+            )
+        _active_chat_threads.add(body.thread_id)
+
+        async def _guarded_stream() -> AsyncIterator[str]:
+            try:
+                async for chunk in stream_chat_turn(
+                    config=cfg,
+                    db=db,
+                    tools_runtime=tools_runtime,
+                    telemetry=telemetry,
+                    thread_id=body.thread_id,
+                    user_text=body.message,
+                    model_id=body.model_id,
+                    mode=body.mode,
+                    reasoning_effort=body.reasoning_effort,
+                    confirm_before_action=body.confirm_before_action,
+                    images=body.images,
+                    enable_tools=body.enable_tools,
+                    spoken=body.spoken,
+                    publish=hub.publish,
+                    is_disconnected=request.is_disconnected,
+                ):
+                    yield chunk
+            finally:
+                _active_chat_threads.discard(body.thread_id)
+
+        return StreamingResponse(
+            _guarded_stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
-        return StreamingResponse(gen, media_type="text/event-stream")
 
     # --- Long-Term Memories ---------------------------------------------------
 
@@ -711,20 +740,24 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
 
     @app.post("/api/actions/{action_id}/approve")
     async def approve_pending_action(action_id: str) -> dict[str, Any]:
-        action = db.get_pending_action(action_id)
+        action = db.claim_pending_action(action_id, new_status="approved")
         if not action:
-            raise HTTPException(status_code=404, detail="Pending action not found")
-        if action["status"] != "pending":
+            existing = db.get_pending_action(action_id)
+            if not existing:
+                raise HTTPException(status_code=404, detail="Pending action not found")
             raise HTTPException(
                 status_code=409,
-                detail=f"Action is already {action['status']}",
+                detail=f"Action is already {existing['status']}",
             )
-        db.update_pending_action(action_id, status="approved")
-        result = await tools_runtime.execute(
-            str(action["tool_name"]),
-            dict(action.get("arguments") or {}),
-            thread_id=action.get("thread_id"),
-        )
+        try:
+            result = await tools_runtime.execute(
+                str(action["tool_name"]),
+                dict(action.get("arguments") or {}),
+                thread_id=action.get("thread_id"),
+            )
+        except Exception as exc:
+            logger.exception("Unexpected error approving pending action %s", action_id)
+            result = {"ok": False, "error": f"Internal error ({type(exc).__name__}): {exc}"}
         ui_event = result.pop("_ui_event", None) if isinstance(result, dict) else None
         failed = isinstance(result, dict) and bool(result.get("error")) and not result.get("ok")
         final_status = "failed" if failed else "executed"
@@ -767,17 +800,16 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
 
     @app.post("/api/actions/{action_id}/reject")
     async def reject_pending_action(action_id: str) -> dict[str, Any]:
-        action = db.get_pending_action(action_id)
-        if not action:
-            raise HTTPException(status_code=404, detail="Pending action not found")
-        if action["status"] != "pending":
+        updated = db.claim_pending_action(action_id, new_status="rejected")
+        if not updated:
+            existing = db.get_pending_action(action_id)
+            if not existing:
+                raise HTTPException(status_code=404, detail="Pending action not found")
             raise HTTPException(
                 status_code=409,
-                detail=f"Action is already {action['status']}",
+                detail=f"Action is already {existing['status']}",
             )
-        updated = db.update_pending_action(action_id, status="rejected")
-        if updated:
-            hub.publish("action_updated", {"action": updated})
+        hub.publish("action_updated", {"action": updated})
         return {"ok": True, "action": updated}
 
     # --- Voice (STT & TTS) & Live Events --------------------------------------

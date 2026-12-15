@@ -16,11 +16,12 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { api, openEventStream, setAuthToken, streamChat } from "./api";
+import { api, openEventStream, setAuthToken, streamChat, type StreamState } from "./api";
 import { CalendarView } from "./components/CalendarView";
 import { ChatView } from "./components/ChatView";
 import { CodingSessionPanel } from "./components/CodingSessionPanel";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { SettingsModal } from "./components/SettingsModal";
 import { StudioView } from "./components/StudioView";
 import { SwapSystemsView } from "./components/SwapSystemsView";
@@ -92,6 +93,7 @@ export function App() {
   const [plannerSyncVersion, setPlannerSyncVersion] = useState(0);
   const [mediaSyncVersion, setMediaSyncVersion] = useState(0);
   const [missionSyncVersion, setMissionSyncVersion] = useState(0);
+  const [sseState, setSseState] = useState<StreamState>("connecting");
 
   // Data
   const [settings, setSettings] = useState<JarvisSettings>(DEFAULT_SETTINGS);
@@ -257,7 +259,9 @@ export function App() {
 
     // Single shared SSE connection for telemetry + settings + cross-device thread sync
     // (keeps Chromium's 6-connection HTTP/1.1 pool free for instant button actions).
-    const closeEvents = openEventStream("/api/events/stream", (ev, data) => {
+    const closeEvents = openEventStream(
+      "/api/events/stream",
+      (ev, data) => {
       if (!data || typeof data !== "object") return;
       if (ev === "telemetry") {
         const incoming = data as TelemetrySnapshot;
@@ -411,7 +415,23 @@ export function App() {
           }
         }
       }
-    });
+      },
+      (state, reconnected) => {
+        setSseState(state);
+        if (reconnected) {
+          void syncFromServer();
+          void syncAgentActivity();
+          const tid = activeThreadIdRef.current;
+          if (tid) {
+            void api
+              .listPendingActions(tid, "pending")
+              .then((acts) => setPendingActions(acts))
+              .catch(() => undefined);
+          }
+          notify("Reconnected to J.A.R.V.I.S. server", "ok");
+        }
+      },
+    );
 
     const onWake = () => {
       if (document.visibilityState === "visible") void syncFromServer();
@@ -523,7 +543,7 @@ export function App() {
   // Core send handler
   const handleSend = useCallback(
     async (text: string, imgs: string[] = [], spoken = false) => {
-      if (!authenticated) return;
+      if (!authenticated || isStreamingRef.current) return;
       let tid = activeThreadId;
       if (!tid) {
         const created = await api.createThread("New Session", activeModelId, chatMode);
@@ -629,7 +649,10 @@ export function App() {
           ctrl.signal,
         );
       } catch (err) {
-        if ((err as Error).name !== "AbortError") {
+        if ((err as Error).name === "AbortError") {
+          setStatusLine("Stopped.");
+          window.setTimeout(() => void syncFromServer(), 350);
+        } else {
           setStatusLine(`Error: ${err instanceof Error ? err.message : String(err)}`);
         }
       } finally {
@@ -638,7 +661,7 @@ export function App() {
         abortRef.current = null;
       }
     },
-    [authenticated, activeThreadId, activeModelId, chatMode],
+    [authenticated, activeThreadId, activeModelId, chatMode, syncFromServer],
   );
 
   sendRef.current = handleSend;
@@ -970,6 +993,11 @@ export function App() {
           <div className="hud-brand">
             <span className={`hud-dot ${coreState === "alert" ? "crimson" : coreState === "thinking" ? "amber" : ""}`} />
             J.A.R.V.I.S.
+            {sseState === "reconnecting" && (
+              <span className="pill amber" style={{ marginLeft: 8, fontSize: 10 }}>
+                RECONNECTING…
+              </span>
+            )}
           </div>
         </div>
 
@@ -1056,6 +1084,7 @@ export function App() {
 
         {/* Center Canvas */}
         <main className="hud-stage">
+          <ErrorBoundary key={activeTab} label={`${activeTab} workspace`}>
           {activeTab === "jarvis" && (
             <ChatView
               threads={threads}
@@ -1207,10 +1236,12 @@ export function App() {
               onNotify={notify}
             />
           )}
+          </ErrorBoundary>
         </main>
 
         {/* Right Telemetry Rail */}
         {(rightRailOpen || mobileRailOpen) && (
+          <ErrorBoundary label="Telemetry rail">
           <TelemetryRail
             className={mobileRailOpen ? "mobile-open" : ""}
             coreState={coreState}
@@ -1241,6 +1272,7 @@ export function App() {
             onAssignTargetAgent={(target, id) => void handleAssignTargetAgentModel(target, id)}
             onNotify={notify}
           />
+          </ErrorBoundary>
         )}
       </div>
 

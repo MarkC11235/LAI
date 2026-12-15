@@ -22,6 +22,8 @@ class OpenCodeClient:
     def __init__(self, base_url: str, password_file: Path | None = None) -> None:
         self.base_url = base_url.rstrip("/")
         self.password_file = password_file or paths.OPENCODE_PASSWORD_FILE
+        self._shared_client: httpx.AsyncClient | None = None
+        self._shared_auth: tuple[str, str] | None = None
 
     def _auth(self) -> tuple[str, str] | None:
         try:
@@ -32,6 +34,27 @@ class OpenCodeClient:
             pass
         return None
 
+    def _get_client(self) -> httpx.AsyncClient:
+        auth = self._auth()
+        if (
+            self._shared_client is None
+            or self._shared_client.is_closed
+            or self._shared_auth != auth
+        ):
+            self._shared_auth = auth
+            self._shared_client = httpx.AsyncClient(
+                base_url=self.base_url,
+                auth=auth,
+                timeout=30.0,
+                limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+            )
+        return self._shared_client
+
+    async def aclose(self) -> None:
+        if self._shared_client is not None and not self._shared_client.is_closed:
+            await self._shared_client.aclose()
+        self._shared_client = None
+
     def _client(self, timeout: float = 30.0) -> httpx.AsyncClient:
         return httpx.AsyncClient(base_url=self.base_url, auth=self._auth(), timeout=timeout)
 
@@ -41,9 +64,9 @@ class OpenCodeClient:
 
     async def healthy(self) -> bool:
         try:
-            async with self._client(timeout=2.5) as client:
-                r = await client.get("/session")
-                return r.status_code < 500
+            client = self._get_client()
+            r = await client.get("/session", timeout=2.5)
+            return r.status_code < 500
         except httpx.HTTPError:
             return False
 
@@ -135,11 +158,11 @@ class OpenCodeClient:
         )
 
     async def list_sessions(self, directory: str | None = None) -> list[dict[str, Any]]:
-        async with self._client(timeout=10.0) as client:
-            resp = await client.get("/session", params=self._params(directory))
-            resp.raise_for_status()
-            data = resp.json()
-            return data if isinstance(data, list) else []
+        client = self._get_client()
+        resp = await client.get("/session", params=self._params(directory), timeout=10.0)
+        resp.raise_for_status()
+        data = resp.json()
+        return data if isinstance(data, list) else []
 
     async def list_all_sessions(self, directories: list[str | None]) -> list[dict[str, Any]]:
         """Query /session across OpenCode's default dir plus all tracked project dirs."""
@@ -162,11 +185,11 @@ class OpenCodeClient:
 
     async def get_statuses(self, directory: str | None = None) -> dict[str, Any]:
         try:
-            async with self._client(timeout=6.0) as client:
-                resp = await client.get("/session/status", params=self._params(directory))
-                if resp.status_code == 200:
-                    data = resp.json()
-                    return data if isinstance(data, dict) else {}
+            client = self._get_client()
+            resp = await client.get("/session/status", params=self._params(directory), timeout=6.0)
+            if resp.status_code == 200:
+                data = resp.json()
+                return data if isinstance(data, dict) else {}
         except httpx.HTTPError:
             pass
         return {}
@@ -190,10 +213,10 @@ class OpenCodeClient:
         body: dict[str, Any] = {}
         if title:
             body["title"] = title
-        async with self._client(timeout=15.0) as client:
-            resp = await client.post("/session", params=self._params(directory), json=body)
-            resp.raise_for_status()
-            return resp.json()
+        client = self._get_client()
+        resp = await client.post("/session", params=self._params(directory), json=body, timeout=15.0)
+        resp.raise_for_status()
+        return resp.json()
 
     async def send_prompt(
         self,
@@ -211,75 +234,77 @@ class OpenCodeClient:
             body["model"] = {"providerID": OPENCODE_PROVIDER, "modelID": model_id}
 
         endpoint = f"/session/{session_id}/prompt_async" if async_mode else f"/session/{session_id}/message"
-        async with self._client(timeout=30.0 if async_mode else 180.0) as client:
-            resp = await client.post(endpoint, params=self._params(directory), json=body)
-            if async_mode and resp.status_code == 404:
-                # Older OpenCode versions only expose /message
-                resp = await client.post(
-                    f"/session/{session_id}/message",
-                    params=self._params(directory),
-                    json=body,
-                )
-            resp.raise_for_status()
-            if not resp.content:
-                return {"accepted": True}
-            try:
-                return resp.json()
-            except ValueError:
-                return {"accepted": True}
+        req_timeout = 30.0 if async_mode else 180.0
+        client = self._get_client()
+        resp = await client.post(endpoint, params=self._params(directory), json=body, timeout=req_timeout)
+        if async_mode and resp.status_code == 404:
+            # Older OpenCode versions only expose /message
+            resp = await client.post(
+                f"/session/{session_id}/message",
+                params=self._params(directory),
+                json=body,
+                timeout=180.0,
+            )
+        resp.raise_for_status()
+        if not resp.content:
+            return {"accepted": True}
+        try:
+            return resp.json()
+        except ValueError:
+            return {"accepted": True}
 
     async def get_session_detail(self, session_id: str, directory: str | None = None) -> dict[str, Any]:
         params = self._params(directory)
-        async with self._client(timeout=15.0) as client:
-            s_resp = await client.get(f"/session/{session_id}", params=params)
-            s_resp.raise_for_status()
-            session = s_resp.json()
+        client = self._get_client()
+        s_resp = await client.get(f"/session/{session_id}", params=params, timeout=15.0)
+        s_resp.raise_for_status()
+        session = s_resp.json()
 
-            messages: list[dict[str, Any]] = []
-            m_resp = await client.get(f"/session/{session_id}/message", params=params)
-            if m_resp.status_code == 200:
-                raw = m_resp.json()
-                if isinstance(raw, list):
-                    messages = raw
+        messages: list[dict[str, Any]] = []
+        m_resp = await client.get(f"/session/{session_id}/message", params=params, timeout=15.0)
+        if m_resp.status_code == 200:
+            raw = m_resp.json()
+            if isinstance(raw, list):
+                messages = raw
 
-            diffs: list[dict[str, Any]] = []
-            try:
-                d_resp = await client.get(f"/session/{session_id}/diff", params=params)
-                if d_resp.status_code == 200:
-                    raw_d = d_resp.json()
-                    if isinstance(raw_d, list):
-                        diffs = raw_d
-            except httpx.HTTPError:
-                pass
+        diffs: list[dict[str, Any]] = []
+        try:
+            d_resp = await client.get(f"/session/{session_id}/diff", params=params, timeout=15.0)
+            if d_resp.status_code == 200:
+                raw_d = d_resp.json()
+                if isinstance(raw_d, list):
+                    diffs = raw_d
+        except httpx.HTTPError:
+            pass
 
-            statuses = await self.get_statuses(directory)
-            permissions = await self.list_permissions(directory)
-            session_perms = [
-                p for p in permissions
-                if p.get("sessionID") == session_id or p.get("session_id") == session_id
-            ]
+        statuses = await self.get_statuses(directory)
+        permissions = await self.list_permissions(directory)
+        session_perms = [
+            p for p in permissions
+            if p.get("sessionID") == session_id or p.get("session_id") == session_id
+        ]
 
-            return {
-                "session": session,
-                "status": statuses.get(session_id, {"type": "idle"}),
-                "messages": messages,
-                "diffs": diffs,
-                "permissions": session_perms,
-            }
+        return {
+            "session": session,
+            "status": statuses.get(session_id, {"type": "idle"}),
+            "messages": messages,
+            "diffs": diffs,
+            "permissions": session_perms,
+        }
 
     async def abort_session(self, session_id: str, directory: str | None = None) -> dict[str, Any]:
-        async with self._client(timeout=10.0) as client:
-            resp = await client.post(f"/session/{session_id}/abort", params=self._params(directory))
-            resp.raise_for_status()
-            return {"aborted": True, "session_id": session_id}
+        client = self._get_client()
+        resp = await client.post(f"/session/{session_id}/abort", params=self._params(directory), timeout=10.0)
+        resp.raise_for_status()
+        return {"aborted": True, "session_id": session_id}
 
     async def list_permissions(self, directory: str | None = None) -> list[dict[str, Any]]:
         try:
-            async with self._client(timeout=5.0) as client:
-                resp = await client.get("/permission", params=self._params(directory))
-                if resp.status_code == 200:
-                    data = resp.json()
-                    return data if isinstance(data, list) else []
+            client = self._get_client()
+            resp = await client.get("/permission", params=self._params(directory), timeout=5.0)
+            if resp.status_code == 200:
+                data = resp.json()
+                return data if isinstance(data, list) else []
         except httpx.HTTPError:
             pass
         return []
@@ -308,21 +333,23 @@ class OpenCodeClient:
         if decision not in ("once", "always", "reject"):
             raise OpenCodeError("decision must be 'once', 'always', or 'reject'")
         params = self._params(directory)
-        async with self._client(timeout=10.0) as client:
-            # OpenCode API supports POST /permission/{id}/reply or /session/{sid}/permissions/{pid}
+        client = self._get_client()
+        # OpenCode API supports POST /permission/{id}/reply or /session/{sid}/permissions/{pid}
+        resp = await client.post(
+            f"/permission/{permission_id}/reply",
+            params=params,
+            json={"reply": decision},
+            timeout=10.0,
+        )
+        if resp.status_code == 404:
             resp = await client.post(
-                f"/permission/{permission_id}/reply",
+                f"/session/{session_id}/permissions/{permission_id}",
                 params=params,
-                json={"reply": decision},
+                json={"response": decision},
+                timeout=10.0,
             )
-            if resp.status_code == 404:
-                resp = await client.post(
-                    f"/session/{session_id}/permissions/{permission_id}",
-                    params=params,
-                    json={"response": decision},
-                )
-            resp.raise_for_status()
-            return {"ok": True, "permission_id": permission_id, "decision": decision}
+        resp.raise_for_status()
+        return {"ok": True, "permission_id": permission_id, "decision": decision}
 
     async def stream_events(self, directory: str | None = None) -> AsyncIterator[str]:
         async with (

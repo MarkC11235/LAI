@@ -224,7 +224,7 @@ class JarvisDB:
         conn = sqlite3.connect(self.path, timeout=15.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
-        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA busy_timeout = 15000")
         try:
             yield conn
             conn.commit()
@@ -233,6 +233,8 @@ class JarvisDB:
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("PRAGMA synchronous = NORMAL")
             conn.executescript(SCHEMA_SQL)
             th_cols = {row["name"] for row in conn.execute("PRAGMA table_info(threads)")}
             if "mode" not in th_cols:
@@ -1184,6 +1186,28 @@ class JarvisDB:
                 params,
             ).fetchall()
             return [self._decode_pending_action(r) for r in rows]
+
+    def claim_pending_action(
+        self,
+        action_id: str,
+        *,
+        new_status: str = "approved",
+    ) -> dict[str, Any] | None:
+        """Atomically transition a pending action out of 'pending' so concurrent taps cannot double-run."""
+        now = time.time()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE pending_actions SET status = ?, updated_at = ? "
+                "WHERE id = ? AND status = 'pending'",
+                (new_status, now, action_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM pending_actions WHERE id = ?",
+                (action_id,),
+            ).fetchone()
+            return self._decode_pending_action(row) if row else None
 
     def update_pending_action(
         self,

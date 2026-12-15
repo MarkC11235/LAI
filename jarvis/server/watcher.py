@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -16,8 +17,10 @@ from jarvis.server.db import JarvisDB
 from jarvis.server.opencode import OpenCodeClient
 from jarvis.server.telemetry import TelemetryCollector
 
+logger = logging.getLogger("jarvis.watcher")
+
 _RECENT_WINDOW_S = 6 * 3600.0
-_NO_ACTIVITY_DROP_S = 25.0
+_NO_ACTIVITY_DROP_S = 180.0
 
 
 @dataclass
@@ -117,6 +120,8 @@ class CodingSessionWatcher:
         self.orchestrator: Any | None = None
         self._active: dict[str, WatchedSession] = {}
         self._notified_permissions: set[str] = set()
+        self._reconciled_startup: bool = False
+        self._consecutive_errors: int = 0
 
     def mark_dispatched(
         self,
@@ -143,10 +148,16 @@ class CodingSessionWatcher:
         while True:
             try:
                 await self.poll_once()
+                self._consecutive_errors = 0
             except asyncio.CancelledError:
                 raise
             except Exception:
-                pass
+                self._consecutive_errors += 1
+                if self._consecutive_errors == 1 or self._consecutive_errors % 10 == 0:
+                    logger.exception(
+                        "CodingSessionWatcher poll_once failed (consecutive=%d)",
+                        self._consecutive_errors,
+                    )
             await asyncio.sleep(interval)
 
     async def poll_once(self) -> None:
@@ -163,8 +174,16 @@ class CodingSessionWatcher:
         now_wall = time.time()
         tracked = self.db.list_coding_sessions(limit=25)
         recent = [r for r in tracked if (now_wall - float(r.get("updated_at") or 0)) <= _RECENT_WINDOW_S]
+        active_mission_tasks = (
+            self.db.list_active_mission_tasks() if self.orchestrator is not None else []
+        )
+        active_mission_sids = {
+            str(t["opencode_session_id"])
+            for t in active_mission_tasks
+            if t.get("opencode_session_id")
+        }
 
-        if not self._active and not recent:
+        if not self._active and not recent and not active_mission_sids:
             return
         if not await self.opencode.healthy():
             return
@@ -172,6 +191,7 @@ class CodingSessionWatcher:
         dirs: list[str | None] = [
             *(ws.project_dir for ws in self._active.values() if ws.project_dir),
             *(str(r["project_dir"]) for r in recent if r.get("project_dir")),
+            *(str(t["worktree_dir"]) for t in active_mission_tasks if t.get("worktree_dir")),
         ]
         statuses = await self.opencode.get_all_statuses(dirs)
         permissions = await self.opencode.list_all_permissions(dirs)
@@ -214,6 +234,11 @@ class CodingSessionWatcher:
                             saw_busy=True,
                         )
 
+        # 2b. Reconcile any mission tasks that were left 'running' across a server restart
+        if not self._reconciled_startup and self.orchestrator is not None:
+            await self._reconcile_mission_tasks(active_mission_tasks, statuses, perms_by_sid)
+            self._reconciled_startup = True
+
         # 3. Check active sessions that have transitioned back to idle
         now_mono = time.monotonic()
         for sid, ws in list(self._active.items()):
@@ -232,6 +257,17 @@ class CodingSessionWatcher:
 
             try:
                 detail = await self.opencode.get_session_detail(sid, directory=ws.project_dir or None)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 404:
+                    self._active.pop(sid, None)
+                    if sid in active_mission_sids and self.orchestrator is not None:
+                        await self.orchestrator.on_session_completed(
+                            sid,
+                            last_text="",
+                            changed_files=[],
+                            tool_errors=["OpenCode session no longer exists (HTTP 404)."],
+                        )
+                continue
             except httpx.HTTPError:
                 continue
 
@@ -243,11 +279,67 @@ class CodingSessionWatcher:
                 last_text, last_errs = _extract_last_assistant(messages)
                 has_new_reply = len(messages) > ws.baseline_msg_count and bool(last_text or last_errs)
                 if not has_new_reply:
-                    if (now_mono - ws.dispatched_at) >= _NO_ACTIVITY_DROP_S:
+                    if (
+                        sid not in active_mission_sids
+                        and (now_mono - ws.dispatched_at) >= _NO_ACTIVITY_DROP_S
+                    ):
                         self._active.pop(sid, None)
                     continue
 
             self._active.pop(sid, None)
+            await self._emit_completion(ws, detail)
+
+    async def _reconcile_mission_tasks(
+        self,
+        active_tasks: list[dict[str, Any]],
+        statuses: dict[str, Any],
+        perms_by_sid: dict[str, list[dict[str, Any]]],
+    ) -> None:
+        """Reconcile mission tasks whose OpenCode sessions finished or disappeared while JARVIS was down."""
+        for task in active_tasks:
+            sid = str(task.get("opencode_session_id") or "")
+            if not sid or sid in self._active or perms_by_sid.get(sid):
+                continue
+            raw_st = statuses.get(sid)
+            st_type = (raw_st.get("type") if isinstance(raw_st, dict) else str(raw_st)) if raw_st else "idle"
+            rec = self.db.get_coding_session(sid)
+            pdir = str(task.get("worktree_dir") or (rec or {}).get("project_dir") or "")
+            ws = WatchedSession(
+                session_id=sid,
+                project_dir=pdir,
+                thread_id=(rec or {}).get("thread_id"),
+                title=str(task.get("title") or sid),
+                model_id=str(task.get("model_id") or ""),
+                dispatched_at=time.monotonic(),
+                baseline_msg_count=0,
+                saw_busy=True,
+            )
+            if st_type != "idle":
+                self._active[sid] = ws
+                continue
+            try:
+                detail = await self.opencode.get_session_detail(sid, directory=pdir or None)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 404 and self.orchestrator is not None:
+                    logger.warning(
+                        "Reconciling lost OpenCode session %s for mission task %s",
+                        sid,
+                        task["id"],
+                    )
+                    await self.orchestrator.on_session_completed(
+                        sid,
+                        last_text="",
+                        changed_files=[],
+                        tool_errors=["OpenCode session no longer exists (lost across restart)."],
+                    )
+                continue
+            except httpx.HTTPError:
+                continue
+
+            if detail.get("permissions"):
+                self._active[sid] = ws
+                continue
+            logger.info("Reconciling completed mission task %s (session %s) after restart", task["id"], sid)
             await self._emit_completion(ws, detail)
 
     def _resolve_target_thread(self, preferred_thread_id: str | None) -> str | None:
