@@ -172,7 +172,7 @@ export function ChatView({
   );
   const supportsDynamicEffort = useMemo(() => {
     const low = activeModelId.toLowerCase();
-    return low.includes("qwen4") && !/(?:-low|-off|-xhigh|-medium)$/.test(low);
+    return (low.includes("qwen4") || low.includes("flash-next")) && !/(?:-low|-off|-xhigh|-medium)$/.test(low);
   }, [activeModelId]);
 
   const handleSubmit = () => {
@@ -673,8 +673,9 @@ export function ChatView({
                     title="Per-turn reasoning effort (zero model reload)"
                   >
                     <option value="auto">Think: Auto</option>
-                    <option value="high">Think: High</option>
                     <option value="xhigh">Think: XHigh</option>
+                    <option value="high">Think: High</option>
+                    <option value="medium">Think: Medium</option>
                     <option value="low">Think: Low</option>
                     <option value="off">Think: Off</option>
                   </select>
@@ -698,6 +699,7 @@ export function ChatView({
           settings={settings}
           activeModelId={activeModelId}
           chatMode={chatMode}
+          supportsDynamicEffort={supportsDynamicEffort}
           confirmBeforeAction={confirmBeforeAction}
           pendingActions={pendingActions}
           gpus={gpus}
@@ -714,6 +716,7 @@ export function ChatView({
           onNewThread={onNewThread}
           onChangeVoiceMode={onChangeVoiceMode}
           onChangeChatMode={onChangeChatMode}
+          onChangeReasoningEffort={onChangeReasoningEffort}
           onToggleConfirmBeforeAction={onToggleConfirmBeforeAction}
           onApproveAction={onApproveAction}
           onRejectAction={onRejectAction}

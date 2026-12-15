@@ -49,7 +49,7 @@ import type {
 import { VoiceEngine } from "./voice/voiceEngine";
 
 const DEFAULT_SETTINGS: JarvisSettings = {
-  default_model: "qwen4-35b-c0",
+  default_model: "qwen38-flash-next",
   default_coding_model: "qwen4-35b-c1",
   reasoning_effort: "auto",
   agent_models_by_target: {},
@@ -106,7 +106,7 @@ export function App() {
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [pendingActions, setPendingActions] = useState<PendingAction[]>([]);
-  const [activeModelId, setActiveModelId] = useState<string>("qwen4-35b-c0");
+  const [activeModelId, setActiveModelId] = useState<string>("qwen38-flash-next");
   const [chatMode, setChatMode] = useState<ChatMode>("act");
   const [lastMetrics, setLastMetrics] = useState<Partial<ChatMetrics> | null>(null);
 
@@ -242,7 +242,7 @@ export function App() {
       ]);
       setSettings(s);
       setModels(m.models);
-      setActiveModelId(s.default_model || m.models[0]?.id || "qwen4-35b-c0-low");
+      setActiveModelId(s.default_model || m.models[0]?.id || "qwen38-flash-next");
       setChatMode(s.default_chat_mode ?? "act");
       if (t.length > 0) {
         setThreads(t);
@@ -845,9 +845,10 @@ export function App() {
       { id: "mode-plan", label: "Interaction Mode: Plan (Read-Only Discussion)", category: "Mode", hint: "Alt+P", run: () => void handleChangeChatMode("plan") },
       { id: "mode-act", label: "Interaction Mode: Act (Execution Enabled)", category: "Mode", hint: "Alt+P", run: () => void handleChangeChatMode("act") },
       { id: "toggle-confirm", label: "Toggle Always Confirm Before Acting", category: "Mode", run: () => void handleToggleConfirmBeforeAction() },
-      { id: "effort-auto", label: "Reasoning Effort: Auto (Low voice · High typed/Plan)", category: "Thinking", run: () => void handleSaveSettings({ reasoning_effort: "auto" }) },
-      { id: "effort-high", label: "Reasoning Effort: High (0-reload)", category: "Thinking", run: () => void handleSaveSettings({ reasoning_effort: "high" }) },
+      { id: "effort-auto", label: "Reasoning Effort: Auto (Adaptive 0-reload)", category: "Thinking", run: () => void handleSaveSettings({ reasoning_effort: "auto" }) },
       { id: "effort-xhigh", label: "Reasoning Effort: XHigh (0-reload)", category: "Thinking", run: () => void handleSaveSettings({ reasoning_effort: "xhigh" }) },
+      { id: "effort-high", label: "Reasoning Effort: High (0-reload)", category: "Thinking", run: () => void handleSaveSettings({ reasoning_effort: "high" }) },
+      { id: "effort-medium", label: "Reasoning Effort: Medium (0-reload)", category: "Thinking", run: () => void handleSaveSettings({ reasoning_effort: "medium" }) },
       { id: "effort-low", label: "Reasoning Effort: Low (0-reload)", category: "Thinking", run: () => void handleSaveSettings({ reasoning_effort: "low" }) },
       { id: "effort-off", label: "Reasoning Effort: Off (0-reload)", category: "Thinking", run: () => void handleSaveSettings({ reasoning_effort: "off" }) },
       { id: "voice-ptt", label: "Voice Mode: Push-to-Talk (Hold)", category: "Voice", run: () => void handleSaveSettings({ voice_mode: "ptt" }) },

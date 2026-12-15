@@ -10,7 +10,7 @@ export type VoiceMode = "ptt" | "toggle";
 
 export type ChatMode = "plan" | "act";
 
-export type ReasoningEffort = "auto" | "off" | "low" | "high" | "xhigh";
+export type ReasoningEffort = "auto" | "off" | "low" | "medium" | "high" | "xhigh";
 
 export type MemoryCategory = "general" | "preference" | "project" | "workflow" | "hardware";
 

@@ -136,10 +136,11 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
                     value={form.reasoning_effort ?? "auto"}
                     onChange={(e) => setForm({ ...form, reasoning_effort: e.target.value as ReasoningEffort })}
                   >
-                    <option value="auto">Auto (Low voice · High typed/Plan)</option>
-                    <option value="high">High (Smarter default)</option>
+                    <option value="auto">Auto (Low voice · Med/High typed · XHigh Plan)</option>
                     <option value="xhigh">XHigh (Deepest reasoning)</option>
-                    <option value="low">Low (Fastest TTFT)</option>
+                    <option value="high">High (Deep reasoning)</option>
+                    <option value="medium">Medium (Balanced Flash-Next)</option>
+                    <option value="low">Low (Fastest thinking)</option>
                     <option value="off">Off (No thinking tokens)</option>
                   </select>
                 </div>

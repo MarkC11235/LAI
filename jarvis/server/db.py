@@ -250,6 +250,49 @@ class JarvisDB:
             for col in extra_cs_cols:
                 if col not in cs_cols:
                     conn.execute(f"ALTER TABLE coding_sessions ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            self._migrate_retired_model_ids(conn)
+
+    @staticmethod
+    def _migrate_retired_model_ids(conn: sqlite3.Connection) -> None:
+        """Remap retired effort-pinned model IDs to their unified zero-reload entries."""
+        aliases = {
+            "qwen38-flash-next-medium": "qwen38-flash-next",
+            "qwen38-flash-next-low": "qwen38-flash-next",
+            "qwen4-35b-c0-low": "qwen4-35b-c0",
+            "qwen4-35b-c1-low": "qwen4-35b-c1",
+        }
+        for old_id, new_id in aliases.items():
+            conn.execute("UPDATE threads SET model_id = ? WHERE model_id = ?", (new_id, old_id))
+        for key in ("default_model", "default_coding_model"):
+            row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+            if not row:
+                continue
+            try:
+                cur = json.loads(row["value"])
+            except json.JSONDecodeError:
+                cur = row["value"]
+            if isinstance(cur, str) and cur in aliases:
+                conn.execute(
+                    "UPDATE settings SET value = ? WHERE key = ?",
+                    (json.dumps(aliases[cur]), key),
+                )
+        row = conn.execute("SELECT value FROM settings WHERE key = 'agent_models_by_target'").fetchone()
+        if row:
+            try:
+                mapping = json.loads(row["value"])
+            except json.JSONDecodeError:
+                mapping = None
+            if isinstance(mapping, dict):
+                changed = False
+                for tgt, mid in list(mapping.items()):
+                    if isinstance(mid, str) and mid in aliases:
+                        mapping[tgt] = aliases[mid]
+                        changed = True
+                if changed:
+                    conn.execute(
+                        "UPDATE settings SET value = ? WHERE key = 'agent_models_by_target'",
+                        (json.dumps(mapping),),
+                    )
 
     # --- settings -------------------------------------------------------------
 

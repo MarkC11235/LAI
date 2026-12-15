@@ -12,12 +12,9 @@ from lai import LaiError, checks, paths, registry
 # Clients (opencode sessions, ldr.env, scripts) refer to these keys. Changing
 # this set should be a deliberate edit to this test, never a side effect.
 ROUTING_KEYS = {
-    "qwen38-flash-next-medium",
-    "qwen38-flash-next-low",
+    "qwen38-flash-next",
     "qwen4-35b-c0",
-    "qwen4-35b-c0-low",
     "qwen4-35b-c1",
-    "qwen4-35b-c1-low",
     "nanbeige43-3b-c0",
     "qwen-image-21",
     "z-image-turbo",
@@ -51,15 +48,16 @@ def test_default_models_are_single_card(repo_registry):
 def test_same_weights_variants_differ_only_where_intended(repo_registry):
     c0 = repo_registry.get("qwen4-35b-c0")
     c1 = repo_registry.get("qwen4-35b-c1")
-    low = repo_registry.get("qwen4-35b-c1-low")
+    fn = repo_registry.get("qwen38-flash-next")
     assert (c0.device, c1.device) == ("SYCL0", "SYCL1")
-    # Default entries omit setParams so clients can vary reasoning_effort per turn without reload
+    # Adaptive entries omit setParams so clients can vary reasoning_effort per turn without reload
     assert c0.request_params == {}
     assert c1.request_params == {}
-    assert low.request_params["chat_template_kwargs"]["reasoning_effort"] == "low"
-    ignore = {"id", "name", "device", "request_params"}
-    assert {k: v for k, v in vars(c1).items() if k not in ignore} == \
-           {k: v for k, v in vars(low).items() if k not in ignore}
+    assert fn.request_params == {}
+    assert fn.env.get("GGML_SYCL_SPARSE_FA") == "1"
+    ignore = {"id", "name", "device"}
+    assert {k: v for k, v in vars(c0).items() if k not in ignore} == \
+           {k: v for k, v in vars(c1).items() if k not in ignore}
 
 
 def test_mcp_search_is_generated(repo_registry):

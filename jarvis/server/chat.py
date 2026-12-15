@@ -26,6 +26,8 @@ _CHARS_PER_TOKEN_EST = 3.5
 _MAX_IMAGE_TURNS_KEPT = 2
 _EST_TOKENS_PER_IMAGE = 1024
 _VALID_QWEN4_EFFORTS = frozenset({"off", "low", "high", "xhigh"})
+_VALID_FLASH_NEXT_EFFORTS = frozenset({"off", "low", "medium", "high", "xhigh"})
+_PINNED_EFFORT_SUFFIXES = ("-low", "-off", "-xhigh", "-medium")
 _COMPLEX_VOICE_MARKERS = (
     "plan",
     "design",
@@ -43,6 +45,57 @@ _COMPLEX_VOICE_MARKERS = (
 )
 
 
+def resolve_reasoning_kwargs(
+    model_id: str,
+    setting: str | None,
+    *,
+    chat_mode: str,
+    spoken: bool,
+    user_text: str,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Resolve per-request `chat_template_kwargs` + display label for zero-reload effort control.
+
+    Handles both Qwen4-35B (`reasoning_effort`: off|low|high|xhigh) and Qwen3.8 Flash-Next
+    (`enable_thinking`: false for off, `reasoning_effort`: low|medium|xhigh). Returns
+    `(None, None)` for models with pinned effort suffixes or templates that don't support it.
+    """
+    low_id = model_id.lower()
+    if low_id.endswith(_PINNED_EFFORT_SUFFIXES):
+        return None, None
+
+    choice = (setting or "auto").strip().lower()
+    low_txt = user_text.lower()
+    is_complex_voice = len(user_text.strip()) >= 160 or any(m in low_txt for m in _COMPLEX_VOICE_MARKERS)
+
+    if "flash-next" in low_id:
+        if choice in _VALID_FLASH_NEXT_EFFORTS:
+            resolved = choice
+        elif chat_mode == "plan":
+            resolved = "xhigh"
+        elif spoken:
+            resolved = "medium" if is_complex_voice else "low"
+        else:
+            resolved = "medium"
+
+        if resolved == "off":
+            return {"enable_thinking": False}, "off"
+        # Flash-Next's Jinja template accepts xhigh | medium | low and aliases high -> xhigh
+        wire_effort = "xhigh" if resolved in ("high", "xhigh") else resolved
+        return {"enable_thinking": True, "reasoning_effort": wire_effort}, resolved
+
+    if "qwen4" in low_id:
+        if choice == "medium":
+            # Qwen4-35B's template only accepts off | low | high | xhigh
+            return {"reasoning_effort": "high"}, "high"
+        if choice in _VALID_QWEN4_EFFORTS:
+            return {"reasoning_effort": choice}, choice
+        if chat_mode == "plan" or not spoken or is_complex_voice:
+            return {"reasoning_effort": "high"}, "high"
+        return {"reasoning_effort": "low"}, "low"
+
+    return None, None
+
+
 def resolve_reasoning_effort(
     model_id: str,
     setting: str | None,
@@ -51,28 +104,15 @@ def resolve_reasoning_effort(
     spoken: bool,
     user_text: str,
 ) -> str | None:
-    """Resolve per-request `reasoning_effort` for effort-free Qwen4 models (zero reload).
-
-    Returns None for models that pin effort in llama-swap (`-low`, `-off`, etc.) or
-    non-Qwen4 models whose chat template doesn't accept Qwen4's effort enum.
-    """
-    low_id = model_id.lower()
-    if "qwen4" not in low_id:
-        return None
-    if low_id.endswith(("-low", "-off", "-xhigh", "-medium")):
-        return None
-
-    choice = (setting or "auto").strip().lower()
-    if choice in _VALID_QWEN4_EFFORTS:
-        return choice
-
-    # "auto": high for Plan mode & typed turns; low for quick voice turns unless complex
-    if chat_mode == "plan" or not spoken:
-        return "high"
-    low_txt = user_text.lower()
-    if len(user_text.strip()) >= 160 or any(m in low_txt for m in _COMPLEX_VOICE_MARKERS):
-        return "high"
-    return "low"
+    """Return the resolved effort label for effort-free Qwen4 / Flash-Next models."""
+    _, label = resolve_reasoning_kwargs(
+        model_id,
+        setting,
+        chat_mode=chat_mode,
+        spoken=spoken,
+        user_text=user_text,
+    )
+    return label
 
 
 def _sse(event: str, data: dict[str, Any]) -> str:
@@ -340,7 +380,7 @@ async def stream_chat_turn(
         mem_lines.append(line)
         mem_chars += len(line)
 
-    resolved_effort = resolve_reasoning_effort(
+    resolved_kwargs, resolved_effort = resolve_reasoning_kwargs(
         chosen_model,
         reasoning_effort or str(settings.get("reasoning_effort") or "auto"),
         chat_mode=chat_mode,
@@ -429,8 +469,8 @@ async def stream_chat_turn(
                     "stream": True,
                     "stream_options": {"include_usage": True},
                 }
-                if resolved_effort:
-                    payload["chat_template_kwargs"] = {"reasoning_effort": resolved_effort}
+                if resolved_kwargs:
+                    payload["chat_template_kwargs"] = resolved_kwargs
                 if allow_tools:
                     payload["tools"] = tool_schemas
                     payload["tool_choice"] = "auto"

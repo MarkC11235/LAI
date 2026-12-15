@@ -67,9 +67,9 @@ Capabilities:
 """
 
 DEFAULT_USER_SETTINGS: dict[str, object] = {
-    "default_model": "qwen4-35b-c0",
+    "default_model": "qwen38-flash-next",
     "default_coding_model": "qwen4-35b-c1",
-    "reasoning_effort": "auto",  # "auto" | "off" | "low" | "high" | "xhigh" (zero-reload on qwen4-35b-c0)
+    "reasoning_effort": "auto",  # "auto" | "off" | "low" | "medium" | "high" | "xhigh" (zero-reload)
     "agent_models_by_target": {},  # Per-machine coding overrides, e.g. {"SYCL1": ..., "HP": ...}
     "default_image_model": "z-image-turbo",
     "default_video_model": "wan22-t2v",

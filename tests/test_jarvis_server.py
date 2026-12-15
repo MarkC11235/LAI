@@ -14,7 +14,7 @@ from jarvis.server.telemetry import TelemetryCollector
 def test_db_settings_threads_messages_and_coding_sessions(tmp_path: Path):
     db = JarvisDB(tmp_path / "jarvis.db")
     settings = db.get_settings()
-    assert settings["default_model"] == "qwen4-35b-c0"
+    assert settings["default_model"] == "qwen38-flash-next"
     assert settings["default_coding_model"] == "qwen4-35b-c1"
     assert settings["reasoning_effort"] == "auto"
     assert settings["projects_root"] == DEFAULT_USER_SETTINGS["projects_root"]
@@ -24,7 +24,7 @@ def test_db_settings_threads_messages_and_coding_sessions(tmp_path: Path):
     assert updated["voice_mode"] == "toggle"
 
     thread = db.create_thread("Test Thread")
-    assert thread["model_id"] == "qwen4-35b-c0"
+    assert thread["model_id"] == "qwen38-flash-next"
     msg = db.add_message(thread["id"], "user", "hello jarvis")
     assert msg["content"] == "hello jarvis"
     assert len(db.list_messages(thread["id"])) == 1
@@ -134,7 +134,7 @@ def test_fastapi_auth_and_settings_endpoints(tmp_path: Path):
     headers = {"Authorization": f"Bearer {token}"}
     r = client.get("/api/settings", headers=headers)
     assert r.status_code == 200
-    assert r.json()["default_model"] == "qwen4-35b-c0"
+    assert r.json()["default_model"] == "qwen38-flash-next"
 
     r2 = client.patch(
         "/api/settings",
@@ -2454,6 +2454,78 @@ def test_tool_runtime_contains_unexpected_errors_and_worktree_timeout(tmp_path: 
     res = asyncio.run(rt.execute("get_system_status", {}))
     assert "Internal tool error" in res["error"]
     assert "sysfs exploded" in res["error"]
+
+
+def test_flash_next_zero_reload_reasoning_kwargs_and_dual_card_peer_protection():
+    from jarvis.server.chat import resolve_reasoning_kwargs
+    from jarvis.server.missions import is_dual_card_loaded, select_target_for_task
+
+    # Flash-Next uses enable_thinking=False for 'off' (never invalid reasoning_effort='off')
+    assert resolve_reasoning_kwargs(
+        "qwen38-flash-next", "off", chat_mode="act", spoken=True, user_text="hi"
+    ) == ({"enable_thinking": False}, "off")
+    assert resolve_reasoning_kwargs(
+        "qwen38-flash-next", "low", chat_mode="act", spoken=True, user_text="hi"
+    ) == ({"enable_thinking": True, "reasoning_effort": "low"}, "low")
+    assert resolve_reasoning_kwargs(
+        "qwen38-flash-next", "medium", chat_mode="act", spoken=False, user_text="hi"
+    ) == ({"enable_thinking": True, "reasoning_effort": "medium"}, "medium")
+    assert resolve_reasoning_kwargs(
+        "qwen38-flash-next", "high", chat_mode="act", spoken=False, user_text="hi"
+    ) == ({"enable_thinking": True, "reasoning_effort": "xhigh"}, "high")
+    assert resolve_reasoning_kwargs(
+        "qwen38-flash-next", "auto", chat_mode="act", spoken=True, user_text="What time is it?"
+    ) == ({"enable_thinking": True, "reasoning_effort": "low"}, "low")
+    assert resolve_reasoning_kwargs(
+        "qwen38-flash-next", "auto", chat_mode="act", spoken=False, user_text="Explain this"
+    ) == ({"enable_thinking": True, "reasoning_effort": "medium"}, "medium")
+    assert resolve_reasoning_kwargs(
+        "qwen38-flash-next", "auto", chat_mode="plan", spoken=False, user_text="Design it"
+    ) == ({"enable_thinking": True, "reasoning_effort": "xhigh"}, "xhigh")
+
+    # Qwen4 maps 'medium' cleanly to 'high'
+    assert resolve_reasoning_kwargs(
+        "qwen4-35b-c0", "medium", chat_mode="act", spoken=False, user_text="hi"
+    ) == ({"reasoning_effort": "high"}, "high")
+
+    # Co-residency protection: when Flash-Next (dual-card) is loaded, auto-scheduling prefers
+    # remote peers (VICTUS / HP) over local SYCL1 so coding agents don't evict J.A.R.V.I.S.
+    fleet_models = [
+        {"id": "qwen38-flash-next", "name": "Flash-Next", "engine": "llama.cpp",
+         "modality": "text", "device": None, "vram_gb": 52},
+        {"id": "qwen4-35b-c1", "name": "Qwen4-35B · SYCL1", "engine": "llama.cpp",
+         "modality": "text", "device": "SYCL1", "vram_gb": 29},
+        {"id": "victus/qwen4-35b", "name": "Qwen4-35B · VICTUS", "engine": "llama.cpp",
+         "modality": "text", "device": "VICTUS", "peer": "victus", "vram_gb": 5.0},
+        {"id": "hp/qwen4-35b", "name": "Qwen4-35B IQ2 · HP", "engine": "llama.cpp",
+         "modality": "text", "device": "HP", "peer": "hp", "vram_gb": 7.0},
+    ]
+    assert is_dual_card_loaded(["qwen38-flash-next"], fleet_models) is True
+    assert is_dual_card_loaded(["qwen4-35b-c1"], fleet_models) is False
+
+    eff = {
+        "ALL": "qwen38-flash-next",
+        "SYCL1": "qwen4-35b-c1",
+        "VICTUS": "victus/qwen4-35b",
+        "HP": "hp/qwen4-35b",
+    }
+    chosen_auto = select_target_for_task(
+        "high", "auto",
+        effective_targets=eff, models=fleet_models,
+        online_peers={"VICTUS": True, "HP": True}, busy_targets=set(),
+        avoid_local_gpu=True,
+    )
+    assert chosen_auto == "VICTUS"
+
+    # Explicit target="SYCL1" still overrides co-residency protection when the user asks for it
+    chosen_explicit = select_target_for_task(
+        "high", "SYCL1",
+        effective_targets=eff, models=fleet_models,
+        online_peers={"VICTUS": True, "HP": True}, busy_targets=set(),
+        avoid_local_gpu=True,
+    )
+    assert chosen_explicit == "SYCL1"
+
 
 
 

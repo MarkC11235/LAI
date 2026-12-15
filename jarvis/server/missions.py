@@ -121,6 +121,22 @@ def _target_sort_key(target_id: str) -> tuple[int, str]:
     return (len(_PREFERRED_TARGET_ORDER), key)
 
 
+def is_dual_card_loaded(loaded_models: list[str], models: list[dict[str, Any]]) -> bool:
+    """Return True if a dual-GPU (device=None / 'ALL') model is currently resident locally."""
+    if not loaded_models:
+        return False
+    loaded = set(loaded_models)
+    for m in models:
+        if str(m.get("id") or "") not in loaded:
+            continue
+        if m.get("peer"):
+            continue
+        dev = str(m.get("device") or "ALL").upper()
+        if dev == "ALL":
+            return True
+    return False
+
+
 def select_target_for_task(
     complexity: str,
     requested_target: str,
@@ -130,16 +146,20 @@ def select_target_for_task(
     online_peers: dict[str, bool],
     busy_targets: set[str],
     target_tiers: dict[str, Any] | None = None,
+    avoid_local_gpu: bool = False,
 ) -> str | None:
     """Pick an idle, online compute target for a task, or None if it must stay queued."""
     model_by_id = {str(m["id"]): m for m in models}
     req = (requested_target or "auto").strip()
     busy = {b.upper() for b in busy_targets}
 
-    def _is_online(tid: str) -> bool:
+    def _is_peer(tid: str) -> bool:
         mid = effective_targets.get(tid)
         meta = model_by_id.get(mid or "")
-        if meta and meta.get("peer"):
+        return bool(meta and meta.get("peer"))
+
+    def _is_online(tid: str) -> bool:
+        if _is_peer(tid):
             if not online_peers:
                 return True
             return bool(online_peers.get(tid, True))
@@ -158,6 +178,12 @@ def select_target_for_task(
         (t for t in effective_targets if t not in ("SYCL0", "ALL") and _is_online(t)),
         key=_target_sort_key,
     )
+    # Co-residency protection: when a dual-card model (e.g. Flash-Next) is loaded on the main box,
+    # route auto-scheduled agents to online remote peers first so SYCL1 doesn't evict JARVIS.
+    if avoid_local_gpu:
+        remote_workers = [t for t in worker_targets if _is_peer(t)]
+        if remote_workers:
+            worker_targets = remote_workers
     if not worker_targets:
         return None
 
@@ -274,7 +300,9 @@ class MissionManager:
             sha.stdout.strip() if sha.returncode == 0 else "",
         )
 
-    def _fleet_state(self) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, str], dict[str, bool]]:
+    def _fleet_state(
+        self,
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, str], dict[str, bool], bool]:
         settings = self.db.get_settings()
         _, models = self.telemetry.load_registry_models()
         eff_targets = effective_target_models(settings, models)
@@ -284,7 +312,8 @@ class MissionManager:
             pid = str(p.get("id") or "").upper()
             if pid:
                 online_peers[pid] = bool(p.get("up"))
-        return settings, models, eff_targets, online_peers
+        avoid_local = is_dual_card_loaded(snap.get("loaded_models") or [], models)
+        return settings, models, eff_targets, online_peers, avoid_local
 
     async def create_mission(
         self,
@@ -362,7 +391,9 @@ class MissionManager:
             if not missions:
                 return []
 
-            settings, models, eff_targets, online_peers = await asyncio.to_thread(self._fleet_state)
+            settings, models, eff_targets, online_peers, avoid_local = await asyncio.to_thread(
+                self._fleet_state
+            )
             target_tiers = settings.get("target_tiers")
             busy_targets = {
                 str(t.get("resolved_target") or "").upper()
@@ -394,6 +425,7 @@ class MissionManager:
                             online_peers=online_peers,
                             busy_targets=busy_targets,
                             target_tiers=target_tiers if isinstance(target_tiers, dict) else None,
+                            avoid_local_gpu=avoid_local,
                         )
                     except MissionError as exc:
                         self.db.update_mission_task(
@@ -484,7 +516,7 @@ class MissionManager:
                         str(mission.get("base_commit") or ""),
                     )
 
-        settings, models, eff_targets, online_peers = self._fleet_state()
+        settings, models, eff_targets, online_peers, _ = self._fleet_state()
         target_tiers = settings.get("target_tiers")
         model_by_id = {str(m["id"]): m for m in models}
         busy = {

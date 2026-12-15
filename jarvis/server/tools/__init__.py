@@ -13,7 +13,7 @@ import httpx
 from jarvis.server.config import ServerConfig
 from jarvis.server.db import JarvisDB
 from jarvis.server.media import MediaManager
-from jarvis.server.missions import MissionError, MissionManager
+from jarvis.server.missions import MissionError, MissionManager, is_dual_card_loaded
 from jarvis.server.opencode import OpenCodeClient, OpenCodeError
 from jarvis.server.telemetry import TelemetryCollector, resolve_unload_target
 from jarvis.server.tools import coding, mcpo, planner, project, web
@@ -202,6 +202,13 @@ class ToolRuntime:
         try:
             if name == "open_coding_session":
                 _, reg_models = self.telemetry.load_registry_models()
+                snap = await asyncio.to_thread(self.telemetry.snapshot, include_services=False)
+                online_peers = {
+                    str(p.get("id") or "").upper(): bool(p.get("up"))
+                    for p in (snap.get("peers") or [])
+                    if p.get("id")
+                }
+                avoid_local = is_dual_card_loaded(snap.get("loaded_models") or [], reg_models)
                 return await coding.open_coding_session(
                     self.db,
                     self.opencode,
@@ -209,6 +216,8 @@ class ToolRuntime:
                     thread_id=thread_id,
                     on_dispatched=self.on_session_dispatched,
                     registry_models=reg_models,
+                    avoid_local_gpu=avoid_local,
+                    online_peers=online_peers,
                 )
             if name == "list_coding_sessions":
                 return await coding.list_coding_sessions(self.db, self.opencode)

@@ -13,7 +13,7 @@ import httpx
 from jarvis.server import worktrees
 from jarvis.server.db import JarvisDB
 from jarvis.server.opencode import OpenCodeClient, OpenCodeError
-from jarvis.server.telemetry import resolve_coding_model, resolve_target_key
+from jarvis.server.telemetry import effective_target_models, resolve_coding_model, resolve_target_key
 from jarvis.server.worktrees import WorktreeError
 
 
@@ -65,6 +65,8 @@ async def open_coding_session(
     thread_id: str | None = None,
     on_dispatched: Callable[..., Any] | None = None,
     registry_models: list[dict[str, Any]] | None = None,
+    avoid_local_gpu: bool = False,
+    online_peers: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     settings = db.get_settings()
     projects_root = Path(str(settings["projects_root"])).expanduser()
@@ -78,6 +80,25 @@ async def open_coding_session(
     raw_target = str(args.get("target") or args.get("machine") or "").strip() or None
     raw_model = str(args.get("model") or "").strip() or None
     models_list = registry_models or []
+
+    # Co-residency protection: if a dual-card model (e.g. Flash-Next) is resident on the main box
+    # and the user didn't explicitly ask for a local card/model, route to an online remote peer
+    # (preferring VICTUS -> HP) so the coding agent doesn't evict J.A.R.V.I.S. off both B70s.
+    if avoid_local_gpu and not raw_model and not raw_target and models_list:
+        eff_targets = effective_target_models(settings, models_list)
+        model_by_id = {str(m["id"]): m for m in models_list}
+        peer_order = ("VICTUS", "HP")
+        remote_targets = [
+            tid for tid, mid in eff_targets.items()
+            if (model_by_id.get(mid) or {}).get("peer")
+            and (not online_peers or online_peers.get(tid, True))
+        ]
+        remote_targets.sort(
+            key=lambda t: (peer_order.index(t) if t in peer_order else len(peer_order), t)
+        )
+        if remote_targets:
+            raw_target = remote_targets[0]
+
     model_id, resolved_target = resolve_coding_model(
         settings,
         models_list,

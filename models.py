@@ -48,7 +48,7 @@ SETTINGS = Settings(
     # 2x Arc Pro B70. SYCL0 drives the display and loses ~1 GiB.
     cards={"SYCL0": 31.0, "SYCL1": 32.0},
     default_model="qwen4-35b-c1",
-    small_model="qwen4-35b-c0-low",  # session titles on SYCL0 so SYCL1 stays unblocked
+    small_model="qwen4-35b-c0",  # session titles on SYCL0 so SYCL1 stays unblocked
     peers={
         # Remote CUDA compute nodes over private Tailscale Serve HTTPS (docs/compute-nodes-plan.md).
         "hp": Peer(
@@ -157,46 +157,60 @@ def effort(level: str) -> dict:
 
 
 # ===========================================================================
-# Qwen3.8 Flash-Next 125B-A6B (arch qwen4exp), UD-IQ3_XXS, both cards
+# Qwen3.8 Flash-Next 125B-A6B (arch qwen4exp), UD-IQ4_XS, both cards
 # ===========================================================================
 
 
-def flash_next(level: str) -> Model:
-    """One entry per reasoning effort. They share weights, so switching reloads."""
-    return Model(
-        id=f"qwen38-flash-next-{level}",
-        name=f"Qwen3.8 Flash-Next 125B-A6B IQ3_XXS · {level}",
-        arch="qwen4exp",
-        weights="Qwen3.8-Flash-Next/UD-IQ3_XXS/Qwen3.8-Flash-Next-UD-IQ3_XXS-00001-of-00003.gguf",
-        mmproj="Qwen3.8-Flash-Next/mmproj-F16.gguf",
-        vision=True,
-        context=65536,
-        max_output=32768,
-        # Weights on the GPUs only; the ~29 GB n-gram (PLE) table stays in host RAM.
-        vram_gb=52,
-        device=None,  # needs both cards
-        # The architecture's hard limits, all enforced by `lai check`:
-        ubatch=2048,  # its sparse-attention budget; 2049 aborts with DEVICE_LOST
-        kv_type=None,  # f16 only
-        load_mode=None,  # mmap only; pinning the PLE table exceeds 64 GB of RAM
-        ttl=3600,  # an 82 GB cold load; the default idle eviction makes it feel broken
-        reasoning_field="reasoning_content",
-        sampler={k: v for k, v in QWEN_THINKING_SAMPLER.items() if "penalty" not in k},
-        request_params=effort(level),
-        extra_args=[
-            # Keep the 51B n-gram embedding table in host RAM; -ngl 99 would try to
-            # put all of it on the cards. Never combine with cpu_moe_layers, which
-            # already places this tensor: doing both wastes ~11 GB of VRAM.
-            "-ot", r"per_layer_token_embd\.weight=CPU",
-            *IMAGE_TOKEN_ARGS,
-        ],
-        notes=(
-            "qwen4exp: 3 of 4 layers gated delta-net, the 4th Qwen Sparse Attention with a "
-            "2048-token budget. Short prompts never reach the sparse path, so only the "
-            "long-prefill smoke rung tests it. Do not use --slot-save-path: restores are "
-            "accepted and never reused, so every request re-prefills."
-        ),
-    )
+QWEN38_FLASH_NEXT = Model(
+    id="qwen38-flash-next",
+    name="Qwen3.8 Flash-Next 125B-A6B IQ4_XS · dual B70 · sparse attn · adaptive",
+    arch="qwen4exp",
+    # Patched b12973 (~/llama.cpp-qwen4): PLE-conv elementwise fix (70b9b7359),
+    # SYCL TOP_K_MASK kernel (e701fdb22), and --ple external engram support.
+    llama_server=HOME / "llama.cpp-qwen4/build-host/bin/llama-server",
+    weights="Qwen3.8-Flash-Next/UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
+    mmproj="Qwen3.8-Flash-Next/mmproj-F16.gguf",
+    vision=True,
+    context=65536,
+    max_output=32768,
+    # ~60.4 GiB GPU weights minus 3 offloaded MoE expert layers (~3.6 GiB) = ~56.8 GiB on both
+    # cards (62.6 GiB usable) + ~1.5 GiB f16 KV + compute buffers; the 26.8 GiB n-gram (PLE)
+    # table + 3 MoE layers (~30.4 GiB total) stay in host RAM.
+    vram_gb=59,
+    device=None,  # needs both cards
+    # The architecture's hard limits, all enforced by `lai check`:
+    ubatch=2048,  # its sparse-attention budget; 2049 aborts with DEVICE_LOST
+    kv_type=None,  # f16 only
+    load_mode=None,  # mmap only; pinning the PLE table exceeds 64 GB of RAM
+    # Decode attends to the ~2k cells the indexer picks instead of the whole KV cache.
+    env={"GGML_SYCL_SPARSE_FA": "1"},
+    ttl=3600,  # an 87 GiB cold load; the default idle eviction makes it feel broken
+    reasoning_field="reasoning_content",
+    sampler={k: v for k, v in QWEN_THINKING_SAMPLER.items() if "penalty" not in k},
+    # Omit setParams so clients (e.g. J.A.R.V.I.S.) can switch off/low/medium/xhigh
+    # per request with zero model reload; server default stays safe 'medium' via
+    # --chat-template-kwargs (avoiding runaway 32k-token default 'xhigh' turns).
+    request_params={},
+    extra_args=[
+        # Keep the 51B n-gram embedding table in host RAM, plus offload 4 of 48 MoE expert
+        # layers (blk.20 & blk.21 on SYCL0, blk.46 & blk.47 on SYCL1 -> ~4.8 GiB freed balanced
+        # across both cards). Must be comma-separated in a single `-ot` flag (repeated `-ot`
+        # keeps only the last value). Never combine with cpu_moe_layers (`--n-cpu-moe`).
+        "-ot", r"per_layer_token_embd\.weight=CPU,blk\.(20|21|46|47)\.ffn_.*_exps\.weight=CPU",
+        # Bias split toward SYCL1 to offset SYCL0's ~1.2 GiB display VRAM overhead.
+        "-ts", "47,53",
+        # Vision encoder on CPU on b12973 (SYCL misreads colours; also frees ~0.86 GiB VRAM).
+        "--no-mmproj-offload",
+        "--chat-template-kwargs", '{"reasoning_effort":"medium"}',
+        *IMAGE_TOKEN_ARGS,
+    ],
+    notes=(
+        "qwen4exp on patched b12973 + GGML_SYCL_SPARSE_FA=1: 3 of 4 layers gated delta-net, "
+        "the 4th Qwen Sparse Attention with a 2048-token budget. Supports zero-reload per-turn "
+        "thinking control (enable_thinking=false for off, reasoning_effort=low|medium|xhigh). "
+        "Do not use --slot-save-path: restores are accepted and never reused."
+    ),
+)
 
 
 # ===========================================================================
@@ -466,12 +480,9 @@ WAN22_T2V = Model(
 # ===========================================================================
 
 MODELS: list[Model] = [
-    flash_next("medium"),
-    flash_next("low"),
+    QWEN38_FLASH_NEXT,
     qwen4_35b("SYCL0", "high"),
-    qwen4_35b("SYCL0", "low"),
     qwen4_35b("SYCL1", "high"),
-    qwen4_35b("SYCL1", "low"),
     INKLING2_MINI,
     NANBEIGE43_3B,
     QWEN_IMAGE_21,

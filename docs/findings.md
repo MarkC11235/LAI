@@ -311,11 +311,36 @@ tokens over 28 minutes, reaching the context limit with no visible output. Every
 entry now sets effort per request. MTP is not available: the converter drops the
 MTP tensors for this architecture (llama.cpp PR #27836 was still a draft).
 
-Performance: decode ~25 t/s at low depth and ~19.5 t/s at 32k; 139 t/s prefill
-on a 379-token prompt early on. A later `llama-bench` on b10729 at
-`-sm layer -b 8192 -ub 4096` recorded pp4096 ~431 t/s and tg64 ~25.8 t/s, which
-conflicts with the server aborting above `-ub 2048`. **Not reconciled**;
-re-measure pp4096 at `-ub 2048` before relying on either prefill figure.
+Performance (old `b10729` / `b11783`, dense FA): decode ~25 t/s at low depth and ~19.5 t/s at 32k;
+139 t/s prefill on a 379-token prompt (and ~431 t/s pp4096 in `llama-bench`).
+
+**Upgraded to patched `b12973` + `GGML_SYCL_SPARSE_FA=1` (2026-12-15):** switching `qwen38-flash-next`
+from `~/llama.cpp-bin` (`b11783`) to `~/llama.cpp-qwen4/build-host/bin/llama-server` (`b12973` with the
+PLE-conv fix and SYCL `TOP_K_MASK` kernel), enabling `GGML_SYCL_SPARSE_FA=1` and `--no-mmproj-offload`,
+and collapsing to a single adaptive entry (`--chat-template-kwargs '{"reasoning_effort":"medium"}'` as
+the server default, overridden per request with zero reload via `chat_template_kwargs`) delivered a
+**1.74×–2.10× decode speedup** and **~1,540–1,605 tok/s prefill** on `UD-IQ3_XXS` (`-ub 2048 -b 4096`,
+65,536 ctx, f16 KV, 256-token decode, `enable_thinking=False`):
+
+| Prompt depth | `UD-IQ3_XXS` (48/48 GPU) | `UD-IQ4_XS` (44/48 GPU, `-ts 47,53`) | Old `b11783` `IQ3_XXS` |
+|---|---|---|---|
+| 195 tokens | 353.2 pp / **43.4** tg | 230.9 pp / **39.1** tg | ~25.0 tg |
+| 8,122 tokens | 1,428.6 pp / **42.1** tg | 942.4 pp / **38.3** tg | — |
+| 20,229 tokens | 1,604.7 pp / **41.6** tg | 877.6 pp / **37.8** tg | — |
+| 32,339 tokens | 1,541.7 pp / **40.9** tg | 809.2 pp / **37.3** tg | ~19.5 tg |
+
+For **`UD-IQ4_XS`** (87.24 GiB total = 60.41 GiB backbone + 26.82 GiB CPU engram), all 48 layers missed
+VRAM by ~1 GiB (`SYCL0` loses ~1.2 GiB to the display). Offloading 4 balanced MoE expert layers
+(`-ot 'per_layer_token_embd\.weight=CPU,blk\.(20|21|46|47)\.ffn_.*_exps\.weight=CPU'`, single comma-separated
+`-ot` because repeated `-ot` keeps only the last value) plus `-ts 47,53` fits cleanly at 64k with zero
+SYCL host-memory spill (decode stays flat `39.1 → 37.3 tok/s` to 32k, **+91%** over old `b11783` `IQ3_XXS`)
+and passes 6/6 `lai smoke` rungs.
+
+Zero-reload effort sweep on the same loaded instance confirmed `enable_thinking: false` (`off`: 0 thinking
+chars, ~2.0 s total) and `low` / `medium` / `xhigh` all switch cleanly with no model reload (`39.1–39.4 tok/s`
+on `UD-IQ4_XS`; `42.8–43.5 tok/s` on `UD-IQ3_XXS`). Because neither `off` nor `medium` prepends a
+`reasoning_instructions` block to the system prompt, switching between `off` and `medium` also preserves
+the KV prompt cache.
 
 Context headroom: only 12 of 48 layers carry a KV cache (the rest hold
 fixed-size recurrent state), at ~24 KB per token in f16, so 131,072 tokens need

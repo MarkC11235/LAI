@@ -15,6 +15,7 @@ import type {
   Mission,
   PeerTelemetry,
   PendingAction,
+  ReasoningEffort,
   RegistryModel,
   ToolCallRecord,
   VoiceMode,
@@ -40,6 +41,7 @@ interface VoiceFocusHudProps {
   settings: JarvisSettings;
   activeModelId: string;
   chatMode: ChatMode;
+  supportsDynamicEffort?: boolean;
   confirmBeforeAction: boolean;
   pendingActions: PendingAction[];
   gpus: GpuTelemetry[];
@@ -56,6 +58,7 @@ interface VoiceFocusHudProps {
   onNewThread: () => void;
   onChangeVoiceMode: (mode: VoiceMode) => void;
   onChangeChatMode: (mode: ChatMode) => void;
+  onChangeReasoningEffort?: (effort: ReasoningEffort) => void;
   onToggleConfirmBeforeAction: () => void;
   onApproveAction: (actionId: string) => void;
   onRejectAction: (actionId: string) => void;
@@ -75,6 +78,7 @@ export function VoiceFocusHud({
   settings,
   activeModelId,
   chatMode,
+  supportsDynamicEffort = false,
   confirmBeforeAction,
   pendingActions,
   gpus,
@@ -91,6 +95,7 @@ export function VoiceFocusHud({
   onNewThread,
   onChangeVoiceMode,
   onChangeChatMode,
+  onChangeReasoningEffort,
   onToggleConfirmBeforeAction,
   onApproveAction,
   onRejectAction,
@@ -132,6 +137,21 @@ export function VoiceFocusHud({
               </button>
             ))}
           </div>
+          {supportsDynamicEffort && onChangeReasoningEffort && (
+            <select
+              className="composer-effort-select"
+              value={settings.reasoning_effort ?? "auto"}
+              onChange={(e) => onChangeReasoningEffort(e.target.value as ReasoningEffort)}
+              title="Per-turn reasoning effort (zero model reload)"
+            >
+              <option value="auto">Think: Auto</option>
+              <option value="xhigh">Think: XHigh</option>
+              <option value="high">Think: High</option>
+              <option value="medium">Think: Medium</option>
+              <option value="low">Think: Low</option>
+              <option value="off">Think: Off</option>
+            </select>
+          )}
           <button
             type="button"
             className={`btn sm ${confirmBeforeAction ? "amber" : "ghost"}`}
