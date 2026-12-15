@@ -48,7 +48,11 @@ DEFAULT_STT_PROMPT = (
     "Chatterbox, Whisper, SearXNG."
 )
 
-# Common Whisper hallucinations emitted on silence, clicks, or breath noise.
+# Whisper output on silence or clicks that is never a real request: dropped outright.
+_WHISPER_JUNK_EXACT = frozenset({"you", "you.", "...", "."})
+
+# Common Whisper hallucinations emitted on silence, clicks, or breath noise. They are also
+# things people really say, so they go to the composer for review instead of vanishing.
 _WHISPER_PHANTOM_EXACT = frozenset({
     "thank you",
     "thank you.",
@@ -60,13 +64,9 @@ _WHISPER_PHANTOM_EXACT = frozenset({
     "thanks for watching!",
     "please subscribe.",
     "subscribe.",
-    "you",
-    "you.",
     "bye.",
     "bye-bye.",
     "goodbye.",
-    "...",
-    ".",
 })
 _WHISPER_PHANTOM_TAIL_RE = re.compile(
     r"(?:\s*(?:thank(?:s| you) for watching[.!]?|please subscribe[.!]?))+$",
@@ -118,8 +118,10 @@ def analyze_transcript(text: str) -> tuple[str, bool]:
         return "", False
 
     low = cleaned.lower()
-    if low in _WHISPER_PHANTOM_EXACT:
+    if low in _WHISPER_JUNK_EXACT:
         return "", False
+    if low in _WHISPER_PHANTOM_EXACT:
+        return cleaned, True
 
     # Strip known phantom outro appended to real speech (e.g. "... Thank you for watching.")
     stripped_tail = _WHISPER_PHANTOM_TAIL_RE.sub("", cleaned).strip()
@@ -138,7 +140,7 @@ def analyze_transcript(text: str) -> tuple[str, bool]:
     if len(words) >= 5:
         prompt_hits = sum(1 for w in words if w in prompt_words)
         if prompt_hits / len(words) >= 0.75:
-            return "", False
+            return cleaned, True
 
     # Detect stuck single-word repeats (>= 5 consecutive identical tokens)
     run = 1

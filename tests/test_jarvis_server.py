@@ -1712,8 +1712,11 @@ def test_voice_transcript_guard_and_extended_sanitizer():
     from jarvis.server.voice import analyze_transcript, sanitize_for_speech
 
     # Silence phantoms and trailing YouTube outros are stripped cleanly
-    assert analyze_transcript("Thank you for watching.") == ("", False)
+    # Phrases people really say go to review instead of vanishing; pure junk is dropped
+    assert analyze_transcript("Thank you for watching.") == ("Thank you for watching.", True)
+    assert analyze_transcript("Thank you.") == ("Thank you.", True)
     assert analyze_transcript("   you  ") == ("", False)
+    assert analyze_transcript("...") == ("", False)
     assert analyze_transcript("Check SYCL1 temps. Thank you for watching.") == ("Check SYCL1 temps.", False)
 
     # Normal long multi-sentence dialogue is clean and NOT flagged suspicious

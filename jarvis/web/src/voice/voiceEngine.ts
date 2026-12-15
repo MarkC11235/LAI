@@ -628,7 +628,11 @@ export class VoiceEngine {
         const stt = elapsed_ms ? `Transcribed in ${(elapsed_ms / 1000).toFixed(2)}s · ` : "";
         this.callbacks.onStatus(`${stt}${timing}`);
       }
-      if (text) this.callbacks.onTranscript(text, Boolean(suspicious));
+      if (text) {
+        this.callbacks.onTranscript(text, Boolean(suspicious));
+      } else {
+        this.callbacks.onStatus(`Didn't catch any words — nothing sent (${timing})`);
+      }
     } catch (err) {
       this.callbacks.onStatus(`STT error: ${err instanceof Error ? err.message : String(err)}`);
     }

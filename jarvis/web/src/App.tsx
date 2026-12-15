@@ -128,6 +128,8 @@ export function App() {
   const rightRailOpenRef = useRef<boolean>(true);
   const settingsRef = useRef<JarvisSettings>(DEFAULT_SETTINGS);
   const isStreamingRef = useRef<boolean>(false);
+  // A voice transcript that arrived while a reply was still streaming; sent when it ends.
+  const queuedVoiceRef = useRef<string | null>(null);
   const creatingThreadRef = useRef<boolean>(false);
   const sendRef = useRef<(text: string, images?: string[], spoken?: boolean) => Promise<void>>(
     async () => {},
@@ -548,13 +550,30 @@ export function App() {
   // Core send handler
   const handleSend = useCallback(
     async (text: string, imgs: string[] = [], spoken = false) => {
-      if (!authenticated || isStreamingRef.current) return;
+      if (!authenticated) {
+        if (spoken) setStatusLine("Not signed in — voice message not sent");
+        return;
+      }
+      if (isStreamingRef.current) {
+        if (spoken) {
+          // Never drop speech: hold it until the current reply finishes (or is stopped).
+          queuedVoiceRef.current = queuedVoiceRef.current ? `${queuedVoiceRef.current} ${text}` : text;
+          setStatusLine("Queued — sends when the current reply finishes (Stop to send now)");
+        }
+        return;
+      }
       let tid = activeThreadId;
       if (!tid) {
-        const created = await api.createThread("New Session", activeModelId, chatMode);
-        setThreads((prev) => [created, ...prev]);
-        setActiveThreadId(created.id);
-        tid = created.id;
+        try {
+          const created = await api.createThread("New Session", activeModelId, chatMode);
+          setThreads((prev) => [created, ...prev]);
+          setActiveThreadId(created.id);
+          tid = created.id;
+        } catch (err) {
+          setStatusLine(`Couldn't start a new session: ${err instanceof Error ? err.message : String(err)}`);
+          if (spoken) setDraftVoiceTranscript(text);
+          return;
+        }
       }
 
       voiceRef.current?.interruptSpeech();
@@ -662,8 +681,15 @@ export function App() {
         }
       } finally {
         setIsStreaming(false);
+        isStreamingRef.current = false;
         setLoadingModel(false);
         abortRef.current = null;
+        const queued = queuedVoiceRef.current;
+        if (queued) {
+          queuedVoiceRef.current = null;
+          // After this render, so the send sees the new thread/model state
+          window.setTimeout(() => void sendRef.current(queued, [], true), 0);
+        }
       }
     },
     [authenticated, activeThreadId, activeModelId, chatMode, syncFromServer],
