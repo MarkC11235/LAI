@@ -236,6 +236,9 @@ hf download unsloth/Qwen4-35B-A3B-GGUF --local-dir ~/models/Qwen4-35B-A3B --incl
 
 # Lightweight SYCL0 fallback (Nanbeige4.3-3B)
 hf download Nanbeige/Nanbeige4.3-3B-GGUF --local-dir ~/models/Nanbeige4.3-3B --include "*Q8_0*"
+
+# Trial J.A.R.V.I.S. driver (GLM-5.3-Flash UD-IQ2_XXS, 4 shards, ~102 GB, both cards + RAM)
+hf download unsloth/GLM-5.3-Flash-GGUF --local-dir ~/models/GLM-5.3-Flash --include "UD-IQ2_XXS/*"
 ```
 
 Separate calls for weights and projector, so one failure doesn't discard the

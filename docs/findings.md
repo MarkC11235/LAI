@@ -525,6 +525,44 @@ Inkling should be faster, so its looped or relative-attention ops are probably
 not on a fast SYCL path yet. Not profiled. Worth retrying after llama.cpp
 updates: re-enable the entry and run `tokrate.py`.
 
+### GLM-5.3-Flash 320B-A18B (`glm53-flash`, 2026-12-16)
+
+Unsloth `UD-IQ2_XXS` (94.8 GiB of tensors, 4 shards), arch `glm5-next`. It is
+a hybrid: 34 KDA linear-attention layers, 12 DSA layers with an MLA K-only
+cache (64 query heads on one KV head), 43 MoE layers of 288 experts (8 used),
+and a NextN block (blk.45) that decode doesn't use. Runs on the patched b12973
+(`~/llama.cpp-qwen4`): mainline support is #27773 (b11279). The SYCL top-k
+mask kernel there covers its indexer. The load log showed no disabled fused ops.
+
+Placement: both cards (`-ts 50,50`), `--load-mode none`, with the experts of
+blk 3–11 and 35–45 (~42 GiB) in host RAM via `-ot`. Getting there:
+
+1. With the experts of blk 3–10 and 35–45 on CPU, SYCL0 held 30.2 GiB after the
+   weights (~3 GiB over the tensor-table estimate) and the KV cache allocation
+   failed with 261 MiB free.
+2. Moving blk 11's experts (2.64 GiB) to CPU let it load (49 s cold), but the
+   ~18k smoke prefill aborted in `ggml_sycl_flash_attn_ext_mkl` when growing the
+   VMM pool (`phys.emplace`). With one KV head, the MKL path handles
+   ubatch × 64 query rows per call, and its full-size buffers scale with that.
+3. `-ub 1024` plus `GGML_SYCL_MKL_FA_Q_TILE=2048` (score tile 8192 → 2048 rows)
+   passed every smoke rung: tool call JSON valid, 20k prefill in 69 s.
+
+`tokrate.py`, 256 tokens out, 2 runs each, reasoning effort `high`:
+
+| Context | TTFT | Prefill | Decode |
+|---|---|---|---|
+| ~3.9k, fresh prompt | 18.8 s | 206 tok/s | **15.1 tok/s** |
+| ~23k, fresh prompt | 104.6 s | 195 tok/s | **11.6 tok/s** |
+| ~3.9k, prefix cache hit | 0.22 s | – | 15.1 tok/s |
+
+The smoke rung reported ~291 tok/s on its own prompt; the table is the
+`tokrate.py` clock. Decode was about twice the estimate scaled from DeepSeek
+V4-Flash (~10 t/s at 13B active with a third of the weights in RAM).
+
+Host RAM is the constraint: with the model resident, `free -g` showed 52–56 of
+60 GiB used, 3–8 GiB available, and the 7 GiB of swap full. Not measured yet:
+quality against a reference, and behaviour as J.A.R.V.I.S.'s driver.
+
 ### Nanbeige4.3-3B (`nanbeige43-3b-c0`)
 
 Official `Nanbeige/Nanbeige4.3-3B-GGUF` Q8_0 (4.43 GB). Dense, 3B

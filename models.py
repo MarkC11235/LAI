@@ -215,6 +215,78 @@ QWEN38_FLASH_NEXT = Model(
 
 
 # ===========================================================================
+# GLM-5.3-Flash 320B-A18B (arch glm5-next), UD-IQ2_XXS, both cards + host RAM
+# ===========================================================================
+
+# Model card and GGUF defaults (2026-12-16): temp 1.0, top_p 0.95. Nothing else
+# is published, so min_p and the penalties are pinned neutral like the other presets.
+GLM53_SAMPLER = {
+    "temp": 1.0,
+    "top_p": 0.95,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repeat_penalty": 1.0,
+}
+
+GLM53_FLASH = Model(
+    id="glm53-flash",
+    # Trial as J.A.R.V.I.S.'s driver (2026-12-16).
+    enabled=True,
+    name="GLM-5.3-Flash 320B-A18B UD-IQ2_XXS · dual B70 + RAM · high",
+    arch="glm5-next",
+    # Shared build b10729 predates glm5-next (#27773, b11279). This patched
+    # b12973 has it, plus the SYCL TOP_K_MASK kernel its DSA indexer uses.
+    llama_server=HOME / "llama.cpp-qwen4/build-host/bin/llama-server",
+    # Shard 1 is metadata only (9 MB); shards 2-4 hold the 94.8 GiB of tensors.
+    weights="GLM-5.3-Flash/UD-IQ2_XXS/GLM-5.3-Flash-UD-IQ2_XXS-00001-of-00004.gguf",
+    # 64k to start: J.A.R.V.I.S.'s turns are short, and context costs host RAM
+    # this model can't spare. The KV cache itself is small (hybrid: 34 KDA
+    # recurrent layers, 12 DSA layers with a K-only MLA cache).
+    context=65536,
+    max_output=32768,
+    # GGUF tensor table: 6.2 GiB non-expert + 43 MoE layers of ~2.0 GiB experts.
+    # Experts of blk 3-11 and 35-45 (~42 GiB) live in host RAM. The first load,
+    # with blk 11 still on SYCL0, put 30.2 GiB on it (~3 GiB over the estimate)
+    # and failed to allocate the KV cache with 261 MiB left (2026-12-16).
+    vram_gb=60,
+    device=None,  # needs both cards
+    # Weights (95 GiB) exceed RAM, so mmap would page the CPU experts back in
+    # from disk every token: DeepSeek V4-Flash ran 0.1 t/s that way vs 10 t/s
+    # loaded (docs/findings.md).
+    load_mode="none",
+    # MLA puts all 64 query heads on one KV head, so SYCL's MKL flash attention
+    # handles ubatch x 64 query rows per call. At -ub 2048 with the default 8192-row
+    # score tile, the ~18k smoke prefill failed to grow the SYCL scratch pool
+    # (fattn-mkl.cpp, 2026-12-16). A 1024 ubatch halves the full-size buffers, and
+    # a 2048-row tile cuts the score buffers from 384 to 96 MiB.
+    ubatch=1024,
+    env={"GGML_SYCL_MKL_FA_Q_TILE": "2048"},
+    ttl=3600,  # a ~95 GiB cold load
+    reasoning_field="reasoning_content",
+    sampler=GLM53_SAMPLER,
+    # No setParams, so a client can still send reasoning_effort per request.
+    request_params={},
+    extra_args=[
+        # Expert tensors split evenly between the two cards' layer ranges
+        # (-ts 50,50 puts ~blk 0-22 on SYCL0 and 23-45 on SYCL1). blk.45 is the
+        # NextN (MTP) block, which decode doesn't use without MTP. One comma-
+        # separated -ot: a repeated -ot keeps only the last value.
+        "-ot", r"blk\.([3-9]|1[01]|3[5-9]|4[0-5])\.ffn_.*_exps\.weight=CPU",
+        "-ts", "50,50",
+        # The template only accepts low|high and otherwise uses Max, which spends
+        # very long reasoning on every turn. High is the default for requests that
+        # name no effort (J.A.R.V.I.S. sends none for this model yet).
+        "--chat-template-kwargs", '{"reasoning_effort":"high"}',
+    ],
+    notes=(
+        "Trial driver for J.A.R.V.I.S. Patched b12973 (glm5-next + SYCL top-k mask). ~42 GiB "
+        "of experts in host RAM, load-mode none; leaves ~3-8 GiB RAM free. Decode 15 tok/s at "
+        "4k, 11.6 at 23k; prefill ~200 tok/s. 2-bit quality not yet measured."
+    ),
+)
+
+
+# ===========================================================================
 # Qwen4-35B-A3B (MoE, arch qwen4exp), UD-Q4_K_XL, one card, sparse attention
 # ===========================================================================
 
@@ -482,6 +554,7 @@ WAN22_T2V = Model(
 
 MODELS: list[Model] = [
     QWEN38_FLASH_NEXT,
+    GLM53_FLASH,
     qwen4_35b("SYCL0", "high"),
     qwen4_35b("SYCL1", "high"),
     INKLING2_MINI,
