@@ -445,6 +445,7 @@ async def stream_chat_turn(
         if publish:
             publish("message_added", {"thread_id": thread_id, "message": user_msg})
     wait_limit_s = max(0.0, float(settings.get("chat_wait_limit_minutes") or 0) * 60.0)
+    auto_approved = {str(t) for t in (settings.get("auto_approve_tools") or []) if isinstance(t, str)}
 
     _, registry_models = telemetry.load_registry_models()
     model_meta = next((m for m in registry_models if m["id"] == chosen_model), None)
@@ -862,7 +863,11 @@ async def stream_chat_turn(
                                 "review and approve before executing."
                             ),
                         }
-                    elif require_confirm and not is_read_only_tool(call["name"]):
+                    elif (
+                        require_confirm
+                        and not is_read_only_tool(call["name"])
+                        and call["name"] not in auto_approved
+                    ):
                         seen_tool_calls.add(dedup_key)
                         action = db.create_pending_action(
                             thread_id=thread_id,

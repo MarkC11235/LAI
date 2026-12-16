@@ -140,6 +140,8 @@ export function App() {
   );
 
   activeThreadIdRef.current = activeThreadId;
+  const threadsRef = useRef<Thread[]>([]);
+  threadsRef.current = threads;
   rightRailOpenRef.current = rightRailOpen;
   settingsRef.current = settings;
   isStreamingRef.current = isStreaming;
@@ -324,8 +326,11 @@ export function App() {
         }
       } else if (ev === "action_proposed" && payload.action) {
         const act = payload.action as PendingAction;
-        if (!act.thread_id || act.thread_id === activeThreadIdRef.current) {
-          setPendingActions((prev) => (prev.some((a) => a.id === act.id) ? prev : [act, ...prev]));
+        setPendingActions((prev) => (prev.some((a) => a.id === act.id) ? prev : [act, ...prev]));
+        if (act.thread_id && act.thread_id !== activeThreadIdRef.current) {
+          const title = threadsRef.current.find((t) => t.id === act.thread_id)?.title || "another session";
+          voiceRef.current?.playSfx("tool");
+          notify(`J.A.R.V.I.S. needs your approval in "${title}": ${act.summary}`, "info");
         }
       } else if (ev === "action_updated" && payload.action) {
         const act = payload.action as PendingAction;
@@ -452,7 +457,7 @@ export function App() {
           const tid = activeThreadIdRef.current;
           if (tid) {
             void api
-              .listPendingActions(tid, "pending")
+              .listPendingActions(undefined, "pending")
               .then((acts) => setPendingActions(acts))
               .catch(() => undefined);
           }
@@ -494,8 +499,9 @@ export function App() {
       const lastAssist = [...msgs].reverse().find((m) => m.role === "assistant" && m.meta?.prompt_tokens);
       setLastMetrics(lastAssist?.meta ?? null);
     });
+    // Every thread's approvals, so one waiting elsewhere is never missed.
     void api
-      .listPendingActions(activeThreadId, "pending")
+      .listPendingActions(undefined, "pending")
       .then((acts) => setPendingActions(acts))
       .catch(() => setPendingActions([]));
   }, [authenticated, activeThreadId]);
@@ -894,6 +900,19 @@ export function App() {
     [notify, handleSend],
   );
 
+  /** Approve, and stop asking for this tool from now on (Settings lists them). */
+  const handleAlwaysAllowAction = useCallback(
+    async (actionId: string, toolName: string) => {
+      const current = settingsRef.current.auto_approve_tools ?? [];
+      if (!current.includes(toolName)) {
+        await handleSaveSettings({ auto_approve_tools: [...current, toolName] });
+        notify(`${toolName} will run without asking. Undo in Settings > General.`, "ok");
+      }
+      await handleApproveAction(actionId);
+    },
+    [handleSaveSettings, handleApproveAction, notify],
+  );
+
   const handleRejectAction = useCallback(
     async (actionId: string) => {
       try {
@@ -1272,6 +1291,7 @@ export function App() {
               onToggleConfirmBeforeAction={() => void handleToggleConfirmBeforeAction()}
               onApproveAction={(id) => void handleApproveAction(id)}
               onRejectAction={(id) => void handleRejectAction(id)}
+              onAlwaysAllowAction={(id, tool) => void handleAlwaysAllowAction(id, tool)}
               onToggleTts={() => void handleSaveSettings({ tts_enabled: !settings.tts_enabled })}
               onToggleAgentNotifyMode={() => void handleToggleAgentNotifyMode()}
               onInspectCodingSession={(sid) => {

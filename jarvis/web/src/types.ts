@@ -118,6 +118,8 @@ export interface JarvisSettings {
   default_chat_mode?: ChatMode;
   reasoning_effort?: ReasoningEffort;
   confirm_before_action?: boolean;
+  /** Action tools that run without an approval card ("Always allow"). */
+  auto_approve_tools?: string[];
   system_prompt: string;
   /** Read-only: true when a saved prompt overrides the built-in default. */
   system_prompt_customized?: boolean;

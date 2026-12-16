@@ -95,6 +95,8 @@ interface ChatViewProps {
   onToggleConfirmBeforeAction: () => void;
   onApproveAction: (actionId: string) => void;
   onRejectAction: (actionId: string) => void;
+  /** Approve and stop asking for this tool. */
+  onAlwaysAllowAction?: (actionId: string, toolName: string) => void;
   onToggleTts: () => void;
   onToggleAgentNotifyMode: () => void;
   onInspectCodingSession: (sessionId: string) => void;
@@ -152,6 +154,7 @@ export function ChatView({
   onToggleConfirmBeforeAction,
   onApproveAction,
   onRejectAction,
+  onAlwaysAllowAction,
   onToggleTts,
   onToggleAgentNotifyMode,
   onInspectCodingSession,
@@ -215,6 +218,14 @@ export function ChatView({
     () => buildCoreSwarmNodes(missions, codingSessions, peers, models, codingPermissions),
     [missions, codingSessions, peers, models, codingPermissions],
   );
+
+  const waiting = pendingActions.filter((a) => a.status === "pending");
+  const currentPending = waiting.filter((a) => !a.thread_id || a.thread_id === activeThreadId);
+  const otherPending = waiting.filter((a) => a.thread_id && a.thread_id !== activeThreadId);
+  const pendingByThread = new Map<string, number>();
+  for (const a of waiting) {
+    if (a.thread_id) pendingByThread.set(a.thread_id, (pendingByThread.get(a.thread_id) ?? 0) + 1);
+  }
 
   // Hold Space for Push-to-Talk while inside Voice Focus Mode
   useEffect(() => {
@@ -295,6 +306,14 @@ export function ChatView({
               }}
             >
               <span className="thread-title">{t.title}</span>
+              {(pendingByThread.get(t.id) ?? 0) > 0 && (
+                <span
+                  className="thread-approval-badge"
+                  title={`${pendingByThread.get(t.id)} action(s) waiting for your approval`}
+                >
+                  <ShieldCheck size={10} /> {pendingByThread.get(t.id)}
+                </span>
+              )}
               <button
                 type="button"
                 className="btn ghost sm"
@@ -553,8 +572,42 @@ export function ChatView({
           <div ref={bottomRef} />
         </div>
 
+        {/* Approvals waiting in other sessions: never hidden by being in another thread */}
+        {otherPending.length > 0 && (
+          <div className="other-approvals">
+            <div className="other-approvals-head">
+              <ShieldCheck size={12} /> Waiting for your approval in other sessions
+            </div>
+            {otherPending.slice(0, 3).map((act) => (
+              <div key={act.id} className="other-approvals-row">
+                <span className="other-approvals-what">
+                  {act.summary}
+                  <span className="other-approvals-thread">
+                    {" · "}
+                    {threads.find((t) => t.id === act.thread_id)?.title || "another session"}
+                  </span>
+                </span>
+                <button type="button" className="btn sm ghost" onClick={() => act.thread_id && onSelectThread(act.thread_id)}>
+                  Open
+                </button>
+                <button type="button" className="btn sm primary" onClick={() => onApproveAction(act.id)}>
+                  <Check size={12} /> Approve
+                </button>
+                <button type="button" className="btn sm ghost" onClick={() => onRejectAction(act.id)}>
+                  <X size={12} /> Cancel
+                </button>
+              </div>
+            ))}
+            {otherPending.length > 3 && (
+              <div className="other-approvals-more">
+                +{otherPending.length - 3} more; the sessions list shows which ones.
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Pending Action Confirmations */}
-        {pendingActions.some((a) => a.status === "pending") && (
+        {currentPending.length > 0 && (
           <div
             style={{
               display: "flex",
@@ -565,8 +618,7 @@ export function ChatView({
               background: "rgba(245, 158, 11, 0.08)",
             }}
           >
-            {pendingActions
-              .filter((a) => a.status === "pending")
+            {currentPending
               .map((act) => (
                 <div
                   key={act.id}
@@ -604,6 +656,16 @@ export function ChatView({
                     >
                       <Check size={12} /> Approve &amp; Run
                     </button>
+                    {onAlwaysAllowAction && (
+                      <button
+                        type="button"
+                        className="btn sm ghost"
+                        onClick={() => onAlwaysAllowAction(act.id, act.tool_name)}
+                        title={`Run this now, and run ${act.tool_name} without asking from now on (undo in Settings > General)`}
+                      >
+                        <ShieldOff size={12} /> Always allow
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn sm ghost"

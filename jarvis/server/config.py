@@ -91,7 +91,9 @@ DEFAULT_USER_SETTINGS: dict[str, object] = {
     # a coding agent) is stopped with the reason, so it can be retried. 0 = wait forever.
     "chat_wait_limit_minutes": 15,
     "default_chat_mode": "act",  # "act" | "plan" (per-thread default interaction mode)
-    "confirm_before_action": True,  # Require explicit user confirmation before executing action tools
+    "confirm_before_action": True,
+    # Action tools the user chose "Always allow" for: they run without an approval card.
+    "auto_approve_tools": [],  # Require explicit user confirmation before executing action tools
     "target_tiers": {},  # Optional tier overrides, e.g. {"SYCL1": 1, "VICTUS": 1, "HP": 2}
     "system_prompt": DEFAULT_SYSTEM_PROMPT,
 }

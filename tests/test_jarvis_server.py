@@ -4217,3 +4217,96 @@ def test_failed_approved_action_is_reported_to_jarvis_in_a_follow_up_turn(
     asyncio.run(turn(other["id"]))
     kinds = [(m.get("meta") or {}).get("kind") for m in db.list_messages(other["id"])]
     assert "action_followup" not in kinds
+
+
+def test_always_allowed_tools_skip_the_approval_card(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    import json as _json
+
+    from jarvis.server import chat
+    from jarvis.server.tools import ToolRuntime
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    db.update_settings({"auto_approve_tools": ["save_memory"]})
+    thread = db.create_thread("Allow", mode="act")
+    cfg = ServerConfig(
+        host="127.0.0.1", port=3100, db_path=tmp_path / "jarvis.db", secret_file=tmp_path / "s",
+        opencode_password_file=tmp_path / "p", swap_base_url="http://127.0.0.1:9090",
+        speaches_url="http://127.0.0.1:8001", jarvis_tts_url="http://127.0.0.1:8003",
+        chatterbox_url="http://127.0.0.1:8004", mcpo_url="http://127.0.0.1:8002",
+        searxng_url="http://127.0.0.1:8888", opencode_url="http://127.0.0.1:4096",
+        ldr_url="http://127.0.0.1:5000", webui_url="http://127.0.0.1:3000", web_dist_dir=tmp_path / "dist",
+    )
+
+    class FakeTelemetry:
+        def load_registry_models(self):
+            return {"SYCL0": 31.0}, [{"id": "m", "device": "SYCL0", "vision": False, "tools": True,
+                                      "slot_context": 65536, "engine": "vllm"}]
+
+        def snapshot(self, *, include_services: bool = False):
+            return {"loaded_models": ["m"]}
+
+    executed: list[str] = []
+
+    class SpyRuntime(ToolRuntime):
+        async def execute(self, name, arguments, *, thread_id=None):
+            executed.append(name)
+            return {"ok": True}
+
+    rt = SpyRuntime(cfg, db, None, FakeTelemetry())  # type: ignore[arg-type]
+    calls = [("save_memory", {"content": "Prefers dark mode"}), ("delete_memory", {"memory_id": "m1"})]
+    n = {"i": 0}
+
+    class Resp:
+        status_code = 200
+
+        def __init__(self, chunk: dict) -> None:
+            self._chunk = chunk
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def aiter_lines(self):
+            yield f"data: {_json.dumps(self._chunk)}"
+            yield "data: [DONE]"
+
+    class Client:
+        def __init__(self, **_kw) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def get(self, *_a, **_kw):
+            raise chat.httpx.ConnectError("offline")
+
+        def stream(self, _method: str, _url: str, *, json: dict):
+            i = n["i"]
+            n["i"] += 1
+            if i < len(calls):
+                name, args = calls[i]
+                return Resp({"choices": [{"delta": {"tool_calls": [{
+                    "index": 0, "id": f"c{i}", "function": {"name": name, "arguments": _json.dumps(args)},
+                }]}}]})
+            return Resp({"choices": [{"delta": {"content": "Done, sir."}}]})
+
+    monkeypatch.setattr(chat.httpx, "AsyncClient", Client)
+
+    async def turn() -> None:
+        async for _ in chat.stream_chat_turn(
+            config=cfg, db=db, tools_runtime=rt, telemetry=FakeTelemetry(),  # type: ignore[arg-type]
+            thread_id=thread["id"], user_text="Remember that, and forget m1", mode="act",
+            confirm_before_action=True,
+        ):
+            pass
+
+    asyncio.run(turn())
+    assert executed == ["save_memory"]  # always allowed: ran
+    pending = db.list_pending_actions(thread_id=thread["id"], status="pending")
+    assert [a["tool_name"] for a in pending] == ["delete_memory"]  # still asks

@@ -774,3 +774,32 @@
   margin: 6px 0 2px;
   color: var(--text-main);
 }
+
+/* Approvals waiting in other threads, and their count in the sessions list. */
+.thread-approval-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: 8px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: #1a1204;
+  background: var(--amber);
+  flex-shrink: 0;
+}
+.other-approvals {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 14px;
+  border-top: 1px solid var(--border-subtle);
+  background: rgba(245, 158, 11, 0.05);
+  font-size: 12px;
+}
+.other-approvals-head { display: flex; align-items: center; gap: 6px; color: var(--amber); font-size: 11px; }
+.other-approvals-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.other-approvals-what { flex: 1; min-width: 200px; overflow-wrap: anywhere; }
+.other-approvals-thread { color: var(--text-dim); }
+.other-approvals-more { color: var(--text-dim); font-size: 11px; }

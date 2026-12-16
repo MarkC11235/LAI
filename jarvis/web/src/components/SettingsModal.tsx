@@ -190,6 +190,38 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
                 </label>
               </div>
 
+              {(form.auto_approve_tools ?? []).length > 0 && (
+                <div>
+                  <label className="hud-label" style={{ marginBottom: 4 }}>
+                    Runs Without Asking (Always Allow)
+                  </label>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    {(form.auto_approve_tools ?? []).map((tool) => (
+                      <span key={tool} className="pill amber" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                        {tool}
+                        <button
+                          type="button"
+                          className="btn ghost sm"
+                          style={{ padding: "0 4px" }}
+                          title={`Ask before ${tool} again`}
+                          onClick={() =>
+                            setForm({
+                              ...form,
+                              auto_approve_tools: (form.auto_approve_tools ?? []).filter((t) => t !== tool),
+                            })
+                          }
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                  <div style={{ fontSize: 10.5, color: "var(--text-muted)", marginTop: 3 }}>
+                    Added with &quot;Always allow&quot; on an approval card. Remove one to be asked again.
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label className="hud-label" style={{ marginBottom: 4 }}>
                   <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
