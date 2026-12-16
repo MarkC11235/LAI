@@ -668,3 +668,42 @@
   flex-wrap: wrap;
 }
 
+
+/* What the current turn is doing (TurnActivity). */
+.turn-activity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: rgba(56, 232, 255, 0.05);
+  font-size: 12px;
+  color: var(--text-main);
+  max-width: 720px;
+}
+.turn-activity.waiting {
+  border-color: rgba(245, 166, 35, 0.45);
+  background: rgba(245, 166, 35, 0.07);
+}
+.turn-activity-icon { color: var(--cyan); flex-shrink: 0; }
+.turn-activity.waiting .turn-activity-icon { color: var(--amber); animation: turn-pulse 1.6s ease-in-out infinite; }
+.turn-activity-body { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
+.turn-activity-text { overflow-wrap: anywhere; }
+.turn-activity-bar {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(56, 232, 255, 0.12);
+  overflow: hidden;
+}
+.turn-activity-bar span { display: block; height: 100%; background: var(--cyan); transition: width 0.6s ease; }
+.turn-activity-time { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-dim); flex-shrink: 0; }
+
+@keyframes turn-pulse {
+  50% { opacity: 0.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .turn-activity-icon { animation: none !important; }
+}

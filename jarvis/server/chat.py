@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import time
@@ -24,6 +25,14 @@ from jarvis.server.tools import (
     normalize_arguments,
 )
 from jarvis.server.traffic import LLM_INFLIGHT
+from jarvis.server.turn_status import (
+    describe_progress,
+    describe_thinking,
+    describe_tool,
+    describe_tool_writing,
+    describe_wait,
+    probe_wait_state,
+)
 
 logger = logging.getLogger("jarvis.chat")
 
@@ -34,6 +43,10 @@ MAX_TOOL_ROUNDS = 10
 # both look like silent "thinking" otherwise.
 _SILENT_NOTICE_AFTER_S = 20.0
 _SILENT_POLL_S = 5.0
+# How often to say what a not-yet-started request is waiting on.
+_WAIT_POLL_S = 3.0
+# Minimum gap between progress/thinking status updates.
+_STATUS_EVERY_S = 1.5
 _MAX_TOOL_RESULT_CHARS = 10000
 _CHARS_PER_TOKEN_EST = 3.5
 _MAX_IMAGE_TURNS_KEPT = 2
@@ -476,6 +489,9 @@ async def stream_chat_turn(
                 if allow_tools:
                     payload["tools"] = tool_schemas
                     payload["tool_choice"] = "auto"
+                if str((model_meta or {}).get("engine") or "llama.cpp") == "llama.cpp":
+                    # Prompt-reading progress chunks (and an early 0% chunk once a slot starts).
+                    payload["return_progress"] = True
 
                 round_content: list[str] = []
                 round_reasoning: list[str] = []
@@ -483,10 +499,37 @@ async def stream_chat_turn(
                 first_token_at: float | None = None
                 round_tokens = 0
 
-                async with (
-                    LLM_INFLIGHT.track_async(chosen_model),
-                    client.stream("POST", "/v1/chat/completions", json=payload) as resp,
-                ):
+                async with contextlib.AsyncExitStack() as stack:
+                    await stack.enter_async_context(LLM_INFLIGHT.track_async(chosen_model))
+                    stream_cm = client.stream("POST", "/v1/chat/completions", json=payload)
+                    # Headers arrive only once llama-swap has the model loaded and a llama.cpp
+                    # slot starts on this request: until then, say what it's waiting on.
+                    opening = asyncio.ensure_future(stream_cm.__aenter__())
+                    wait_started = time.monotonic()
+                    last_wait_status = ""
+                    while True:
+                        done, _ = await asyncio.wait({opening}, timeout=_WAIT_POLL_S)
+                        if done:
+                            break
+                        if await _client_gone():
+                            opening.cancel()
+                            aborted = True
+                            break
+                        probe = await probe_wait_state(
+                            client, chosen_model, is_peer=bool((model_meta or {}).get("peer")),
+                        )
+                        own = max(0, LLM_INFLIGHT.snapshot().get(chosen_model, 0) - 1)
+                        status = describe_wait(
+                            chosen_model, probe, waited_s=time.monotonic() - wait_started,
+                            own_other_requests=own,
+                        )
+                        if status["message"] != last_wait_status:
+                            last_wait_status = status["message"]
+                            yield _sse("status", {**status, "model_id": chosen_model, "round": round_idx})
+                    if aborted:
+                        break
+                    resp = opening.result()
+                    stack.push_async_exit(stream_cm.__aexit__)
                     if resp.status_code != 200:
                         err_body = (await resp.aread()).decode("utf-8", "replace")[:400]
                         yield _sse("error", {"message": f"llama-swap HTTP {resp.status_code}: {err_body}"})
@@ -498,6 +541,10 @@ async def stream_chat_turn(
                     lines = resp.aiter_lines().__aiter__()
                     last_visible = time.monotonic()
                     last_notice = 0.0
+                    last_status_at = 0.0
+                    reasoning_tokens = 0
+                    tool_call_tokens = 0
+                    thinking_started: float | None = None
                     next_line: asyncio.Task[str] | None = None
                     while True:
                         # Wait for the next line without cancelling the read, so a silent
@@ -514,9 +561,8 @@ async def stream_chat_turn(
                                     "phase": "silent",
                                     "model_id": chosen_model,
                                     "message": (
-                                        f"No visible output for {int(silent_s)}s: the model may be "
-                                        "busy with another request (e.g. a coding agent) or writing "
-                                        "a tool call. Stop to cancel."
+                                        f"No output for {int(silent_s)} s after the model started: "
+                                        "llama.cpp may be stalled. Stop to cancel and retry."
                                     ),
                                 })
                             if await _client_gone():
@@ -555,6 +601,18 @@ async def stream_chat_turn(
                             if timings.get("prompt_per_second"):
                                 last_prefill_tps = round(float(timings["prompt_per_second"]), 1)
 
+                        progress = chunk.get("prompt_progress")
+                        if isinstance(progress, dict):
+                            # Reading the prompt counts as activity, not silence.
+                            last_visible = time.monotonic()
+                            status = describe_progress(progress)
+                            now = time.monotonic()
+                            prog = (status or {}).get("progress") or {}
+                            finished = bool(prog) and prog["done"] >= prog["total"]
+                            if status and (finished or now - last_status_at >= _STATUS_EVERY_S):
+                                last_status_at = now
+                                yield _sse("status", {**status, "model_id": chosen_model, "round": round_idx})
+
                         choices = chunk.get("choices") or []
                         if not choices:
                             continue
@@ -570,6 +628,16 @@ async def stream_chat_turn(
                             round_reasoning.append(r_chunk)
                             all_reasoning.append(r_chunk)
                             yield _sse("reasoning_delta", {"delta": r_chunk})
+                            reasoning_tokens += 1
+                            now = time.monotonic()
+                            if thinking_started is None:
+                                thinking_started = now
+                            if now - last_status_at >= _STATUS_EVERY_S:
+                                last_status_at = now
+                                yield _sse("status", {
+                                    **describe_thinking(reasoning_tokens, now - thinking_started),
+                                    "model_id": chosen_model, "round": round_idx,
+                                })
 
                         c_chunk = delta.get("content")
                         if c_chunk:
@@ -577,6 +645,12 @@ async def stream_chat_turn(
                                 first_token_at = time.monotonic()
                             round_tokens += 1
                             last_visible = time.monotonic()
+                            if not round_content:
+                                # The answer itself is visible now; clear the status line.
+                                yield _sse("status", {
+                                    "phase": "writing", "message": "", "model_id": chosen_model,
+                                    "round": round_idx,
+                                })
                             round_content.append(c_chunk)
                             all_content.append(c_chunk)
                             yield _sse("content_delta", {"delta": c_chunk})
@@ -603,6 +677,16 @@ async def stream_chat_turn(
                                     slot["name"] += fn["name"]
                                 if fn.get("arguments"):
                                     slot["arguments"] += fn["arguments"]
+                                # Tool-call arguments are output too: not a silence.
+                                tool_call_tokens += 1
+                                last_visible = time.monotonic()
+                                now = time.monotonic()
+                                if now - last_status_at >= _STATUS_EVERY_S:
+                                    last_status_at = now
+                                    yield _sse("status", {
+                                        **describe_tool_writing(slot["name"], tool_call_tokens),
+                                        "model_id": chosen_model, "round": round_idx,
+                                    })
 
                 if last_tps is None and first_token_at is not None and round_tokens > 3:
                     dt = max(0.05, time.monotonic() - first_token_at)
@@ -698,6 +782,7 @@ async def stream_chat_turn(
                         }
                     else:
                         seen_tool_calls.add(dedup_key)
+                        yield _sse("status", {**describe_tool(call["name"]), "model_id": chosen_model})
                         result = await tools_runtime.execute(call["name"], parsed_args, thread_id=thread_id)
                     ui_event = result.pop("_ui_event", None) if isinstance(result, dict) else None
 

@@ -23,6 +23,7 @@ import { CodingSessionPanel } from "./components/CodingSessionPanel";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { SettingsModal } from "./components/SettingsModal";
+import type { TurnPhase } from "./components/TurnActivity";
 import { StudioView } from "./components/StudioView";
 import { SwapSystemsView } from "./components/SwapSystemsView";
 import { TelemetryRail } from "./components/TelemetryRail";
@@ -119,6 +120,7 @@ export function App() {
   const [listening, setListening] = useState(false);
   const [speaking, setSpeaking] = useState(false);
   const [statusLine, setStatusLine] = useState("");
+  const [turnPhase, setTurnPhase] = useState<TurnPhase | null>(null);
   const [draftVoiceTranscript, setDraftVoiceTranscript] = useState<string | null>(null);
   const { toast, notify } = useToast();
 
@@ -594,6 +596,8 @@ export function App() {
       setStreamingTools([]);
       setLoadingModel(false);
       setStatusLine("Dispatching to llama-swap...");
+      const turnStarted = Date.now();
+      setTurnPhase({ phase: "sending", message: "Sending to J.A.R.V.I.S....", turnStarted });
 
       const ctrl = new AbortController();
       abortRef.current = ctrl;
@@ -624,6 +628,16 @@ export function App() {
             } else if (event === "status") {
               setLoadingModel(data.phase === "loading_model");
               setStatusLine(String(data.message || ""));
+              const prog = data.progress as { done?: number; total?: number } | undefined;
+              setTurnPhase({
+                phase: String(data.phase || ""),
+                message: String(data.message || ""),
+                progress:
+                  prog && typeof prog.done === "number" && typeof prog.total === "number"
+                    ? { done: prog.done, total: prog.total }
+                    : null,
+                turnStarted,
+              });
             } else if (event === "reasoning_delta") {
               setLoadingModel(false);
               setStreamingReasoning((prev) => prev + String(data.delta || ""));
@@ -692,6 +706,7 @@ export function App() {
         }
       } finally {
         setIsStreaming(false);
+        setTurnPhase(null);
         isStreamingRef.current = false;
         setLoadingModel(false);
         abortRef.current = null;
@@ -1139,6 +1154,7 @@ export function App() {
               isStreaming={isStreaming}
               coreState={coreState}
               statusLine={statusLine}
+              turnPhase={turnPhase}
               settings={settings}
               models={models}
               activeModelId={activeModelId}

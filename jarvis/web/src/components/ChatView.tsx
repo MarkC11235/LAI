@@ -1,3 +1,4 @@
+import { TurnActivity, type TurnPhase } from "./TurnActivity";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
@@ -49,6 +50,8 @@ interface ChatViewProps {
   isStreaming: boolean;
   coreState: CoreState;
   statusLine: string;
+  /** What the current turn is doing (queued, loading, reading, thinking, tool...). */
+  turnPhase?: TurnPhase | null;
   settings: JarvisSettings;
   models: RegistryModel[];
   activeModelId: string;
@@ -103,6 +106,7 @@ export function ChatView({
   isStreaming,
   coreState,
   statusLine,
+  turnPhase = null,
   settings,
   models,
   activeModelId,
@@ -461,6 +465,7 @@ export function ChatView({
           {/* Active Streaming Turn */}
           {isStreaming && (
             <div className="msg-row assistant">
+              {turnPhase && turnPhase.message && <TurnActivity status={turnPhase} />}
               {streamingReasoning && <ReasoningTraceCard reasoning={streamingReasoning} live />}
               {streamingTools.map((tc) => (
                 <ToolHoloCard
@@ -481,7 +486,7 @@ export function ChatView({
                   />
                 ) : (
                   <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--amber)" }}>
-                    {statusLine || "Processing..."}
+                    {turnPhase?.message ? "…" : statusLine || "Processing..."}
                   </span>
                 )}
               </div>

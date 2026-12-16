@@ -2951,7 +2951,7 @@ def test_stream_chat_turn_reports_silent_generation_without_capping_output(tmp_p
             return False
 
         async def aiter_lines(self):
-            # A long silent stretch (queued behind another request), then a tool call
+            # A long silent stretch after the stream started, then a tool call
             await asyncio.sleep(0.2)
             chunk = {"choices": [{
                 "delta": {"tool_calls": [{
@@ -2995,7 +2995,7 @@ def test_stream_chat_turn_reports_silent_generation_without_capping_output(tmp_p
 
     events = asyncio.run(_run())
     assert "max_tokens" not in payloads[0]  # output is never capped
-    assert any("No visible output for" in e for e in events)
+    assert any("No output for" in e and "after the model started" in e for e in events)
     assert executed and executed[0] == "list_missions"
 
 
@@ -3804,3 +3804,132 @@ def test_tool_call_missing_arguments_is_returned_to_the_model_not_queued(tmp_pat
     assert len(pending) == 1
     assert pending[0]["arguments"] == {"project": "Monster Survival", "task": "Fix the spawn bug"}
     assert pending[0]["summary"] == "Open coding session in Monster Survival: Fix the spawn bug"
+
+
+def test_turn_status_messages() -> None:
+    from jarvis.server.turn_status import describe_progress, describe_thinking, describe_wait, fmt_duration
+
+    assert fmt_duration(42) == "42 s" and fmt_duration(125) == "2 min 05 s"
+    loading = describe_wait("qwen38-flash-next", {"state": "loading"}, waited_s=70)
+    assert loading["phase"] == "loading_model" and "Loading qwen38-flash-next" in loading["message"]
+    queued = describe_wait("qwen38-flash-next", {"state": "ready", "busy": 1, "slots": 1}, waited_s=12)
+    assert queued["phase"] == "queued" and "coding agent" in queued["message"] and "12 s" in queued["message"]
+    own = describe_wait("m", {"state": "ready", "busy": 1, "slots": 1}, waited_s=3, own_other_requests=1)
+    assert "my own background turns" in own["message"]
+    assert describe_wait("hp/q9", {"state": "unknown"}, waited_s=5)["phase"] == "waiting"
+
+    # Measured shape (llama-swap -> llama.cpp, return_progress): 4096-token batches.
+    mid = describe_progress({"total": 34926, "cache": 0, "processed": 8192, "time_ms": 8412})
+    assert mid and mid["phase"] == "reading" and mid["progress"] == {"done": 8192, "total": 34926}
+    assert "8,192 of 34,926 new tokens" in mid["message"] and "27 s left" in mid["message"]
+    cached = describe_progress({"total": 50000, "cache": 48000, "processed": 48000, "time_ms": 0})
+    assert cached and "0 of 2,000 new tokens (48,000 already cached)" in cached["message"]
+    done = describe_progress({"total": 100, "cache": 0, "processed": 100, "time_ms": 900})
+    assert done and done["progress"]["done"] == 100
+    assert describe_progress({"total": 0}) is None
+    assert "1,200 tokens" in describe_thinking(1200, 30)["message"]
+
+
+def test_chat_turn_reports_what_a_queued_request_waits_on(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+    import json as _json
+
+    from jarvis.server import chat
+    from jarvis.server.opencode import OpenCodeClient
+    from jarvis.server.tools import ToolRuntime
+
+    monkeypatch.setattr(chat, "_WAIT_POLL_S", 0.05)
+    db = JarvisDB(tmp_path / "jarvis.db")
+    thread = db.create_thread("Wait", mode="act")
+    cfg = ServerConfig(
+        host="127.0.0.1", port=3100, db_path=tmp_path / "jarvis.db", secret_file=tmp_path / "s",
+        opencode_password_file=tmp_path / "p", swap_base_url="http://127.0.0.1:9090",
+        speaches_url="http://127.0.0.1:8001", jarvis_tts_url="http://127.0.0.1:8003",
+        chatterbox_url="http://127.0.0.1:8004", mcpo_url="http://127.0.0.1:8002",
+        searxng_url="http://127.0.0.1:8888", opencode_url="http://127.0.0.1:4096",
+        ldr_url="http://127.0.0.1:5000", webui_url="http://127.0.0.1:3000", web_dist_dir=tmp_path / "dist",
+    )
+
+    class FakeTelemetry:
+        def load_registry_models(self):
+            return {"ALL": 63.0}, [{"id": "flash", "device": "ALL", "vision": False, "tools": False,
+                                    "slot_context": 131072, "engine": "llama.cpp"}]
+
+        def snapshot(self, *, include_services: bool = False):
+            return {"loaded_models": ["flash"]}
+
+    tools_rt = ToolRuntime(cfg, db, OpenCodeClient("http://127.0.0.1:1"), FakeTelemetry())  # type: ignore[arg-type]
+    payloads: list[dict] = []
+
+    class JsonResp:
+        def __init__(self, data) -> None:
+            self.status_code = 200
+            self._data = data
+
+        def json(self):
+            return self._data
+
+    class StreamResp:
+        status_code = 200
+
+        async def aiter_lines(self):
+            chunks = [
+                {"choices": [], "prompt_progress": {"total": 9000, "cache": 0, "processed": 0, "time_ms": 0}},
+                {"choices": [], "prompt_progress": {"total": 9000, "cache": 0, "processed": 9000,
+                                                    "time_ms": 9000}},
+                {"choices": [{"delta": {"content": "Here's the plan, sir."}}]},
+            ]
+            for c in chunks:
+                yield f"data: {_json.dumps(c)}"
+            yield "data: [DONE]"
+
+    class SlowStart:
+        """Response headers arrive only once the busy slot frees up."""
+
+        async def __aenter__(self):
+            await asyncio.sleep(0.3)
+            return StreamResp()
+
+        async def __aexit__(self, *_a):
+            return False
+
+    class Client:
+        def __init__(self, **_kw) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def get(self, url: str, **_kw):
+            if url == "/running":
+                return JsonResp({"running": [{"model": "flash", "state": "ready"}]})
+            if url == "/upstream/flash/slots":
+                return JsonResp([{"id": 0, "is_processing": True}])
+            raise chat.httpx.ConnectError("offline")
+
+        def stream(self, _method: str, _url: str, *, json: dict):
+            payloads.append(json)
+            return SlowStart()
+
+    monkeypatch.setattr(chat.httpx, "AsyncClient", Client)
+
+    async def turn() -> list[dict]:
+        statuses = []
+        async for ev in chat.stream_chat_turn(
+            config=cfg, db=db, tools_runtime=tools_rt, telemetry=FakeTelemetry(),  # type: ignore[arg-type]
+            thread_id=thread["id"], user_text="Plan the fixes", mode="act", model_id="flash",
+        ):
+            if ev.startswith("event: status"):
+                statuses.append(_json.loads(ev.split("data: ", 1)[1]))
+        return statuses
+
+    statuses = asyncio.run(turn())
+    phases = [s["phase"] for s in statuses]
+    assert payloads[0]["return_progress"] is True
+    assert "queued" in phases, phases
+    assert "coding agent" in next(s for s in statuses if s["phase"] == "queued")["message"]
+    assert phases.index("queued") < phases.index("reading") < phases.index("writing")
+    assert statuses[-1]["message"] == "" or statuses[-1]["phase"] != "queued"
