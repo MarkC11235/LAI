@@ -391,9 +391,11 @@ export function openEventStream(
   onEvent: (event: string, data: unknown) => void,
   onStateChange?: (state: StreamState, reconnected: boolean) => void,
 ): () => void {
-  const es = new EventSource(path, { withCredentials: true });
+  let es: EventSource;
   let openedOnce = false;
   let wasDisconnected = false;
+  let hiddenAt = 0;
+  let closed = false;
 
   const markConnected = () => {
     const reconnected = openedOnce && wasDisconnected;
@@ -402,26 +404,57 @@ export function openEventStream(
     onStateChange?.("connected", reconnected);
   };
 
-  onStateChange?.("connecting", false);
-  es.onopen = markConnected;
-  es.addEventListener("connected", markConnected);
-  es.onerror = () => {
-    if (openedOnce) {
-      wasDisconnected = true;
+  const connect = () => {
+    es = new EventSource(path, { withCredentials: true });
+    es.onopen = markConnected;
+    es.addEventListener("connected", markConnected);
+    es.onerror = () => {
+      if (openedOnce) {
+        wasDisconnected = true;
+      }
+      onStateChange?.("reconnecting", false);
+    };
+    for (const name of EVENT_NAMES) {
+      es.addEventListener(name, (ev) => {
+        try {
+          onEvent(name, JSON.parse((ev as MessageEvent).data));
+        } catch {
+          onEvent(name, (ev as MessageEvent).data);
+        }
+      });
     }
-    onStateChange?.("reconnecting", false);
   };
 
-  const bind = (name: string) => {
-    es.addEventListener(name, (ev) => {
-      try {
-        onEvent(name, JSON.parse((ev as MessageEvent).data));
-      } catch {
-        onEvent(name, (ev as MessageEvent).data);
-      }
-    });
+  // Phones leave an EventSource "open" but dead after time in the background, so
+  // events stop arriving without an error. Coming back after a while, start afresh
+  // (the "connected" event then reports a reconnect, which resyncs the HUD).
+  const onVisibility = () => {
+    if (document.visibilityState === "hidden") {
+      hiddenAt = Date.now();
+      return;
+    }
+    const away = hiddenAt ? Date.now() - hiddenAt : 0;
+    hiddenAt = 0;
+    if (!closed && away > 5000) {
+      es.close();
+      wasDisconnected = true;
+      onStateChange?.("reconnecting", false);
+      connect();
+    }
   };
-  for (const name of [
+
+  onStateChange?.("connecting", false);
+  connect();
+  document.addEventListener("visibilitychange", onVisibility);
+  return () => {
+    closed = true;
+    document.removeEventListener("visibilitychange", onVisibility);
+    es.close();
+  };
+}
+
+/** Every named server event the HUD listens for (a test checks this against the server). */
+const EVENT_NAMES = [
     "telemetry",
     "log",
     "coding_session_opened",
@@ -453,11 +486,7 @@ export function openEventStream(
     "chat_turn_live",
     "chat_turn_finished",
     "error",
-  ]) {
-    bind(name);
-  }
-  return () => es.close();
-}
+  ];
 
 export async function streamChat(
   body: {

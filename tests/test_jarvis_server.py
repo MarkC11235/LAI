@@ -4548,7 +4548,8 @@ def test_hud_subscribes_to_every_event_the_server_publishes() -> None:
 
     root = Path(__file__).resolve().parents[1] / "jarvis"
     api_ts = (root / "web/src/api.ts").read_text()
-    block = api_ts[api_ts.index('es.addEventListener("connected"'):api_ts.index("bind(name);")]
+    start = api_ts.index("const EVENT_NAMES = [")
+    block = api_ts[start:api_ts.index("];", start)]
     bound = set(re.findall(r'^\s+"([a-z_]+)",', block, re.MULTILINE))
 
     published: set[str] = set()

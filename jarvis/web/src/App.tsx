@@ -239,6 +239,37 @@ export function App() {
     }
   }, []);
 
+  // While a turn runs that this device isn't streaming, also fetch its progress directly:
+  // on a phone just back from the background, events may take a while to flow again.
+  const backgroundTurnThread =
+    activeThreadId && runningThreads.includes(activeThreadId) && !isStreaming ? activeThreadId : null;
+  useEffect(() => {
+    if (!backgroundTurnThread) return;
+    const tid = backgroundTurnThread;
+    let stopped = false;
+    const poll = async () => {
+      try {
+        const { live } = await api.liveChat(tid);
+        if (stopped) return;
+        if (live) {
+          setLiveTurns((prev) => ({ ...prev, [tid]: live }));
+        } else {
+          // Finished: the reply is in the thread now.
+          setRunningThreads((prev) => prev.filter((x) => x !== tid));
+          void syncFromServer();
+        }
+      } catch {
+        /* next tick */
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 1000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [backgroundTurnThread, syncFromServer]);
+
   const syncAgentActivity = useCallback(async () => {
     try {
       const [mList, sRes] = await Promise.all([
