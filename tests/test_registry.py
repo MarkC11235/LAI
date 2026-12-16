@@ -131,6 +131,7 @@ def test_peer_registry_loads_and_resolves(tmp_path):
     reg = registry.load(main_file)
     assert len(reg.peers) == 1
     assert [m.id for m in reg.peers[0].models] == ["q9"]
+    assert reg.peers[0].cards == {"CUDA0": 7.5}
     model, peer = reg.resolve("hp/q9")
     assert model.id == "hp/q9" and peer is not None and peer.key == "hp"
 

@@ -135,6 +135,16 @@ The vLLM engine is the example to follow:
    `context_matches_client`).
 5. Handle `lai run` in `foreground_argv()`.
 
+### A new stack service
+
+1. Probe it in `collect_status` (`lai/stack.py`), so `lai stack status` shows it.
+2. Add it to `SERVICES` in `jarvis/server/topology.py` (label, port, map column,
+   Tailscale port) and its calls to `EDGES`, so the HUD's **Systems →
+   Architecture** map draws it. `test_topology_covers_every_probed_service`
+   fails until both lists agree.
+3. To start and stop it from the HUD, handle it in `control_service`
+   (`jarvis/server/app.py`) and set `control: True`.
+
 ### Templates
 
 Templates use `@KEY@` placeholders filled by `fill_template()`, which raises on

@@ -18,6 +18,7 @@ import type {
   RegistryModel,
   SwapActivityResponse,
   TelemetrySnapshot,
+  Topology,
   Thread,
   TodoItem,
   WorktreeInfo,
@@ -90,6 +91,7 @@ export const api = {
     ),
 
   getTelemetry: () => req<TelemetrySnapshot>("/api/telemetry"),
+  getTopology: () => req<Topology>("/api/topology"),
   getSwapActivity: (limit = 200, model?: string) =>
     req<SwapActivityResponse>(
       `/api/swap/activity?limit=${limit}${model ? `&model=${encodeURIComponent(model)}` : ""}`,

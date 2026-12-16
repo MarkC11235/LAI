@@ -7,7 +7,7 @@ can build a `Registry` in memory and nothing depends on `sys.path` tricks.
 from __future__ import annotations
 
 import importlib.util
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from lai import LaiError
@@ -23,6 +23,8 @@ class PeerModels:
     peer: Peer
     label: str
     models: tuple[Model, ...]
+    cards: dict[str, float] = field(default_factory=dict)
+    """The peer's own `Settings.cards` (usable GiB per device), from its registry."""
 
     def qualified_id(self, model: Model) -> str:
         return f"{self.key}/{model.id}"
@@ -110,6 +112,8 @@ def load(path: Path = REGISTRY_FILE, *, _load_peers: bool = True) -> Registry:
             else:
                 selected = tuple(active_text)
             label = peer.label or peer_path.stem
-            resolved_peers.append(PeerModels(key=key, peer=peer, label=label, models=selected))
+            resolved_peers.append(PeerModels(
+                key=key, peer=peer, label=label, models=selected, cards=dict(peer_reg.settings.cards),
+            ))
 
     return Registry(settings=settings, models=tuple(models), peers=tuple(resolved_peers))

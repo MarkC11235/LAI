@@ -197,3 +197,138 @@
   backdrop-filter: blur(3px);
 }
 
+
+/* --- Architecture map ------------------------------------------------------ */
+
+.systems-sections {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.arch-card {
+  flex-shrink: 0;
+}
+
+.arch-scroll {
+  overflow-x: auto;
+  margin-top: 6px;
+}
+
+.arch-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  user-select: none;
+}
+
+.arch-col-title {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  fill: var(--text-muted);
+}
+
+.arch-box {
+  cursor: pointer;
+  outline: none;
+}
+
+.arch-rect {
+  fill: var(--bg-elevated);
+  stroke: var(--border-subtle);
+  stroke-width: 1.2;
+  transition: stroke 0.15s, fill 0.15s;
+}
+
+.arch-rect.clients { stroke: rgba(56, 232, 255, 0.5); }
+.arch-rect.frontend { stroke: rgba(91, 150, 255, 0.55); }
+.arch-rect.core { stroke: rgba(170, 120, 255, 0.5); }
+.arch-rect.node { stroke: rgba(46, 229, 157, 0.45); }
+.arch-rect.down { stroke: rgba(255, 77, 94, 0.45); stroke-dasharray: 5 4; fill: rgba(8, 18, 28, 0.6); }
+.arch-rect.busy { animation: arch-pulse 1s ease-in-out infinite; }
+
+.arch-box:hover .arch-rect,
+.arch-box:focus-visible .arch-rect { stroke: var(--border-bright); fill: rgba(20, 40, 60, 0.95); }
+.arch-box.selected .arch-rect { stroke: var(--cyan); stroke-width: 2; }
+
+@keyframes arch-pulse {
+  50% { stroke: var(--amber); }
+}
+
+.arch-title { font-size: 13px; font-weight: 600; fill: var(--text-main); }
+.arch-title.off { fill: var(--text-muted); }
+.arch-sub { font-size: 10.5px; fill: var(--text-muted); font-weight: 400; }
+.arch-mono { font-family: var(--font-mono); font-size: 10px; fill: var(--text-dim); font-weight: 400; }
+.arch-mono.jarvis { fill: var(--cyan); }
+.arch-model { font-size: 11px; font-weight: 600; fill: var(--text-main); }
+.arch-model.idle { fill: var(--text-dim); font-weight: 400; }
+
+.arch-bar-bg { fill: rgba(56, 232, 255, 0.08); }
+.arch-bar { fill: var(--emerald); opacity: 0.8; }
+.arch-bar.jarvis { fill: var(--cyan); }
+.arch-bar.ram { fill: var(--amber); }
+
+.arch-edge path {
+  fill: none;
+  stroke: var(--cyan-dim);
+  stroke-width: 1.2;
+  opacity: 0.55;
+  transition: opacity 0.15s, stroke 0.15s;
+}
+.arch-edge.dead path { stroke: var(--text-dim); stroke-dasharray: 4 4; opacity: 0.35; }
+.arch-edge.hot path { stroke: var(--cyan); stroke-width: 2; opacity: 1; }
+.arch-edge.dim path { opacity: 0.12; }
+.arch-edge.dim .arch-edge-label { opacity: 0.15; }
+
+.arch-edge-label {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  fill: var(--cyan-dim);
+  paint-order: stroke;
+  stroke: var(--bg-panel-solid);
+  stroke-width: 3px;
+}
+
+.arch-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-top: 6px;
+}
+.arch-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.arch-inspector {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  background: var(--bg-elevated);
+  font-size: 12px;
+}
+
+.arch-dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 6px 16px;
+  margin: 8px 0 0;
+}
+.arch-dl div { display: flex; gap: 8px; min-width: 0; }
+.arch-dl dt {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-dim);
+  min-width: 70px;
+  padding-top: 1px;
+}
+.arch-dl dd { margin: 0; color: var(--text-main); overflow-wrap: anywhere; }
+.arch-dl a { color: var(--cyan); }

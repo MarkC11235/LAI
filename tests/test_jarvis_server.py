@@ -3453,3 +3453,74 @@ def test_review_flow_holds_dependents_and_never_stalls(tmp_path: Path, monkeypat
         "ses_balance", last_text="again", changed_files=[], tool_errors=["boom"],
     ))
     assert _task(db, mid, "balance")["status"] == "done"
+
+
+def test_topology_covers_every_probed_service() -> None:
+    """A service added to `lai stack status` must also be drawn on the HUD's map."""
+    from jarvis.server.topology import EDGES, SERVICES
+    from lai import stack
+
+    class _Down:
+        def healthy(self, timeout: float = 2.0) -> bool:
+            return False
+
+        def running(self, timeout: float = 2.0):
+            return None
+
+    probed = {r.name for r in stack.collect_status(_Down(), probe=lambda url: False)}  # type: ignore[arg-type]
+    assert probed == set(SERVICES)
+    ends = {a for a, _, _ in EDGES} | {b for _, b, _ in EDGES}
+    assert ends - {"clients"} <= set(SERVICES)
+    assert all(meta["layer"] in ("frontend", "core") for meta in SERVICES.values())
+
+
+def test_build_topology_places_models_and_status() -> None:
+    from jarvis.server.topology import build_topology
+
+    snapshot = {
+        "swap_up": True,
+        "tailscale_dns": "box.tail1234.ts.net",
+        "services": [
+            {"name": "llama-swap", "url": "http://127.0.0.1:9090", "up": True,
+             "detail": "loaded: glm53-flash"},
+            {"name": "opencode", "url": "http://127.0.0.1:4096", "up": False, "detail": ""},
+        ],
+        "gpus": [
+            {"id": "SYCL0", "capacity_gb": 31.0, "vram_used_est_gb": 15.0, "model_id": "glm53-flash",
+             "model_name": "GLM", "pkg_temp_c": 60, "power_w": 120},
+            {"id": "SYCL1", "capacity_gb": 32.0, "vram_used_est_gb": 15.0, "model_id": "glm53-flash",
+             "model_name": "GLM", "pkg_temp_c": 58, "power_w": 110},
+        ],
+        "peers": [
+            {"key": "hp", "label": "mark-HP", "url": "https://hp:9443", "up": True,
+             "loaded_models": ["hp/qwen4-35b"], "cards": {"CUDA0": 7.5}},
+            {"key": "victus", "label": "mark-Victus", "url": "https://victus:9443", "up": False,
+             "loaded_models": [], "cards": {"CUDA0": 5.5}},
+        ],
+        "host": {"cpu_model": "Ryzen 9 7900X", "cpu_pct": 12.0, "ram_used_gb": 40.0, "ram_total_gb": 60.0},
+    }
+    models = [{"id": "hp/qwen4-35b", "name": "Qwen4 35B · mark-HP", "vram_gb": 6.8}]
+    topo = build_topology(snapshot, models, hostname="marks-desktop", jarvis_model="glm53-flash")
+
+    svc = {s["id"]: s for s in topo["services"]}
+    assert svc["jarvis"]["up"] is True  # the server answering is proof enough
+    assert svc["opencode"]["up"] is False and svc["llama-swap"]["detail"] == "loaded: glm53-flash"
+    assert svc["searxng"]["up"] is False  # probed set known, service missing from it: down
+    assert svc["jarvis"]["remote_url"] == "https://box.tail1234.ts.net/"
+    assert svc["opencode"]["remote_url"] == "https://box.tail1234.ts.net:8443/"
+    assert svc["mcpo"]["remote_url"] is None
+
+    local, hp, victus = topo["nodes"]
+    assert local["label"] == "marks-desktop" and all(c["jarvis"] for c in local["cards"])
+    assert local["ram_total_gb"] == 60.0
+    assert hp["cards"] == [{
+        "id": "CUDA0", "capacity_gb": 7.5, "used_gb": 6.8, "model_id": "hp/qwen4-35b",
+        "model_name": "Qwen4 35B · mark-HP", "jarvis": False, "temp_c": None, "power_w": None,
+    }]
+    assert victus["up"] is False and victus["cards"][0]["model_id"] is None
+    node_edges = [e for e in topo["edges"] if e["to"].startswith("node:")]
+    assert [e["to"] for e in node_edges] == ["node:local", "node:hp", "node:victus"]
+
+    # Before the first full probe, status is unknown rather than down.
+    early = build_topology({**snapshot, "services": []}, models, hostname="x")
+    assert {s["id"]: s["up"] for s in early["services"]}["searxng"] is None

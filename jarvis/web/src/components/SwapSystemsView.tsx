@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Cpu, Pause, Play, Power, RefreshCw, Server, Terminal, Trash2 } from "lucide-react";
+import { Activity, Cpu, Network, Pause, Play, Power, RefreshCw, Server, Terminal, Trash2 } from "lucide-react";
+import { ArchitectureMap } from "./ArchitectureMap";
 import { api, openEventStream } from "../api";
 import { isTextModel, modelTargetId, resolveEffectiveTargetModels } from "../utils/targets";
 import type {
@@ -58,6 +59,12 @@ export function SwapSystemsView({
   const [busyModels, setBusyModels] = useState<Record<string, boolean>>({});
   const [busyServices, setBusyServices] = useState<Record<string, boolean>>({});
   const [refreshing, setRefreshing] = useState(false);
+  const [section, setSection] = useState<"map" | "stats">(() =>
+    localStorage.getItem("jarvis.systems.section") === "stats" ? "stats" : "map",
+  );
+  useEffect(() => {
+    localStorage.setItem("jarvis.systems.section", section);
+  }, [section]);
 
   // Full-width live log console (collapsed by default so Systems doesn't consume
   // an extra permanent SSE connection until the user clicks "Stream Logs")
@@ -193,6 +200,31 @@ export function SwapSystemsView({
 
   return (
     <div className="systems-view">
+      <div className="systems-sections" role="tablist" aria-label="Systems sections">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={section === "map"}
+          className={`btn sm ${section === "map" ? "" : "ghost"}`}
+          onClick={() => setSection("map")}
+        >
+          <Network size={12} /> Architecture
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={section === "stats"}
+          className={`btn sm ${section === "stats" ? "" : "ghost"}`}
+          onClick={() => setSection("stats")}
+        >
+          <Activity size={12} /> Models &amp; Run Stats
+        </button>
+      </div>
+
+      {section === "map" && <ArchitectureMap telemetry={telemetry} onNotify={onNotify} />}
+
+      {section === "stats" && (
+      <>
       {/* Top KPI Bar */}
       <div className="kpi-grid">
         <div className="hud-card kpi-card">
@@ -740,6 +772,8 @@ export function SwapSystemsView({
           </pre>
         )}
       </div>
+      </>
+      )}
     </div>
   );
 }

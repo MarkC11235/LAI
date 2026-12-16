@@ -145,6 +145,7 @@ export interface PeerTelemetry {
   url: string;
   up: boolean;
   loaded_models: string[];
+  cards?: Record<string, number>;
 }
 
 export interface GpuTelemetry {
@@ -167,6 +168,62 @@ export interface ServiceStatus {
   url: string;
   up: boolean;
   detail: string;
+}
+
+export interface TopologyService {
+  id: string;
+  label: string;
+  role: string;
+  layer: "frontend" | "core";
+  port: number;
+  url: string;
+  remote_url: string | null;
+  /** null until the first full service probe has run. */
+  up: boolean | null;
+  detail: string;
+  controllable: boolean;
+}
+
+export interface TopologyCard {
+  id: string;
+  capacity_gb: number | null;
+  used_gb: number;
+  model_id: string | null;
+  model_name: string | null;
+  jarvis: boolean;
+  temp_c: number | null;
+  power_w: number | null;
+}
+
+export interface TopologyNode {
+  id: string;
+  key: string;
+  label: string;
+  role: string;
+  up: boolean;
+  link: string;
+  url: string | null;
+  cpu: string | null;
+  cpu_pct: number | null;
+  ram_used_gb: number | null;
+  ram_total_gb: number | null;
+  cards: TopologyCard[];
+  extra_models?: string[];
+}
+
+export interface TopologyEdge {
+  from: string;
+  to: string;
+  label: string;
+}
+
+export interface Topology {
+  tailscale_dns: string | null;
+  clients: { id: string; label: string; detail: string };
+  services: TopologyService[];
+  nodes: TopologyNode[];
+  edges: TopologyEdge[];
+  jarvis_model: string;
 }
 
 export interface TelemetrySnapshot {

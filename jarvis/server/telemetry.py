@@ -470,6 +470,7 @@ class TelemetryCollector:
             "url": peer_url,
             "up": peer_up,
             "loaded_models": peer_loaded,
+            "cards": dict(getattr(pm, "cards", {}) or {}),
         }
         service_row = {
             "name": f"peer:{pm.key}",

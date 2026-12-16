@@ -199,7 +199,7 @@ To add another PC as a remote `llama-swap` peer (see [compute-nodes-plan.md](com
 2. Add a `Peer(...)` entry under `Settings.peers` in `models.py` pointing at the node's Tailscale URL and its `hosts/<hostname>.py` registry.
 3. Run `lai check && lai gen --dry-run && lai gen && lai restart`, then `lai smoke <peer>/<model-id>`.
 
-Models on a peer are addressed as `<peer>/<model-id>` (e.g. `hp/qwen35-9b`), and peer reachability appears in `lai ls`, `lai status`, `lai stack status`, and J.A.R.V.I.S. **Systems**.
+Models on a peer are addressed as `<peer>/<model-id>` (e.g. `hp/qwen35-9b`), and peer reachability appears in `lai ls`, `lai status`, `lai stack status`, and J.A.R.V.I.S. **Systems** (the **Architecture** map shows each node's cards, loaded models, and reachability).
 
 ## Benchmarking
 

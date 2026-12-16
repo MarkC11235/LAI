@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import secrets
+import socket
 import subprocess
 import time
 from collections.abc import AsyncIterator
@@ -30,6 +31,7 @@ from jarvis.server.opencode import OpenCodeClient, OpenCodeError
 from jarvis.server.orchestrator import MissionOrchestrator
 from jarvis.server.telemetry import TelemetryCollector, resolve_coding_model, resolve_unload_target
 from jarvis.server.tools import ToolRuntime, coding
+from jarvis.server.topology import build_topology
 from jarvis.server.voice import analyze_transcript, synthesize_speech, transcribe_audio
 from jarvis.server.watcher import CodingSessionWatcher
 from jarvis.server.worktrees import WorktreeError
@@ -498,6 +500,15 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         if not telemetry.has_cached_services():
             _schedule_telemetry_refresh()
         return snap
+
+    @app.get("/api/topology")
+    async def get_topology() -> dict[str, Any]:
+        snap = await asyncio.to_thread(telemetry.snapshot, include_services=False)
+        if not telemetry.has_cached_services():
+            _schedule_telemetry_refresh()
+        _, models = telemetry.load_registry_models()
+        jarvis_model = str(db.get_settings().get("default_model") or "")
+        return build_topology(snap, models, hostname=socket.gethostname(), jarvis_model=jarvis_model)
 
     @app.get("/api/swap/activity")
     async def get_swap_activity(limit: int = 200, model: str | None = None) -> dict[str, Any]:
