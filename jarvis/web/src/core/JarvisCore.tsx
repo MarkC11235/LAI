@@ -50,10 +50,11 @@ export function buildCoreSwarmNodes(
 
   for (const m of activeMissions) {
     for (const task of m.tasks) {
-      if (task.status !== "running" && task.status !== "waiting_permission") continue;
+      if (task.status !== "running" && task.status !== "waiting_permission" && task.status !== "waiting_input") continue;
       const target = (task.target || findModelTarget(task.model_id, models) || "SYCL1").toUpperCase();
       const hasPerm =
         task.status === "waiting_permission" ||
+        task.status === "waiting_input" ||
         Boolean(task.opencode_session_id && permSessionIds.has(task.opencode_session_id));
       const isPeer = target !== "SYCL1" && target !== "SYCL0" && target !== "ALL";
       busyLabels.add(target);

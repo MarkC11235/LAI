@@ -283,6 +283,8 @@ class OpenCodeClient:
             p for p in permissions
             if p.get("sessionID") == session_id or p.get("session_id") == session_id
         ]
+        questions = await self.list_questions(directory)
+        session_questions = [q for q in questions if q.get("sessionID") == session_id]
 
         return {
             "session": session,
@@ -290,6 +292,7 @@ class OpenCodeClient:
             "messages": messages,
             "diffs": diffs,
             "permissions": session_perms,
+            "questions": session_questions,
         }
 
     async def abort_session(self, session_id: str, directory: str | None = None) -> dict[str, Any]:
@@ -384,6 +387,62 @@ class OpenCodeClient:
                 if pid and pid not in by_id:
                     by_id[pid] = perm
         return list(by_id.values())
+
+    async def list_questions(self, directory: str | None = None) -> list[dict[str, Any]]:
+        """Pending questions from OpenCode's `question` tool (GET /question).
+
+        Each is {id, sessionID, questions: [{question, header, options: [{label,
+        description}], multiple?}], tool: {messageID, callID}}. The session stays
+        busy until the question is answered or rejected; a new prompt only queues.
+        """
+        try:
+            client = self._get_client()
+            resp = await client.get("/question", params=self._params(directory), timeout=5.0)
+            if resp.status_code == 200:
+                data = resp.json()
+                return data if isinstance(data, list) else []
+        except (httpx.HTTPError, ValueError):
+            pass
+        return []
+
+    async def list_all_questions(self, directories: list[str | None]) -> list[dict[str, Any]]:
+        """Merge pending questions across default + tracked project directories."""
+        unique_dirs = list(dict.fromkeys([None, *directories]))
+        results = await asyncio.gather(*(self.list_questions(d) for d in unique_dirs))
+        by_id: dict[str, dict[str, Any]] = {}
+        for batch in results:
+            for q in batch:
+                qid = str(q.get("id") or "")
+                if qid and qid not in by_id:
+                    by_id[qid] = q
+        return list(by_id.values())
+
+    async def reply_question(
+        self,
+        question_id: str,
+        answers: list[list[str]],
+        *,
+        directory: str | None = None,
+    ) -> dict[str, Any]:
+        """Answer a pending question: one list of chosen labels (or free text) per question."""
+        client = self._get_client()
+        resp = await client.post(
+            f"/question/{question_id}/reply",
+            params=self._params(directory),
+            json={"answers": answers},
+            timeout=10.0,
+        )
+        resp.raise_for_status()
+        return {"ok": True, "question_id": question_id, "answers": answers}
+
+    async def reject_question(self, question_id: str, *, directory: str | None = None) -> dict[str, Any]:
+        """Dismiss a pending question; the agent continues without an answer."""
+        client = self._get_client()
+        resp = await client.post(
+            f"/question/{question_id}/reject", params=self._params(directory), timeout=10.0,
+        )
+        resp.raise_for_status()
+        return {"ok": True, "question_id": question_id, "rejected": True}
 
     async def reply_permission(
         self,

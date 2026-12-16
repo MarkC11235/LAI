@@ -84,6 +84,12 @@ def describe_action(name: str, args: dict[str, Any]) -> str:
         proj = str(args.get("project") or args.get("session_id") or "latest session")
         prompt = str(args.get("prompt") or "")[:90]
         return f"Steer coding session ({proj}): {prompt}".strip(": ")
+    if name == "answer_coding_question":
+        target = str(args.get("session_id") or args.get("project") or "latest session")
+        if args.get("reject"):
+            return f"Dismiss the coding agent's question ({target})"
+        picked = "; ".join(str(a) for a in (args.get("answers") or []))[:90]
+        return f"Answer coding agent ({target}): {picked}".strip(": ")
     if name == "create_mission":
         proj = str(args.get("project") or "project")
         tasks = args.get("tasks") or []
@@ -242,6 +248,10 @@ class ToolRuntime:
                 )
             if name == "respond_coding_permission":
                 return await coding.respond_coding_permission(
+                    self.db, self.opencode, arguments, thread_id=thread_id,
+                )
+            if name == "answer_coding_question":
+                return await coding.answer_coding_question(
                     self.db, self.opencode, arguments, thread_id=thread_id,
                 )
             if name == "inspect_worktree_diff":

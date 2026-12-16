@@ -653,14 +653,15 @@ class MissionManager:
         aborted_sessions: list[str] = []
         now = time.time()
         for t in mission.get("tasks") or []:
-            if t["status"] in ("running", "waiting_permission") and t.get("opencode_session_id"):
+            holds_worker = t["status"] in ("running", "waiting_permission", "waiting_input")
+            if holds_worker and t.get("opencode_session_id"):
                 with contextlib.suppress(OpenCodeError, Exception):
                     await self.opencode.abort_session(
                         t["opencode_session_id"],
                         directory=t.get("worktree_dir") or mission["repo_dir"],
                     )
                 aborted_sessions.append(t["opencode_session_id"])
-            if t["status"] in ("queued", "running", "waiting_permission"):
+            if t["status"] in ("queued", "running", "waiting_permission", "waiting_input"):
                 self.db.update_mission_task(t["id"], status="aborted", completed_at=now)
 
         updated = self.db.update_mission(mission_id, status="aborted", completed_at=now) or mission
@@ -678,7 +679,7 @@ class MissionManager:
             sid = str(t.get("opencode_session_id") or "")
             if sid:
                 worker_sessions.append(sid)
-            if t["status"] in ("running", "waiting_permission") and sid:
+            if t["status"] in ("running", "waiting_permission", "waiting_input") and sid:
                 with contextlib.suppress(OpenCodeError, Exception):
                     await self.opencode.abort_session(
                         sid,

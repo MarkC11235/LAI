@@ -162,6 +162,47 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "answer_coding_question",
+            "description": (
+                "Answer a question a coding agent asked through its question tool (shown as "
+                "pending_questions by inspect_coding_session or list_coding_sessions, or in a "
+                "'worker asks' alert). The agent is blocked until it is answered: "
+                "send_to_coding_session cannot reach it meanwhile. Pick option labels, or give "
+                "free text; set reject=true to dismiss the question instead."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "OpenCode session ID."},
+                    "project": {
+                        "type": "string",
+                        "description": "Optional project name if session_id is omitted.",
+                    },
+                    "question_id": {
+                        "type": "string",
+                        "description": "Optional; defaults to the session's pending question.",
+                    },
+                    "answers": {
+                        "type": "array",
+                        "description": (
+                            "One answer per question, in order: an option label, free text, or a "
+                            "list of labels for a multiple-choice question."
+                        ),
+                        "items": {
+                            "anyOf": [
+                                {"type": "string"},
+                                {"type": "array", "items": {"type": "string"}},
+                            ],
+                        },
+                    },
+                    "reject": {"type": "boolean", "description": "Dismiss the question instead."},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "inspect_worktree_diff",
             "description": (
                 "Inspect an isolated coding session's git worktree: commits, uncommitted files, "

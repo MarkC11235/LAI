@@ -22,14 +22,14 @@ function workerDotClass(status: string): string {
   if (status === "running" || status === "reviewing" || status === "awaiting_user" || status === "busy") {
     return "amber";
   }
-  if (status === "failed" || status === "waiting_permission") return "crimson";
+  if (status === "failed" || status === "waiting_permission" || status === "waiting_input") return "crimson";
   return "off";
 }
 
 function workerPillClass(status: string): string {
   if (status === "done") return "emerald";
   if (status === "running" || status === "busy") return "amber";
-  if (status === "failed" || status === "waiting_permission") return "crimson";
+  if (status === "failed" || status === "waiting_permission" || status === "waiting_input") return "crimson";
   return "muted";
 }
 
@@ -118,7 +118,7 @@ export function ActiveAgentsStrip({
                     <span className="comms-chip-target">{target}</span>
                     <span>{t.role}</span>
                     <span className="comms-chip-state">
-                      {t.status === "waiting_permission" ? "approval" : t.status}
+                      {t.status === "waiting_permission" ? "approval" : t.status === "waiting_input" ? "question" : t.status}
                     </span>
                   </button>
                 );

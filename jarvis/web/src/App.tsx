@@ -383,12 +383,17 @@ export function App() {
           setFocusedCodingSessionId((prev) => (prev === deletedId ? null : prev));
         }
         void syncAgentActivity();
-      } else if (ev === "coding_session_completed" || ev === "coding_permission_needed") {
+      } else if (
+        ev === "coding_session_completed" ||
+        ev === "coding_permission_needed" ||
+        ev === "coding_question"
+      ) {
         void syncAgentActivity();
         const sid = payload.session_id ? String(payload.session_id) : "";
         const project = payload.project ? String(payload.project) : "coding session";
         const summary = payload.summary ? String(payload.summary) : "";
         const isPerm = ev === "coding_permission_needed";
+        const isQuestion = ev === "coding_question";
         const hasErrors = Boolean(payload.has_errors);
         if (sid) setFocusedCodingSessionId(sid);
 
@@ -396,19 +401,25 @@ export function App() {
         notify(
           isPerm
             ? `Permission needed in ${project}: ${String(payload.title || "approval required")}`
-            : `Coding agent finished in ${project}`,
-          isPerm || hasErrors ? "error" : "ok",
+            : isQuestion
+              ? `Agent question in ${project}: ${String(payload.question || "needs an answer")}`
+              : `Coding agent finished in ${project}`,
+          isPerm || isQuestion || hasErrors ? "error" : "ok",
         );
 
         if (mode === "vocal") {
-          voiceRef.current?.playSfx(isPerm ? "tool" : "ready");
+          voiceRef.current?.playSfx(isPerm || isQuestion ? "tool" : "ready");
           if (summary && !isStreamingRef.current) {
             voiceRef.current?.speakText(summary);
           }
           if (document.hidden && "Notification" in window && Notification.permission === "granted") {
             try {
               const n = new Notification(
-                isPerm ? `J.A.R.V.I.S. — Approval needed (${project})` : `J.A.R.V.I.S. — ${project} complete`,
+                isPerm
+                  ? `J.A.R.V.I.S. — Approval needed (${project})`
+                  : isQuestion
+                    ? `J.A.R.V.I.S. — Agent question (${project})`
+                    : `J.A.R.V.I.S. — ${project} complete`,
                 { body: summary || "Coding agent updated." },
               );
               n.onclick = () => {

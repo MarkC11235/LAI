@@ -1124,7 +1124,8 @@ class JarvisDB:
     def list_active_mission_tasks(self) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM mission_tasks WHERE status IN ('running', 'waiting_permission') "
+                "SELECT * FROM mission_tasks "
+                "WHERE status IN ('running', 'waiting_permission', 'waiting_input') "
                 "ORDER BY created_at ASC",
             ).fetchall()
             return [self._decode_mission_task(r) for r in rows]

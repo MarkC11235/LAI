@@ -409,6 +409,7 @@ export function openEventStream(
     "coding_session_opened",
     "coding_session_completed",
     "coding_permission_needed",
+    "coding_question",
     "mission_created",
     "mission_updated",
     "mission_completed",

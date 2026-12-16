@@ -29,7 +29,7 @@ interface MissionBoardProps {
 export function missionStatusTone(status: string): string {
   if (status === "completed" || status === "done") return "emerald";
   if (status === "running" || status === "reviewing" || status === "awaiting_user") return "amber";
-  if (status === "failed" || status === "waiting_permission") return "crimson";
+  if (status === "failed" || status === "waiting_permission" || status === "waiting_input") return "crimson";
   return "muted";
 }
 
@@ -284,7 +284,11 @@ export function MissionBoard({
                       className={`pill ${missionStatusTone(task.status)}`}
                       style={{ fontSize: 8.5, padding: "1px 5px" }}
                     >
-                      {task.status === "waiting_permission" ? "APPROVAL" : task.status.toUpperCase()}
+                      {task.status === "waiting_permission"
+                        ? "APPROVAL"
+                        : task.status === "waiting_input"
+                          ? "QUESTION"
+                          : task.status.toUpperCase()}
                     </span>
                   </div>
                 </div>

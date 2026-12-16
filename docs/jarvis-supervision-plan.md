@@ -1,0 +1,137 @@
+# J.A.R.V.I.S. active supervision plan
+
+Status: Phases A and C done; C verified live (2026-12-16). Follows
+[jarvis-orchestrator-plan.md](jarvis-orchestrator-plan.md).
+
+## Problem
+
+When J.A.R.V.I.S.'s model needs both cards (`glm53-flash`, `qwen38-flash-next`),
+missions run their workers on the peers (`mark-HP`, `mark-Victus`), and the
+main box sits idle. The coordinator wakes only when a worker fails or when
+every worker has finished (`MissionOrchestrator.on_session_completed`). A worker
+that finishes successfully unlocks its dependents without anyone looking at its
+work, and a worker that ends its turn with a question is counted as done.
+
+That idle time is free: the model is resident either way, and with the prefix
+cache a short coordinator turn costs well under a minute on GLM-5.3-Flash
+(15 tok/s decode, 0.22 s TTFT on a cache hit; see [findings](findings.md)).
+
+## Phase A: make the coordinator work on a slow reasoning model
+
+`_run_coordinator_llm` sent `max_tokens: 500` with a 90 s timeout, and no
+reasoning effort.
+
+- With GLM on `high`, 500 tokens can be spent entirely on reasoning, leaving
+  an empty reply and a fallback debrief.
+- A cold call (system prompt plus coordinator tool schemas) prefills at
+  ~200 tok/s before decoding, so 90 s is too short.
+- No effort meant the server default for every wakeup.
+
+Changes:
+
+- Effort per trigger: routine wakeups `low`, wakeups that need judgement
+  (`task_failed`, `all_tasks_finished`, later `task_review`) `high`. Sent through
+  `resolve_reasoning_kwargs` so each model gets its own template's values.
+- Token budget large enough for reasoning plus the reply.
+- Timeout sized for a cold prefill plus a full budget at ~12 tok/s.
+- The prompt keeps its stable parts (system prompt, tool schemas) first and the
+  mission status last, so consecutive coordinator calls reuse the prefix cache.
+- Wakeups run as background tasks (`MissionOrchestrator._spawn_wakeup`), still
+  single-flight per mission through its lock. They were awaited inside the
+  watcher's poll loop, where the old 90 s timeout bounded the stall; with
+  minutes per round, permission alerts and completion notices would have
+  stopped meanwhile. `drain()` waits for them (tests), `cancel_pending()` runs
+  at shutdown.
+
+Done (2026-12-16): `coordinator_request_options` in `orchestrator.py`
+(4096-token budget, effort per trigger), a 600 s read timeout, and background
+wakeups. Not yet verified against the live model: a real coordinator turn on
+`glm53-flash`.
+
+Open question: chat turns and coordinator turns use different tool lists, so
+on one slot they evict each other's prefix cache. Offering the coordinator the
+chat tool list (and rejecting non-coordinator calls, as it already does) would
+share the prefix. Measure before changing.
+
+## Phase B: review each task before its dependents start
+
+- A successful finish moves a task to a new `reviewing` state instead of
+  `done`, and wakes the coordinator with trigger `task_review`.
+- New coordinator tool `run_worktree_checks`: runs the project's tests and lint
+  in the task's worktree, CPU only, with a timeout. Commands detected (pytest,
+  ruff, npm test) or configured per project.
+- The coordinator reads `inspect_worktree_diff` and the check results, then
+  approves (task becomes `done`, `dispatch_ready` runs) or sends fixes back to
+  the same session with `send_to_coding_session`, or retries elsewhere.
+- Supervised mode keeps merging manual; reviews run in both modes.
+
+## Phase C: workers can ask questions
+
+Done early (2026-12-16), after a live failure: the `balance` worker on HP asked
+through OpenCode's `question` tool, its session sat `busy` for hours, and
+J.A.R.V.I.S.'s `send_to_coding_session` reply only queued behind the unanswered
+question.
+
+- OpenCode (this API generation) lists questions at `GET /question` (`{id,
+  sessionID, questions: [{question, header, options: [{label, description}],
+  multiple?}], tool}`); `POST /question/{id}/reply` takes `{"answers": [[label,
+  ...], ...]}`, one list per question; `POST /question/{id}/reject` dismisses.
+  Listing and reply are verified live (the coordinator answered the HP worker);
+  reject is not yet.
+- The watcher alerts once per question ("worker asks: ... Options: ..."), sets
+  the mission task to `waiting_input` (dependents stay locked), and wakes the
+  coordinator with trigger `worker_question` and the question in its prompt.
+- `answer_coding_question` (chat and coordinator) picks option labels, matching
+  case-insensitively or by unique prefix, or sends free text; `reject=true`
+  dismisses.
+- `send_to_coding_session` refuses a session with a pending question and points
+  at `answer_coding_question`, instead of queueing a prompt nobody reads.
+- A busy session blocked on a permission or question no longer flips its task
+  back to `running` each poll, and is never treated as finished.
+- Session lookup accepts an unambiguous shortened id (`ses_d82c26`).
+- Not done: the `QUESTION:` end-of-turn marker for agents that ask in plain
+  text instead of using the tool.
+
+## Phase D: periodic check-ins
+
+- The watcher polls every 3 s already. A cheap signal filter wakes the model
+  only on: a stall (busy, no new messages for N minutes), the same tool error
+  repeated, the same tool call looping, or elapsed time over budget; plus a
+  baseline check every 15 minutes.
+- The coordinator may do nothing, steer the worker, or abort and retry.
+- Check-ins get their own budget, separate from `coordinator_turns`, and a
+  global lock keeps one coordinator call in flight across missions (one slot).
+
+## Phase E: measure batching
+
+Measure aggregate and per-sequence decode at 1, 2 and 4 sequences with
+`llama-batched-bench`, which needs building in `~/llama.cpp-qwen4`. Estimate
+before measuring: 2 slots about 1.4-1.7x aggregate (10-12 tok/s each), 4 slots
+about 2x (6-8 tok/s each). Decode is overhead-bound (26 ms of weight reads
+against 67 ms measured), which batching amortises, but each sequence routes to
+its own 8 of 288 experts, so expert reads grow almost linearly.
+
+## Phase F: a local worker slot (only if Phase E shows a gain)
+
+- `parallel=2` with a unified KV pool and a per-slot limit; JARVIS pinned to
+  slot 0 with `id_slot`.
+- Free ~0.75 GiB of VRAM per extra 64k slot. Host RAM is already at 3-8 GiB
+  free, so this probably means a smaller context, not more experts in RAM.
+- A local `JARVIS` target in `select_target_for_task` for low and medium tasks.
+- opencode's `small_model` must not be a model that evicts GLM (titles would
+  unload it).
+
+Limits on more slots:
+
+- Memory: each 64k slot needs ~0.75 GiB of VRAM. The 128 GB RAM upgrade in
+  `TODO.md` is what makes 4+ slots possible.
+- Prefill blocks decode: the server batches all slots, so while one slot
+  prefills, each step takes ~5 s (a 1024-token ubatch at ~200 tok/s) and the
+  other slots get one token per step. Agents prefill after nearly every tool
+  call. There is no slot priority in this build.
+- Context is divided across slots unless the KV pool is unified.
+
+## Order
+
+A, then B with `run_worktree_checks`, then C, then D. E can run whenever the
+model can be spared for ~10 minutes; F depends on it.

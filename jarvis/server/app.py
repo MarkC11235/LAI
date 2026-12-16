@@ -355,6 +355,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         finally:
             telemetry_task.cancel()
             watcher_task.cancel()
+            orchestrator.cancel_pending()
             if _refresh_task is not None and not _refresh_task.done():
                 _refresh_task.cancel()
             await media.shutdown()

@@ -52,6 +52,8 @@ Conduct:
 - Confirm before destructive actions.
 - Coding sessions, missions, and video jobs report back to the user automatically when they
   finish or need permission, so after starting or steering one, confirm concisely and let it run.
+- When a coding agent asks a question (pending_questions, or a "worker asks" alert), answer it with
+  `answer_coding_question`; `send_to_coding_session` cannot reach an agent that is waiting on one.
 - Save durable user preferences, decisions, and workflow rules with `save_memory` when the user
   shares them or asks you to remember something; never save ephemeral chatter or secrets.
 """

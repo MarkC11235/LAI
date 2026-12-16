@@ -10,18 +10,36 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 from collections.abc import Callable
 from typing import Any
 
 import httpx
 
+from jarvis.server.chat import resolve_reasoning_kwargs
 from jarvis.server.config import ServerConfig
 from jarvis.server.db import JarvisDB
 from jarvis.server.missions import MissionManager
 from jarvis.server.tools import ToolRuntime
 
+logger = logging.getLogger(__name__)
+
 MAX_COORDINATOR_TOOL_ROUNDS = 4
+# Room for reasoning plus the reply. 500 tokens could all go to reasoning on a
+# thinking model (GLM-5.3-Flash on high), leaving an empty reply.
+COORDINATOR_MAX_TOKENS = 4096
+# Per request, not per round. A cold call prefills the system prompt and tool
+# schemas (~200 tok/s on GLM-5.3-Flash) before decoding a full budget at
+# ~12 tok/s, which takes minutes, not the 90 s this used to allow.
+COORDINATOR_TIMEOUT = httpx.Timeout(600.0, connect=10.0)
+# Wakeups that need judgement get high effort; everything else (later: routine
+# check-ins) gets low, so a slow model answers quickly.
+_DEEP_TRIGGERS = frozenset({"task_failed", "all_tasks_finished", "task_review", "worker_question"})
+# Task states that still hold a worker (and keep the mission from finishing).
+ACTIVE_TASK_STATUSES = ("queued", "running", "waiting_permission", "waiting_input")
+# States a busy session can sit in while blocked on the user or J.A.R.V.I.S.
+_BLOCKED_TASK_STATUSES = ("waiting_permission", "waiting_input")
 _COORDINATOR_ALLOWED_TOOLS = frozenset({
     "get_mission_status",
     "update_mission",
@@ -31,7 +49,40 @@ _COORDINATOR_ALLOWED_TOOLS = frozenset({
     "inspect_worktree_diff",
     "read_project_file",
     "inspect_project_git",
+    "answer_coding_question",
 })
+
+
+def coordinator_request_options(model_id: str, trigger: str) -> dict[str, Any]:
+    """Payload fields for one coordinator call: output budget and reasoning effort.
+
+    Effort goes through `resolve_reasoning_kwargs`, so each model gets values its
+    template accepts; models with a pinned effort suffix get none.
+    """
+    effort = "high" if trigger in _DEEP_TRIGGERS else "low"
+    kwargs, _label = resolve_reasoning_kwargs(
+        model_id, effort, chat_mode="chat", spoken=False, user_text="",
+    )
+    options: dict[str, Any] = {"max_tokens": COORDINATOR_MAX_TOKENS}
+    if kwargs:
+        options["chat_template_kwargs"] = kwargs
+    return options
+
+
+def format_question_for_prompt(question: dict[str, Any], *, session_id: str) -> str:
+    """The coordinator's view of a worker's pending question, with how to answer it."""
+    lines = [f"Pending worker question (session_id={session_id}, question_id={question.get('id', '')}):"]
+    for i, item in enumerate(question.get("questions") or [], start=1):
+        lines.append(f"  Q{i}: {item.get('question', '')}")
+        for opt in item.get("options") or []:
+            lines.append(f"    - {opt.get('label', '')}: {opt.get('description', '')}")
+    lines.append(
+        "The worker is blocked until this is answered. If the answer follows from the mission "
+        "goal, answer it with answer_coding_question (one answer per question, option labels "
+        "preferred). If it needs the user's judgement, do not answer; say what the worker is "
+        "asking in your debrief so the user can decide."
+    )
+    return "\n".join(lines)
 
 
 def _brief_snippet(text: str, limit: int = 220) -> str:
@@ -95,6 +146,7 @@ class MissionOrchestrator:
         self.tools = tools
         self.publish = publish
         self._locks: dict[str, asyncio.Lock] = {}
+        self._wakeups: set[asyncio.Task[None]] = set()
 
     def _lock_for(self, mission_id: str) -> asyncio.Lock:
         lock = self._locks.get(mission_id)
@@ -102,6 +154,47 @@ class MissionOrchestrator:
             lock = asyncio.Lock()
             self._locks[mission_id] = lock
         return lock
+
+    def _spawn_wakeup(
+        self, mission_id: str, *, trigger: str, trigger_role: str, detail: str = "",
+    ) -> None:
+        """Run a coordinator wakeup off the caller's path.
+
+        Wakeups are called from the watcher's poll loop, and one can take minutes
+        on a slow model (COORDINATOR_TIMEOUT per round). Awaiting it there would
+        stop permission alerts and completion notices for that long.
+        """
+        task = asyncio.create_task(
+            self._wake_coordinator_locked(
+                mission_id, trigger=trigger, trigger_role=trigger_role, detail=detail,
+            ),
+            name=f"coordinator-{mission_id}-{trigger}",
+        )
+        self._wakeups.add(task)
+        task.add_done_callback(self._wakeups.discard)
+
+    async def drain(self) -> None:
+        """Wait for pending coordinator wakeups, including any they start."""
+        while self._wakeups:
+            await asyncio.gather(*list(self._wakeups), return_exceptions=True)
+
+    def cancel_pending(self) -> None:
+        """Cancel pending coordinator wakeups, e.g. at server shutdown."""
+        for task in list(self._wakeups):
+            task.cancel()
+
+    async def _wake_coordinator_locked(
+        self, mission_id: str, *, trigger: str, trigger_role: str, detail: str = "",
+    ) -> None:
+        async with self._lock_for(mission_id):
+            try:
+                await self._wake_coordinator(
+                    mission_id, trigger=trigger, trigger_role=trigger_role, detail=detail,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Coordinator wakeup failed for mission %s (%s)", mission_id, trigger)
 
     def _emit(self, event: str, payload: dict[str, Any]) -> None:
         if self.publish:
@@ -115,7 +208,7 @@ class MissionOrchestrator:
 
     def on_session_resumed(self, session_id: str) -> None:
         task = self.db.get_mission_task_by_session(session_id)
-        if not task or task["status"] != "waiting_permission":
+        if not task or task["status"] not in _BLOCKED_TASK_STATUSES:
             return
         self.db.update_mission_task(task["id"], status="running")
         mission = self.db.get_mission(task["mission_id"])
@@ -132,6 +225,31 @@ class MissionOrchestrator:
             self._emit("mission_updated", {"mission": mission})
             return mission, task
         return None
+
+    def on_session_question(
+        self, session_id: str, question: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """A worker asked a question through its question tool: hold the task and wake J.A.R.V.I.S.
+
+        The task stays `waiting_input` (dependents locked) until the question is
+        answered and the session moves again (`on_session_resumed`).
+        """
+        task = self.db.get_mission_task_by_session(session_id)
+        if not task:
+            return None
+        mission = self.db.get_mission(task["mission_id"])
+        if not mission or mission["status"] in ("aborted", "completed"):
+            return None
+        self.db.update_mission_task(task["id"], status="waiting_input")
+        mission = self.db.get_mission(task["mission_id"]) or mission
+        self._emit("mission_updated", {"mission": mission})
+        self._spawn_wakeup(
+            str(mission["id"]),
+            trigger="worker_question",
+            trigger_role=str(task["role"]),
+            detail=format_question_for_prompt(question, session_id=session_id),
+        )
+        return mission, task
 
     async def on_session_completed(
         self,
@@ -169,19 +287,19 @@ class MissionOrchestrator:
             self._emit("mission_updated", {"mission": mission})
 
             tasks = mission.get("tasks") or []
-            active_tasks = [t for t in tasks if t["status"] in ("queued", "running", "waiting_permission")]
+            active_tasks = [t for t in tasks if t["status"] in ACTIVE_TASK_STATUSES]
 
-            if failed:
-                await self._wake_coordinator(mission_id, trigger="task_failed", trigger_role=task["role"])
-            elif not active_tasks:
-                await self._wake_coordinator(
-                    mission_id, trigger="all_tasks_finished", trigger_role=task["role"],
-                )
-            elif dispatched:
-                # Downstream stage started cleanly; keep working silently until done or failed
-                pass
+        # Woken outside the lock: the wakeup takes it again, so wakeups for one
+        # mission stay single-flight without holding up the watcher.
+        if failed:
+            self._spawn_wakeup(mission_id, trigger="task_failed", trigger_role=task["role"])
+        elif not active_tasks:
+            self._spawn_wakeup(mission_id, trigger="all_tasks_finished", trigger_role=task["role"])
+        elif dispatched:
+            # Downstream stage started cleanly; keep working silently until done or failed
+            pass
 
-            return True
+        return True
 
     async def _wake_coordinator(
         self,
@@ -189,6 +307,7 @@ class MissionOrchestrator:
         *,
         trigger: str,
         trigger_role: str,
+        detail: str = "",
     ) -> None:
         mission = self.db.get_mission(mission_id)
         if not mission or mission["status"] in ("aborted", "completed"):
@@ -225,12 +344,13 @@ class MissionOrchestrator:
             status_bundle=status_bundle,
             trigger=trigger,
             trigger_role=trigger_role,
+            detail=detail,
         )
 
         # Re-read after coordinator tool calls (it may have added/retried tasks or merged!)
         refreshed = self.db.get_mission(mission_id) or mission
         tasks = refreshed.get("tasks") or []
-        still_active = any(t["status"] in ("queued", "running", "waiting_permission") for t in tasks)
+        still_active = any(t["status"] in ACTIVE_TASK_STATUSES for t in tasks)
         still_failed = [t["role"] for t in tasks if t["status"] == "failed"]
 
         if still_active:
@@ -262,6 +382,7 @@ class MissionOrchestrator:
         status_bundle: dict[str, Any],
         trigger: str,
         trigger_role: str,
+        detail: str = "",
     ) -> str | None:
         settings = self.db.get_settings()
         model_id = str(settings.get("default_model") or "")
@@ -313,7 +434,8 @@ class MissionOrchestrator:
             f"Project: {mission['project']} | Mode: {mode}\n"
             f"Trigger: {trigger} (worker role: {trigger_role})\n"
             f"Workers:\n" + "\n".join(task_lines) + "\n\n"
-            f"{mode_guidance}\n"
+            + (f"{detail}\n\n" if detail else "")
+            + f"{mode_guidance}\n"
             "Finish with a crisp 1–3 sentence J.A.R.V.I.S. plain-prose debrief for the user."
         )
 
@@ -329,14 +451,16 @@ class MissionOrchestrator:
         ]
 
         try:
-            async with httpx.AsyncClient(base_url=self.config.swap_base_url, timeout=90.0) as client:
+            async with httpx.AsyncClient(
+                base_url=self.config.swap_base_url, timeout=COORDINATOR_TIMEOUT,
+            ) as client:
                 for round_idx in range(MAX_COORDINATOR_TOOL_ROUNDS + 1):
                     allow_tools = round_idx < MAX_COORDINATOR_TOOL_ROUNDS
                     payload: dict[str, Any] = {
                         "model": model_id,
                         "messages": messages,
                         "stream": False,
-                        "max_tokens": 500,
+                        **coordinator_request_options(model_id, trigger),
                     }
                     if allow_tools and coord_tools:
                         payload["tools"] = coord_tools

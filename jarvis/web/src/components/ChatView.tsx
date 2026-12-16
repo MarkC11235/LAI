@@ -425,8 +425,16 @@ export function ChatView({
 
               {msg.role === "assistant" && msg.meta?.proactive && msg.meta?.session_id && (
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                  <span className={`pill ${msg.meta.kind === "coding_permission" ? "crimson" : "amber"}`}>
-                    {msg.meta.kind === "coding_permission" ? "AGENT APPROVAL NEEDED" : "AGENT DEBRIEF"}
+                  <span
+                    className={`pill ${
+                      msg.meta.kind === "coding_permission" || msg.meta.kind === "coding_question" ? "crimson" : "amber"
+                    }`}
+                  >
+                    {msg.meta.kind === "coding_permission"
+                      ? "AGENT APPROVAL NEEDED"
+                      : msg.meta.kind === "coding_question"
+                        ? "AGENT QUESTION"
+                        : "AGENT DEBRIEF"}
                     {msg.meta.project ? ` · ${msg.meta.project}` : ""}
                   </span>
                   <button

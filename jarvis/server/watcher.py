@@ -120,6 +120,7 @@ class CodingSessionWatcher:
         self.orchestrator: Any | None = None
         self._active: dict[str, WatchedSession] = {}
         self._notified_permissions: set[str] = set()
+        self._notified_questions: set[str] = set()
         self._reconciled_startup: bool = False
         self._consecutive_errors: int = 0
 
@@ -198,6 +199,7 @@ class CodingSessionWatcher:
         ]
         statuses = await self.opencode.get_all_statuses(dirs)
         permissions = await self.opencode.list_all_permissions(dirs)
+        questions = await self.opencode.list_all_questions(dirs)
 
         # 1. Surface any new pending permission prompts immediately
         live_perm_ids: set[str] = set()
@@ -215,11 +217,31 @@ class CodingSessionWatcher:
                 await self._emit_permission(psid, perm)
         self._notified_permissions.intersection_update(live_perm_ids)
 
+        # 1b. Surface questions agents asked through their question tool. The session
+        # stays busy until one is answered, so without this it just looks slow.
+        live_question_ids: set[str] = set()
+        questions_by_sid: dict[str, list[dict[str, Any]]] = {}
+        for q in questions:
+            qid = str(q.get("id") or "")
+            qsid = str(q.get("sessionID") or "")
+            if qsid:
+                questions_by_sid.setdefault(qsid, []).append(q)
+            if not qid:
+                continue
+            live_question_ids.add(qid)
+            if qid not in self._notified_questions:
+                self._notified_questions.add(qid)
+                await self._emit_question(qsid, q)
+        self._notified_questions.intersection_update(live_question_ids)
+        blocked_sids = set(perms_by_sid) | set(questions_by_sid)
+
         # 2. Register any running/busy sessions (including ones started outside chat)
         for sid, raw_st in statuses.items():
             st_type = raw_st.get("type") if isinstance(raw_st, dict) else str(raw_st)
             if st_type not in (None, "idle"):
-                if self.orchestrator is not None:
+                # A session blocked on a permission or question still reports busy;
+                # only a busy session with neither has actually resumed.
+                if self.orchestrator is not None and sid not in blocked_sids:
                     self.orchestrator.on_session_resumed(sid)
                 if sid in self._active:
                     self._active[sid].saw_busy = True
@@ -239,7 +261,9 @@ class CodingSessionWatcher:
 
         # 2b. Reconcile any mission tasks that were left 'running' across a server restart
         if not self._reconciled_startup and self.orchestrator is not None:
-            await self._reconcile_mission_tasks(active_mission_tasks, statuses, perms_by_sid)
+            await self._reconcile_mission_tasks(
+                active_mission_tasks, statuses, {**perms_by_sid, **questions_by_sid},
+            )
             self._reconciled_startup = True
 
         # 3. Check active sessions that have transitioned back to idle
@@ -249,8 +273,8 @@ class CodingSessionWatcher:
             st_type = (raw_st.get("type") if isinstance(raw_st, dict) else str(raw_st)) if raw_st else "idle"
             if st_type != "idle":
                 continue
-            # Never declare complete while waiting on a user permission prompt
-            if perms_by_sid.get(sid):
+            # Never declare complete while waiting on a permission prompt or a question
+            if sid in blocked_sids:
                 continue
 
             if not ws.saw_busy:
@@ -274,7 +298,7 @@ class CodingSessionWatcher:
             except httpx.HTTPError:
                 continue
 
-            if detail.get("permissions"):
+            if detail.get("permissions") or detail.get("questions"):
                 continue
 
             messages = detail.get("messages") or []
@@ -339,7 +363,7 @@ class CodingSessionWatcher:
             except httpx.HTTPError:
                 continue
 
-            if detail.get("permissions"):
+            if detail.get("permissions") or detail.get("questions"):
                 self._active[sid] = ws
                 continue
             logger.info("Reconciling completed mission task %s (session %s) after restart", task["id"], sid)
@@ -464,6 +488,65 @@ class CodingSessionWatcher:
                 "project_dir": ws.project_dir,
                 "changed_files": changed_files[:20],
                 "has_errors": bool(tool_errors),
+                "summary": summary,
+                "thread_id": thread_id,
+                "notify_mode": notify_mode,
+            },
+        )
+
+    async def _emit_question(self, session_id: str, question: dict[str, Any]) -> None:
+        settings = self.db.get_settings()
+        notify_mode = str(settings.get("agent_notify_mode") or "vocal")
+        ws = self._active.get(session_id)
+        rec = self.db.get_coding_session(session_id) if session_id else None
+        pdir = (ws.project_dir if ws else "") or str((rec or {}).get("project_dir") or "")
+        project_name = Path(pdir).name if pdir else "the active coding session"
+        items = question.get("questions") or []
+        first = items[0] if items else {}
+        asked = str(first.get("question") or "a question").strip()
+        options = "; ".join(str(o.get("label") or "") for o in (first.get("options") or [])[:4])
+        more = f" (+{len(items) - 1} more)" if len(items) > 1 else ""
+        opts = f" Options: {options}." if options else ""
+        mission_ctx = (
+            self.orchestrator.on_session_question(session_id, question)
+            if self.orchestrator is not None
+            else None
+        )
+        if mission_ctx:
+            m_rec, t_rec = mission_ctx
+            tgt = t_rec.get("resolved_target") or t_rec.get("target") or ""
+            summary = (
+                f"Sir, mission '{m_rec['title']}' worker '{t_rec['role']}'"
+                f"{f' on {tgt}' if tgt else ''} asks: {asked}{more}{opts}"
+            )
+        else:
+            summary = f"Sir, the coding agent on {project_name} asks: {asked}{more}{opts}"
+
+        preferred_tid = (ws.thread_id if ws else None) or (rec.get("thread_id") if rec else None)
+        thread_id = self._resolve_target_thread(preferred_tid)
+        qid = str(question.get("id") or "")
+        if thread_id:
+            msg = self.db.add_message(
+                thread_id,
+                "assistant",
+                summary,
+                meta={
+                    "proactive": True,
+                    "kind": "coding_question",
+                    "session_id": session_id,
+                    "question_id": qid,
+                    "project": project_name,
+                },
+            )
+            self.publish("message_added", {"thread_id": thread_id, "message": msg})
+
+        self.publish(
+            "coding_question",
+            {
+                "session_id": session_id,
+                "question_id": qid,
+                "question": asked,
+                "project": project_name,
                 "summary": summary,
                 "thread_id": thread_id,
                 "notify_mode": notify_mode,

@@ -298,7 +298,7 @@ export interface WorktreeInfo {
 
 export type MissionComplexity = "high" | "medium" | "low";
 export type MissionStatus = "running" | "reviewing" | "awaiting_user" | "completed" | "failed" | "aborted";
-export type MissionTaskStatus = "queued" | "running" | "waiting_permission" | "done" | "failed" | "aborted";
+export type MissionTaskStatus = "queued" | "running" | "waiting_permission" | "waiting_input" | "done" | "failed" | "aborted";
 
 export interface MissionTask {
   id: string;

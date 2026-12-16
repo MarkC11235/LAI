@@ -293,6 +293,9 @@ def test_coding_session_watcher_emits_permission_and_completion(tmp_path: Path):
         async def list_all_permissions(self, _dirs) -> list[dict]:
             return list(self.permissions)
 
+        async def list_all_questions(self, directories: list) -> list:
+            return []
+
         async def get_session_detail(self, _sid, directory=None) -> dict:
             return dict(self.detail)
 
@@ -872,6 +875,9 @@ def test_per_machine_target_model_resolution_and_coding_dispatch(tmp_path: Path,
 
         async def ensure_running(self) -> bool:
             return True
+
+        async def list_all_questions(self, directories: list) -> list:
+            return []
 
         async def create_session(self, directory: str, title: str | None = None) -> dict:
             return {"id": f"ses_{len(self.prompts) + 1}", "title": title or "s"}
@@ -1505,6 +1511,7 @@ def test_mission_orchestrator_event_loop_autonomous_merge_and_turn_cap(tmp_path:
 
     # Mock coordinator LLM: round 1 calls merge_mission, round 2 returns final debrief
     llm_calls = 0
+    coordinator_payloads: list[dict] = []
 
     class FakeResp:
         def __init__(self, body: dict) -> None:
@@ -1517,6 +1524,7 @@ def test_mission_orchestrator_event_loop_autonomous_merge_and_turn_cap(tmp_path:
     async def fake_post(self, url: str, json: dict | None = None, **kwargs):
         nonlocal llm_calls
         llm_calls += 1
+        coordinator_payloads.append(json or {})
         if llm_calls == 1:
             return FakeResp({
                 "choices": [{
@@ -1542,8 +1550,14 @@ def test_mission_orchestrator_event_loop_autonomous_merge_and_turn_cap(tmp_path:
     import httpx
     monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
 
+    async def complete(sid: str, **kw) -> bool:
+        # Wakeups run in the background; wait for them so their effects are visible.
+        handled = await orch.on_session_completed(sid, **kw)
+        await orch.drain()
+        return handled
+
     # Stage 1 completes -> unlocks verifier WITHOUT waking coordinator LLM yet
-    handled1 = asyncio.run(orch.on_session_completed(
+    handled1 = asyncio.run(complete(
         builder["opencode_session_id"],
         last_text="Created mod.py",
         changed_files=["mod.py"],
@@ -1558,7 +1572,7 @@ def test_mission_orchestrator_event_loop_autonomous_merge_and_turn_cap(tmp_path:
     assert verifier["status"] == "running"
 
     # Stage 2 completes -> all tasks terminal -> wakes coordinator -> auto-merges -> posts debrief!
-    handled2 = asyncio.run(orch.on_session_completed(
+    handled2 = asyncio.run(complete(
         verifier["opencode_session_id"],
         last_text="All checks passed",
         changed_files=[],
@@ -1566,6 +1580,9 @@ def test_mission_orchestrator_event_loop_autonomous_merge_and_turn_cap(tmp_path:
     ))
     assert handled2 is True
     assert llm_calls == 2
+    # Every round carries the coordinator budget; the pinned -low model gets no effort kwargs.
+    assert [p.get("max_tokens") for p in coordinator_payloads] == [4096, 4096]
+    assert all("chat_template_kwargs" not in p for p in coordinator_payloads)
     assert (repo / "mod.py").read_text() == "VALUE = 42\n"
     assert not wt.exists()
 
@@ -1586,7 +1603,7 @@ def test_mission_orchestrator_event_loop_autonomous_merge_and_turn_cap(tmp_path:
     db.update_mission(m2["id"], coordinator_turns=1)
     db.update_mission_task(t2["id"], status="running", opencode_session_id="ses_cap")
     prev_calls = llm_calls
-    asyncio.run(orch.on_session_completed(
+    asyncio.run(complete(
         "ses_cap", last_text="boom", changed_files=[], tool_errors=["syntax error"],
     ))
     assert llm_calls == prev_calls  # LLM was NOT invoked past max_turns
@@ -2332,6 +2349,9 @@ def test_watcher_reconciles_completed_and_lost_mission_tasks_after_restart(tmp_p
         async def list_all_permissions(self, dirs):
             return []
 
+        async def list_all_questions(self, directories: list) -> list:
+            return []
+
         async def get_session_detail(self, sid: str, directory=None):
             if sid == "ses_lost":
                 req = httpx.Request("GET", f"http://127.0.0.1:4096/session/{sid}")
@@ -2958,3 +2978,279 @@ def test_glm53_effort_maps_onto_its_low_high_template() -> None:
     assert resolve("auto", spoken=False) == ({"reasoning_effort": "high"}, "high")
     assert resolve("auto", mode="plan") == ({"reasoning_effort": "high"}, "high")
     assert resolve("auto", text="debug the watcher") == ({"reasoning_effort": "high"}, "high")
+
+
+def test_coordinator_request_options_budget_and_effort_per_trigger() -> None:
+    from jarvis.server.orchestrator import (
+        COORDINATOR_MAX_TOKENS,
+        COORDINATOR_TIMEOUT,
+        coordinator_request_options,
+    )
+
+    # Judgement calls get high effort, in each template's own vocabulary.
+    assert coordinator_request_options("glm53-flash", "task_failed") == {
+        "max_tokens": COORDINATOR_MAX_TOKENS,
+        "chat_template_kwargs": {"reasoning_effort": "high"},
+    }
+    assert coordinator_request_options("qwen38-flash-next", "all_tasks_finished")[
+        "chat_template_kwargs"
+    ] == {"enable_thinking": True, "reasoning_effort": "xhigh"}
+    # Anything else is routine and stays low.
+    assert coordinator_request_options("glm53-flash", "progress_check")[
+        "chat_template_kwargs"
+    ] == {"reasoning_effort": "low"}
+    assert coordinator_request_options("qwen4-35b-c1", "progress_check")[
+        "chat_template_kwargs"
+    ] == {"reasoning_effort": "low"}
+    # A pinned-effort entry gets no kwargs, but still the full budget.
+    assert coordinator_request_options("qwen4-35b-c0-low", "task_failed") == {
+        "max_tokens": COORDINATOR_MAX_TOKENS,
+    }
+    # Enough to reason before replying, and time for a cold prefill on a slow model.
+    assert COORDINATOR_MAX_TOKENS >= 2048
+    assert COORDINATOR_TIMEOUT.read is not None and COORDINATOR_TIMEOUT.read >= 300
+
+
+def test_coordinator_wakeup_does_not_block_the_caller(monkeypatch) -> None:
+    import asyncio
+
+    from jarvis.server.orchestrator import MissionOrchestrator
+
+    class FakeDB:
+        def get_mission_task_by_session(self, sid: str) -> dict:
+            return {"id": "t1", "mission_id": "m1", "role": "solo"}
+
+        def get_mission(self, mid: str) -> dict:
+            return {"id": mid, "status": "running", "tasks": [{"role": "solo", "status": "failed"}]}
+
+        def update_mission_task(self, *a, **kw) -> None:
+            pass
+
+    class FakeMissions:
+        async def dispatch_ready(self, mid: str) -> list:
+            return []
+
+    orch = MissionOrchestrator(
+        config=None, db=FakeDB(), missions=FakeMissions(), tools=None,  # type: ignore[arg-type]
+    )
+    release = asyncio.Event()
+    woke: list[str] = []
+
+    async def slow_wake(mission_id: str, *, trigger: str, trigger_role: str, detail: str = "") -> None:
+        await release.wait()  # stands in for minutes of a slow coordinator model
+        woke.append(trigger)
+
+    monkeypatch.setattr(orch, "_wake_coordinator", slow_wake)
+
+    async def run() -> None:
+        handled = await asyncio.wait_for(
+            orch.on_session_completed("ses_x", last_text="", changed_files=[], tool_errors=["boom"]),
+            timeout=1.0,
+        )
+        assert handled is True
+        assert woke == []  # returned while the wakeup is still running
+        release.set()
+        await orch.drain()
+        assert woke == ["task_failed"]
+
+    asyncio.run(run())
+
+
+_BALANCE_SID = "ses_d82c26094ffeHPn7c793EaJefE"
+_BALANCE_QUESTION = {
+    "id": "que_27d4f3730001GirCcAaSOSAFGV",
+    "sessionID": _BALANCE_SID,
+    "questions": [{
+        "question": "test.sh is green (7/7) with two bug fixes uncommitted. How should I proceed?",
+        "header": "Next step",
+        "options": [
+            {"label": "Commit bug fixes, done (Recommended)", "description": "Commit and finish."},
+            {"label": "Tune surges first, then commit", "description": "Edit ELITES first."},
+            {"label": "More balance tuning", "description": "Give targets."},
+        ],
+    }],
+    "tool": {"messageID": "msg_1", "callID": "call_1"},
+}
+
+
+class _QuestionOpenCode:
+    """OpenCode stand-in with one session blocked on its question tool."""
+
+    def __init__(self) -> None:
+        self.questions: list[dict] = [dict(_BALANCE_QUESTION)]
+        self.replies: list[tuple[str, list]] = []
+        self.rejected: list[str] = []
+        self.prompts: list[str] = []
+
+    async def ensure_running(self) -> bool:
+        return True
+
+    async def list_all_questions(self, directories: list) -> list:
+        return list(self.questions)
+
+    async def reply_question(self, qid: str, answers: list, *, directory=None) -> dict:
+        self.replies.append((qid, answers))
+        return {"ok": True, "question_id": qid, "answers": answers}
+
+    async def reject_question(self, qid: str, *, directory=None) -> dict:
+        self.rejected.append(qid)
+        return {"ok": True, "question_id": qid, "rejected": True}
+
+    async def get_session_detail(self, sid: str, directory=None) -> dict:
+        return {"messages": []}
+
+    async def send_prompt(self, sid: str, prompt: str, *, directory=None, model_id=None, async_mode=True):
+        self.prompts.append(prompt)
+        return {"accepted": True}
+
+
+def test_send_to_a_session_blocked_on_a_question_is_refused(tmp_path: Path) -> None:
+    import asyncio
+
+    from jarvis.server.tools import coding
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    db.upsert_coding_session(
+        opencode_session_id=_BALANCE_SID, title="[balance] Tuning pass",
+        project_dir=str(tmp_path / "balance-ad7271"), model_id="hp/qwen4-35b",
+    )
+    oc = _QuestionOpenCode()
+
+    # The shortened id JARVIS used resolves, and the send is refused instead of queued.
+    res = asyncio.run(coding.send_to_coding_session(
+        db, oc, {"session_id": "ses_d82c26", "prompt": "Commit and finish."},  # type: ignore[arg-type]
+    ))
+    assert res["ok"] is False and res["session_id"] == _BALANCE_SID
+    assert "answer_coding_question" in res["error"]
+    assert res["pending_questions"][0]["question_id"] == _BALANCE_QUESTION["id"]
+    assert oc.prompts == []
+
+    # Once the question is gone, the same send goes through.
+    oc.questions = []
+    res = asyncio.run(coding.send_to_coding_session(
+        db, oc, {"session_id": _BALANCE_SID, "prompt": "Commit and finish."},  # type: ignore[arg-type]
+    ))
+    assert res["ok"] is True and oc.prompts == ["Commit and finish."]
+
+
+def test_answer_coding_question_matches_labels_and_validates(tmp_path: Path) -> None:
+    import asyncio
+
+    from jarvis.server.tools import coding
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    db.upsert_coding_session(
+        opencode_session_id=_BALANCE_SID, title="[balance] Tuning pass",
+        project_dir=str(tmp_path / "balance-ad7271"), model_id="hp/qwen4-35b",
+    )
+    oc = _QuestionOpenCode()
+
+    def answer(**args):
+        return asyncio.run(coding.answer_coding_question(
+            db, oc, {"session_id": _BALANCE_SID, **args},  # type: ignore[arg-type]
+        ))
+
+    # A label without its '(Recommended)' suffix still selects the option.
+    res = answer(answers=["Commit bug fixes, done"])
+    assert res["ok"] is True
+    assert oc.replies[-1] == (_BALANCE_QUESTION["id"], [["Commit bug fixes, done (Recommended)"]])
+    # Free text goes through as the answer.
+    answer(answers=["Commit, and list the surge dips as a follow-up"])
+    assert oc.replies[-1][1] == [["Commit, and list the surge dips as a follow-up"]]
+    # One answer per question.
+    res = answer(answers=["a", "b"])
+    assert res["ok"] is False and "1 question" in res["error"]
+    res = answer()
+    assert res["ok"] is False and res["pending_question"]["questions"][0]["header"] == "Next step"
+    # Dismissing.
+    answer(reject=True)
+    assert oc.rejected == [_BALANCE_QUESTION["id"]]
+    # Nothing pending.
+    oc.questions = []
+    res = answer(answers=["x"])
+    assert res["ok"] is False and "No pending question" in res["error"]
+
+
+def test_watcher_holds_a_mission_task_while_its_worker_asks(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    from jarvis.server.orchestrator import MissionOrchestrator
+    from jarvis.server.watcher import CodingSessionWatcher
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    thread = db.create_thread("Swarm")
+    mission = db.create_mission(
+        title="Night Shift", goal="Balance pass", project="Monster Survival",
+        repo_dir=str(tmp_path), mode="autonomous", thread_id=thread["id"],
+    )
+    task = db.add_mission_task(
+        mission_id=mission["id"], role="balance", title="Balance", prompt="Tune", use_worktree=False,
+    )
+    db.update_mission_task(
+        task["id"], status="running", opencode_session_id=_BALANCE_SID, resolved_target="HP",
+    )
+
+    class WatchOpenCode(_QuestionOpenCode):
+        def __init__(self) -> None:
+            super().__init__()
+            self.statuses: dict = {_BALANCE_SID: {"type": "busy"}}
+
+        async def healthy(self) -> bool:
+            return True
+
+        async def get_all_statuses(self, _dirs) -> dict:
+            return dict(self.statuses)
+
+        async def list_all_permissions(self, _dirs) -> list:
+            return []
+
+    class FakeTelemetry:
+        def snapshot(self, *, include_services: bool = False) -> dict:
+            return {"loaded_models": []}
+
+    oc = WatchOpenCode()
+    events: list[tuple[str, dict]] = []
+    orch = MissionOrchestrator(config=None, db=db, missions=None, tools=None)  # type: ignore[arg-type]
+    wakes: list[tuple[str, str]] = []
+
+    async def record_wake(mission_id: str, *, trigger: str, trigger_role: str, detail: str = "") -> None:
+        wakes.append((trigger, detail))
+
+    monkeypatch.setattr(orch, "_wake_coordinator", record_wake)
+
+    async def no_dispatch(*_a, **_kw) -> list:
+        return []
+
+    watcher = CodingSessionWatcher(
+        config=None, db=db, opencode=oc, telemetry=FakeTelemetry(),  # type: ignore[arg-type]
+        publish=lambda ev, data: events.append((ev, data)),
+    )
+    watcher.orchestrator = orch
+    monkeypatch.setattr(orch, "missions", type("M", (), {"dispatch_ready": staticmethod(no_dispatch)})())
+
+    def status() -> str:
+        return next(t["status"] for t in (db.get_mission(mission["id"]) or {})["tasks"])
+
+    async def scenario() -> None:
+        # The worker asks: one alert, the task is held, the coordinator is woken with the question.
+        await watcher.poll_once()
+        await orch.drain()
+        alerts = [d for ev, d in events if ev == "coding_question"]
+        assert len(alerts) == 1 and "worker 'balance' on HP asks" in alerts[0]["summary"]
+        assert "Commit bug fixes, done (Recommended)" in alerts[0]["summary"]
+        assert status() == "waiting_input"
+        assert wakes and wakes[0][0] == "worker_question"
+        assert _BALANCE_QUESTION["id"] in wakes[0][1] and "answer_coding_question" in wakes[0][1]
+
+        # Still busy and still asking: no second alert, and busy doesn't flip it back to running.
+        await watcher.poll_once()
+        assert len([1 for ev, _ in events if ev == "coding_question"]) == 1
+        assert status() == "waiting_input"
+
+        # Answered: the session keeps working, so the task is running again.
+        oc.questions = []
+        await watcher.poll_once()
+        assert status() == "running"
+
+    asyncio.run(scenario())
+    assert any(m["meta"].get("kind") == "coding_question" for m in db.list_messages(thread["id"]))
