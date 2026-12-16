@@ -19,6 +19,7 @@ import type {
   SwapActivityResponse,
   TelemetrySnapshot,
   Topology,
+  TopologyTraffic,
   Thread,
   TodoItem,
   WorktreeInfo,
@@ -92,6 +93,7 @@ export const api = {
 
   getTelemetry: () => req<TelemetrySnapshot>("/api/telemetry"),
   getTopology: () => req<Topology>("/api/topology"),
+  getTopologyTraffic: () => req<TopologyTraffic>("/api/topology/traffic"),
   getSwapActivity: (limit = 200, model?: string) =>
     req<SwapActivityResponse>(
       `/api/swap/activity?limit=${limit}${model ? `&model=${encodeURIComponent(model)}` : ""}`,

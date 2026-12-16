@@ -17,6 +17,7 @@ from jarvis.server.config import ServerConfig
 from jarvis.server.db import JarvisDB
 from jarvis.server.telemetry import TelemetryCollector
 from jarvis.server.tools import ToolRuntime, describe_action, is_read_only_tool
+from jarvis.server.traffic import LLM_INFLIGHT
 
 logger = logging.getLogger("jarvis.chat")
 
@@ -476,7 +477,10 @@ async def stream_chat_turn(
                 first_token_at: float | None = None
                 round_tokens = 0
 
-                async with client.stream("POST", "/v1/chat/completions", json=payload) as resp:
+                async with (
+                    LLM_INFLIGHT.track_async(chosen_model),
+                    client.stream("POST", "/v1/chat/completions", json=payload) as resp,
+                ):
                     if resp.status_code != 200:
                         err_body = (await resp.aread()).decode("utf-8", "replace")[:400]
                         yield _sse("error", {"message": f"llama-swap HTTP {resp.status_code}: {err_body}"})

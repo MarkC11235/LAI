@@ -3565,3 +3565,68 @@ def test_build_topology_places_models_and_status() -> None:
     # Before the first full probe, status is unknown rather than down.
     early = build_topology({**snapshot, "services": []}, models, hostname="x")
     assert {s["id"]: s["up"] for s in early["services"]}["searxng"] is None
+
+
+def test_traffic_from_slots_activity_and_jarvis_calls(monkeypatch) -> None:
+    import asyncio
+    import json as _json
+    from datetime import UTC, datetime
+
+    from jarvis.server import traffic as tr
+    from lai.proxy import Proxy, Response
+
+    now = datetime(2026, 12, 16, 7, 40, tzinfo=UTC).timestamp()
+
+    def iso(seconds_ago: float) -> str:
+        return datetime.fromtimestamp(now - seconds_ago, tz=UTC).astimezone().isoformat()
+
+    def rec(model: str, ago: float, out: int, tps: float) -> dict:
+        return {"timestamp": iso(ago), "model": model,
+                "tokens": {"output_tokens": out, "tokens_per_second": tps}}
+
+    def fake_request(self, path: str, *, method: str = "GET", body=None, timeout: float = 30):
+        local = "127.0.0.1" in self.base_url
+        if path == "/running":
+            names = ["glm53-flash", "z-image"] if local else ["qwen4-35b"]
+            run = [{"model": n, "state": "ready"} for n in names]
+            return Response(200, _json.dumps({"running": run}))
+        if path == "/upstream/glm53-flash/slots":
+            return Response(200, '[{"id": 0, "is_processing": false}]')
+        if path == "/upstream/qwen4-35b/slots":
+            return Response(200, '[{"id": 0, "is_processing": true}, {"id": 1, "is_processing": false}]')
+        if path == "/api/metrics/activity" and local:
+            return Response(200, _json.dumps({"data": [
+                rec("hp/qwen4-35b", 5, 700, 38.9),
+                rec("hp/qwen4-35b", 30, 600, 40.2),
+                rec("glm53-flash", 20, 300, 15.1),
+                rec("glm53-flash", 600, 9999, 99.0),  # outside the window
+            ]}))
+        return Response(404, "404 page not found")  # z-image (sd.cpp) has no /slots
+
+    monkeypatch.setattr(Proxy, "request", fake_request)
+    monkeypatch.setattr(tr.time, "time", lambda: now)
+    mon = tr.TrafficMonitor("http://127.0.0.1:9090", lambda: [("hp", "https://mark-hp:9443")])
+
+    async def coordinator_call() -> dict:
+        with tr.LLM_INFLIGHT.track("glm53-flash"):
+            return mon._collect()
+
+    t = asyncio.run(coordinator_call())
+    assert t["models"]["hp/qwen4-35b"] == {"processing": 1, "slots": 2, "state": "ready", "node": "node:hp"}
+    assert t["models"]["glm53-flash"]["processing"] == 0
+    assert t["models"]["z-image"]["processing"] is None  # unknown, not idle
+    assert t["nodes"]["node:hp"]["processing"] is True and t["nodes"]["node:local"]["processing"] is False
+    assert t["nodes"]["node:hp"]["recent"] == {
+        "requests": 2, "output_tokens": 1300, "last_tps": 38.9, "last_model": "hp/qwen4-35b",
+    }
+    assert t["nodes"]["node:local"]["recent"]["requests"] == 1
+    assert t["jarvis_inflight"] == 1 and t["jarvis_models"] == ["glm53-flash"]
+    # The counter drops back when the call ends, even if it raised.
+    try:
+        with tr.LLM_INFLIGHT.track("glm53-flash"):
+            raise RuntimeError("boom")
+    except RuntimeError:
+        pass
+    assert tr.LLM_INFLIGHT.snapshot() == {}
+    # A model whose prefix isn't a peer key stays on the main node.
+    assert tr.node_for_model("unsloth/foo", {"hp"}) == "node:local"

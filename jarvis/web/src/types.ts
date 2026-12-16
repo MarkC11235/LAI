@@ -220,6 +220,29 @@ export interface TopologyEdge {
   label: string;
 }
 
+export interface TrafficModel {
+  /** Slots generating now; null when the engine has no /slots (vLLM, sd.cpp). */
+  processing: number | null;
+  slots: number | null;
+  state: string;
+  node: string;
+}
+
+export interface TrafficNode {
+  processing: boolean;
+  models: string[];
+  recent?: { requests: number; output_tokens: number; last_tps: number | null; last_model: string | null };
+}
+
+export interface TopologyTraffic {
+  ts: number;
+  window_s: number;
+  models: Record<string, TrafficModel>;
+  nodes: Record<string, TrafficNode>;
+  jarvis_inflight: number;
+  jarvis_models: string[];
+}
+
 export interface Topology {
   tailscale_dns: string | null;
   clients: { id: string; label: string; detail: string };

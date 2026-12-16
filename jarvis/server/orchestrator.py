@@ -22,6 +22,7 @@ from jarvis.server.config import ServerConfig
 from jarvis.server.db import JarvisDB
 from jarvis.server.missions import MissionManager
 from jarvis.server.tools import ToolRuntime
+from jarvis.server.traffic import LLM_INFLIGHT
 
 logger = logging.getLogger(__name__)
 
@@ -566,7 +567,8 @@ class MissionOrchestrator:
                         payload["tools"] = coord_tools
                         payload["tool_choice"] = "auto"
 
-                    resp = await client.post("/v1/chat/completions", json=payload)
+                    with LLM_INFLIGHT.track(model_id):
+                        resp = await client.post("/v1/chat/completions", json=payload)
                     if resp.status_code != 200:
                         return None
                     data = resp.json()

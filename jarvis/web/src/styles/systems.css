@@ -368,3 +368,29 @@
 
 .arch-mono .arch-warn, .arch-warn { fill: var(--amber); }
 .arch-mono .arch-warn.hot, .arch-warn.hot { fill: var(--crimson); }
+
+/* Traffic: moving dashes along an edge while a request is in progress. */
+.arch-flow {
+  fill: none;
+  stroke: var(--amber);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-dasharray: 4 12;
+  animation: arch-flow 0.9s linear infinite;
+  pointer-events: none;
+}
+.arch-edge.flowing path:first-child { stroke: rgba(245, 166, 35, 0.55); opacity: 0.9; }
+.arch-edge.recent path:first-child { stroke: var(--cyan); opacity: 0.75; }
+.arch-edge.dim .arch-flow { opacity: 0.25; }
+.arch-edge-label.flowing { fill: var(--amber); }
+
+.arch-gen-dot { fill: var(--amber); animation: arch-blink 1s ease-in-out infinite; }
+
+@keyframes arch-flow {
+  to { stroke-dashoffset: -16; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arch-flow, .arch-gen-dot, .arch-agent circle { animation: none; }
+  .arch-flow { stroke-dasharray: none; opacity: 0.8; }
+}

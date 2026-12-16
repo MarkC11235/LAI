@@ -32,10 +32,11 @@ from jarvis.server.orchestrator import MissionOrchestrator
 from jarvis.server.telemetry import TelemetryCollector, resolve_coding_model, resolve_unload_target
 from jarvis.server.tools import ToolRuntime, coding
 from jarvis.server.topology import build_topology
+from jarvis.server.traffic import TrafficMonitor
 from jarvis.server.voice import analyze_transcript, synthesize_speech, transcribe_audio
 from jarvis.server.watcher import CodingSessionWatcher
 from jarvis.server.worktrees import WorktreeError
-from lai import paths, stack
+from lai import paths, registry, stack
 from lai.proxy import Proxy
 
 AUTH_COOKIE = "jarvis_token"
@@ -266,6 +267,21 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     cfg = config or load_config()
     db = JarvisDB(cfg.db_path)
     telemetry = TelemetryCollector(cfg.swap_base_url, jarvis_port=cfg.port)
+
+    peer_cache: dict[str, Any] = {"at": 0.0, "peers": []}
+
+    def _peer_urls() -> list[tuple[str, str]]:
+        # The registry rarely changes; re-read it at most every 30 s, not on every poll.
+        if time.monotonic() - peer_cache["at"] > 30:
+            try:
+                peers = registry.load(paths.registry_file()).peers
+                peer_cache["peers"] = [(pm.key, pm.peer.url) for pm in peers]
+            except Exception:
+                logger.debug("traffic: registry load failed", exc_info=True)
+            peer_cache["at"] = time.monotonic()
+        return peer_cache["peers"]
+
+    traffic = TrafficMonitor(cfg.swap_base_url, _peer_urls)
     opencode = OpenCodeClient(cfg.opencode_url, cfg.opencode_password_file)
     hub = EventHub()
     watcher = CodingSessionWatcher(
@@ -509,6 +525,10 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         _, models = telemetry.load_registry_models()
         jarvis_model = str(db.get_settings().get("default_model") or "")
         return build_topology(snap, models, hostname=socket.gethostname(), jarvis_model=jarvis_model)
+
+    @app.get("/api/topology/traffic")
+    async def get_topology_traffic() -> dict[str, Any]:
+        return await asyncio.to_thread(traffic.get)
 
     @app.get("/api/swap/activity")
     async def get_swap_activity(limit: int = 200, model: str | None = None) -> dict[str, Any]:

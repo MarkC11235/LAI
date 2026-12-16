@@ -10,6 +10,7 @@ import type {
   Topology,
   TopologyNode,
   TopologyService,
+  TopologyTraffic,
 } from "../types";
 import { type AgentBadge, agentsByNode, BADGE_STATE_LABEL } from "../utils/topologyAgents";
 
@@ -47,6 +48,7 @@ const SVC_GAP = 12;
 const NODE_GAP = 14;
 const CARD_ROW = 30;
 const REFRESH_MIN_MS = 4000;
+const TRAFFIC_POLL_MS = 2000;
 
 function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
@@ -175,6 +177,7 @@ export function ArchitectureMap({
   const [selected, setSelected] = useState<string | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [traffic, setTraffic] = useState<TopologyTraffic | null>(null);
   const lastFetch = useRef(0);
   const agents = useMemo(
     () => (topo ? agentsByNode(topo, missions, sessions, permissions, models) : NO_AGENT_MAP),
@@ -201,6 +204,29 @@ export function ArchitectureMap({
   useEffect(() => {
     void load(false);
   }, [load, telemetry?.ts]);
+  // Live traffic: poll only while this map is mounted and the page is visible.
+  useEffect(() => {
+    let stopped = false;
+    let busy = false;
+    const poll = async () => {
+      if (busy || document.visibilityState !== "visible") return;
+      busy = true;
+      try {
+        const t = await api.getTopologyTraffic();
+        if (!stopped) setTraffic(t);
+      } catch {
+        if (!stopped) setTraffic(null);
+      } finally {
+        busy = false;
+      }
+    };
+    void poll();
+    const t = window.setInterval(() => void poll(), TRAFFIC_POLL_MS);
+    return () => {
+      stopped = true;
+      clearInterval(t);
+    };
+  }, []);
   useEffect(() => {
     void load(true);
     const t = window.setInterval(() => void load(false), 15000);
@@ -242,6 +268,7 @@ export function ArchitectureMap({
   const nodes = new Map(topo.nodes.map((n) => [n.id, n]));
   const upCount = topo.services.filter((s) => s.up).length;
   const nodesUp = topo.nodes.filter((n) => n.up).length;
+  const generating = traffic ? Object.values(traffic.models).filter((m) => (m.processing ?? 0) > 0).length : 0;
 
 
   return (
@@ -257,6 +284,15 @@ export function ArchitectureMap({
           <span className={`pill ${nodesUp === topo.nodes.length ? "emerald" : "muted"}`} style={{ fontSize: 10 }}>
             {nodesUp}/{topo.nodes.length} NODES
           </span>
+          {traffic && (
+            <span
+              className={`pill ${generating > 0 ? "amber" : "muted"}`}
+              style={{ fontSize: 10 }}
+              title="Models generating right now (from llama.cpp /slots)"
+            >
+              {generating > 0 ? `${generating} GENERATING` : "IDLE"}
+            </span>
+          )}
           <button type="button" className="btn ghost sm" onClick={() => void load(true)} title="Refresh map">
             <RefreshCw size={12} />
           </button>
@@ -273,6 +309,7 @@ export function ArchitectureMap({
           onHover={setHovered}
           agents={agents}
           onAgent={onInspectSession}
+          traffic={traffic}
         />
       </div>
 
@@ -280,7 +317,7 @@ export function ArchitectureMap({
         <span><i style={{ background: "var(--emerald)" }} /> up</span>
         <span><i style={{ background: "var(--crimson)" }} /> down</span>
         <span><i style={{ background: "var(--cyan)" }} /> ◆ J.A.R.V.I.S.&apos;s model</span>
-        <span>Click a box for details and controls. Dashed lines: one end is down.</span>
+        <span>Moving dashes: a request in progress. Dashed lines: one end is down. Click a box for details.</span>
       </div>
 
       {selected && (
@@ -299,6 +336,59 @@ export function ArchitectureMap({
   );
 }
 
+interface Flow {
+  /** A request is in progress on this edge right now. */
+  active: boolean;
+  label?: string;
+  title?: string;
+}
+
+/**
+ * Which edges carry traffic. llama-swap → node: a model there is generating (or
+ * finished requests in the last minute). J.A.R.V.I.S. → llama-swap: its own calls.
+ * OpenCode → llama-swap: a coding agent is running. Other callers can't be told
+ * apart, since llama-swap doesn't log who sent a request.
+ */
+function activeFlows(
+  topo: Topology,
+  traffic: TopologyTraffic | null,
+  agents: Map<string, AgentBadge[]>,
+): Map<string, Flow> {
+  const flows = new Map<string, Flow>();
+  if (!traffic) return flows;
+  for (const n of topo.nodes) {
+    const t = traffic.nodes[n.id];
+    if (!t) continue;
+    const r = t.recent;
+    if (t.processing) {
+      const busy = t.models.filter((m) => (traffic.models[m]?.processing ?? 0) > 0);
+      flows.set(`llama-swap>${n.id}`, {
+        active: true,
+        // The gap between columns fits ~12 characters.
+        label: r?.last_tps ? `▶ ${Math.round(r.last_tps)} tok/s` : "▶ generating",
+        title: `Generating: ${busy.join(", ")}${r?.last_tps ? ` (last request ${r.last_tps} tok/s)` : ""}`,
+      });
+    } else if (r && r.requests > 0) {
+      flows.set(`llama-swap>${n.id}`, {
+        active: false,
+        label: `${r.requests} req/min`,
+        title: `${r.requests} requests, ${r.output_tokens} output tokens in the last ${traffic.window_s}s`,
+      });
+    }
+  }
+  if (traffic.jarvis_inflight > 0) {
+    flows.set("jarvis>llama-swap", {
+      active: true,
+      title: `J.A.R.V.I.S. calling ${traffic.jarvis_models.join(", ")}`,
+    });
+  }
+  const coding = [...agents.values()].flat().filter((a) => a.state === "running");
+  if (coding.length > 0) {
+    flows.set("opencode>llama-swap", { active: true, title: `${coding.length} coding agent(s) running` });
+  }
+  return flows;
+}
+
 interface ArchitectureDiagramProps {
   topo: Topology;
   selected?: string | null;
@@ -309,6 +399,8 @@ interface ArchitectureDiagramProps {
   /** Live coding agents per node id (see utils/topologyAgents). */
   agents?: Map<string, AgentBadge[]>;
   onAgent?: (sessionId: string) => void;
+  /** Live request traffic (see jarvis/server/traffic.py); null hides pulses. */
+  traffic?: TopologyTraffic | null;
 }
 
 const NO_AGENT_MAP = new Map<string, AgentBadge[]>();
@@ -323,10 +415,12 @@ export function ArchitectureDiagram({
   onHover,
   agents = NO_AGENT_MAP,
   onAgent,
+  traffic = null,
 }: ArchitectureDiagramProps) {
   const geo = useMemo(() => layout(topo, agents), [topo, agents]);
   const ports = useMemo(() => edgePorts(topo, geo.boxes), [topo, geo]);
   const focus = hovered ?? selected;
+  const flows = useMemo(() => activeFlows(topo, traffic, agents), [topo, traffic, agents]);
   const upOf = (id: string): boolean | null => geo.boxes.get(id)?.up ?? null;
   const boxProps = (id: string, label: string) => ({
     role: "button",
@@ -391,15 +485,23 @@ export function ArchitectureDiagram({
           lx = mx;
           ly = (p.y1 + p.y2) / 2 - 4;
         }
-        const showLabel = hot || e.from === topo.clients.id || e.from === "llama-swap" && e.to.startsWith("node:");
+        const flow = flows.get(`${e.from}>${e.to}`);
+        const toNode = e.from === "llama-swap" && e.to.startsWith("node:");
+        const showLabel = hot || e.from === topo.clients.id || toNode || Boolean(flow?.label);
         return (
-          <g key={`${e.from}-${e.to}`} className={`arch-edge ${live ? "live" : "dead"} ${hot ? "hot" : ""} ${dim ? "dim" : ""}`}>
+          <g
+            key={`${e.from}-${e.to}`}
+            className={`arch-edge ${live ? "live" : "dead"} ${hot ? "hot" : ""} ${dim ? "dim" : ""} ${
+              flow ? (flow.active ? "flowing" : "recent") : ""
+            }`}
+          >
             <path d={d} markerEnd="url(#arch-arrow)">
-              <title>{`${e.from} → ${e.to}: ${e.label}`}</title>
+              <title>{`${e.from} → ${e.to}: ${e.label}${flow?.title ? `\n${flow.title}` : ""}`}</title>
             </path>
+            {flow?.active && <path d={d} className="arch-flow" />}
             {showLabel && (
-              <text x={lx} y={ly} textAnchor="middle" className="arch-edge-label">
-                {e.label}
+              <text x={lx} y={ly} textAnchor="middle" className={`arch-edge-label ${flow?.active ? "flowing" : ""}`}>
+                {flow?.label ?? e.label}
               </text>
             )}
           </g>
@@ -501,8 +603,13 @@ export function ArchitectureDiagram({
                   </text>
                   <text x={barX + barW + 64} y={rowY + 15} className={`arch-model ${c.model_id ? "" : "idle"}`}>
                     {c.jarvis ? "◆ " : ""}
-                    {clip(c.model_id ?? "idle", 22)}
+                    {clip(c.model_id ?? "idle", 20)}
                   </text>
+                  {c.model_id && (traffic?.models[c.model_id]?.processing ?? 0) > 0 && (
+                    <circle cx={b.x + b.w - 14} cy={rowY + 11} r={4} className="arch-gen-dot">
+                      <title>Generating now</title>
+                    </circle>
+                  )}
                 </g>
               );
             })}
