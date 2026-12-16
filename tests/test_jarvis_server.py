@@ -3694,3 +3694,113 @@ def test_jarvis_model_is_lent_to_one_agent_when_he_is_idle() -> None:
     # Asking for it by name works even while he's active.
     assert select_target_for_task("low", "JARVIS", effective_targets=eff, models=m,
                                   online_peers={}, busy_targets=set()) == "JARVIS"
+
+
+def test_tool_call_missing_arguments_is_returned_to_the_model_not_queued(tmp_path: Path, monkeypatch) -> None:
+    """Seen 2026-12-16: an approval card for open_coding_session had no task, so it failed after
+    the user approved it. Now the model hears about it in the same turn and can retry."""
+    import asyncio
+    import json as _json
+
+    from jarvis.server import chat
+    from jarvis.server.opencode import OpenCodeClient
+    from jarvis.server.tools import ToolRuntime, check_arguments, normalize_arguments
+
+    # Unit level: aliases map onto the schema name; missing values are named.
+    assert normalize_arguments("open_coding_session", {"project": "X", "prompt": "Fix it"}) == {
+        "project": "X", "task": "Fix it",
+    }
+    problem = check_arguments("open_coding_session", {"project": "Monster Survival", "task": "  "})
+    assert problem and "`task`" in problem and "got: project, task" in problem
+    assert check_arguments("open_coding_session", {"project": "X", "task": "Fix it"}) is None
+    assert check_arguments("some_mcpo_tool", {}) is None
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    thread = db.create_thread("Args", mode="act")
+    cfg = ServerConfig(
+        host="127.0.0.1", port=3100, db_path=tmp_path / "jarvis.db", secret_file=tmp_path / "s",
+        opencode_password_file=tmp_path / "p", swap_base_url="http://127.0.0.1:9090",
+        speaches_url="http://127.0.0.1:8001", jarvis_tts_url="http://127.0.0.1:8003",
+        chatterbox_url="http://127.0.0.1:8004", mcpo_url="http://127.0.0.1:8002",
+        searxng_url="http://127.0.0.1:8888", opencode_url="http://127.0.0.1:4096",
+        ldr_url="http://127.0.0.1:5000", webui_url="http://127.0.0.1:3000", web_dist_dir=tmp_path / "dist",
+    )
+
+    class FakeTelemetry:
+        def load_registry_models(self):
+            return {"SYCL0": 31.0}, [{"id": "m", "device": "SYCL0", "vision": False, "tools": True,
+                                      "slot_context": 65536}]
+
+        def snapshot(self, *, include_services: bool = False):
+            return {"loaded_models": ["m"]}
+
+    tools_rt = ToolRuntime(cfg, db, OpenCodeClient("http://127.0.0.1:1"), FakeTelemetry())  # type: ignore[arg-type]
+    calls = [
+        {"project": "Monster Survival"},  # no task at all
+        '{"project": "Monster Survival", "task": "Fix the spawn bug}',  # broken JSON
+        {"project": "Monster Survival", "prompt": "Fix the spawn bug"},  # alias
+    ]
+    payloads: list[dict] = []
+
+    class Resp:
+        status_code = 200
+
+        def __init__(self, lines: list[str]) -> None:
+            self._lines = lines
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def aiter_lines(self):
+            for ln in self._lines:
+                yield ln
+
+    class Client:
+        def __init__(self, **_kw) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def get(self, *_a, **_kw):
+            raise chat.httpx.ConnectError("offline")  # no MCP tools
+
+        def stream(self, _method: str, _url: str, *, json: dict):
+            payloads.append(json)
+            i = len(payloads) - 1
+            if i < len(calls):
+                raw = calls[i] if isinstance(calls[i], str) else _json.dumps(calls[i])
+                chunk = {"choices": [{"delta": {"tool_calls": [{
+                    "index": 0, "id": f"call_{i}",
+                    "function": {"name": "open_coding_session", "arguments": raw},
+                }]}}]}
+            else:
+                chunk = {"choices": [{"delta": {"content": "Queued for your approval, sir."}}]}
+            return Resp([f"data: {_json.dumps(chunk)}", "data: [DONE]"])
+
+    monkeypatch.setattr(chat.httpx, "AsyncClient", Client)
+
+    async def turn() -> None:
+        async for _ in chat.stream_chat_turn(
+            config=cfg, db=db, tools_runtime=tools_rt, telemetry=FakeTelemetry(),  # type: ignore[arg-type]
+            thread_id=thread["id"], user_text="Go ahead with the plan", mode="act",
+            confirm_before_action=True,
+        ):
+            pass
+
+    asyncio.run(turn())
+    tool_msgs = [m["content"] for m in payloads[-1]["messages"] if m.get("role") == "tool"]
+    assert "needs `task`" in tool_msgs[0] and "got: project" in tool_msgs[0]
+    assert "not valid JSON" in tool_msgs[1]
+    assert "awaiting_confirmation" in tool_msgs[2]
+    # Only the complete call became an approval card, with the task under its real name.
+    pending = db.list_pending_actions(thread_id=thread["id"], status="pending")
+    assert len(pending) == 1
+    assert pending[0]["arguments"] == {"project": "Monster Survival", "task": "Fix the spawn bug"}
+    assert pending[0]["summary"] == "Open coding session in Monster Survival: Fix the spawn bug"

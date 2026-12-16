@@ -16,7 +16,13 @@ import httpx
 from jarvis.server.config import ServerConfig
 from jarvis.server.db import JarvisDB
 from jarvis.server.telemetry import TelemetryCollector
-from jarvis.server.tools import ToolRuntime, describe_action, is_read_only_tool
+from jarvis.server.tools import (
+    ToolRuntime,
+    check_arguments,
+    describe_action,
+    is_read_only_tool,
+    normalize_arguments,
+)
 from jarvis.server.traffic import LLM_INFLIGHT
 
 logger = logging.getLogger("jarvis.chat")
@@ -621,10 +627,21 @@ async def stream_chat_turn(
                 })
 
                 for call in ordered_calls:
+                    bad_json: str | None = None
                     try:
                         parsed_args = json.loads(call["arguments"]) if call["arguments"].strip() else {}
-                    except json.JSONDecodeError:
+                    except json.JSONDecodeError as exc:
                         parsed_args = {}
+                        bad_json = (
+                            f"Your arguments for {call['name']} were not valid JSON ({exc.msg} at "
+                            f"character {exc.pos}), so nothing ran. Call it again with valid JSON; "
+                            "escape quotes and newlines inside strings."
+                        )
+                    if not isinstance(parsed_args, dict):
+                        parsed_args = {}
+                        bad_json = f"Arguments for {call['name']} must be a JSON object; nothing ran."
+                    parsed_args = normalize_arguments(call["name"], parsed_args)
+                    arg_problem = bad_json or check_arguments(call["name"], parsed_args)
 
                     yield _sse("tool_call", {
                         "id": call["id"],
@@ -634,7 +651,10 @@ async def stream_chat_turn(
 
                     args_key = json.dumps(parsed_args, sort_keys=True, ensure_ascii=False)
                     dedup_key = f"{call['name']}:{args_key}"
-                    if dedup_key in seen_tool_calls:
+                    if arg_problem:
+                        # Not run and not queued for approval: tell the model so it retries now.
+                        result = {"ok": False, "error": arg_problem}
+                    elif dedup_key in seen_tool_calls:
                         result: dict[str, Any] = {
                             "note": (
                                 "Duplicate tool call skipped — this exact call already ran in this turn. "

@@ -73,6 +73,60 @@ def is_read_only_tool(name: str) -> bool:
     return name in READ_ONLY_TOOLS or name.startswith(_READ_ONLY_MCPO_PREFIXES)
 
 
+# Names models use instead of a tool's own parameter name. Mapped before checking,
+# so a call that says `prompt` where the schema says `task` still works.
+_ARGUMENT_ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
+    "open_coding_session": {"task": ("prompt", "instructions", "description", "message")},
+    "send_to_coding_session": {"message": ("prompt", "task", "text", "instructions")},
+}
+
+_SCHEMA_BY_NAME: dict[str, dict[str, Any]] = {
+    s["function"]["name"]: s["function"].get("parameters") or {} for s in BUILTIN_SCHEMAS
+}
+
+
+def normalize_arguments(name: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Move aliased argument names onto the schema's names (the schema name wins)."""
+    aliases = _ARGUMENT_ALIASES.get(name)
+    if not aliases:
+        return args
+    out = dict(args)
+    for canonical, alts in aliases.items():
+        if str(out.get(canonical) or "").strip():
+            continue
+        for alt in alts:
+            if str(out.get(alt) or "").strip():
+                out[canonical] = out.pop(alt)
+                break
+    return out
+
+
+def check_arguments(name: str, args: dict[str, Any]) -> str | None:
+    """Why a built-in tool call can't run as given (missing required values), or None.
+
+    Checked before a call becomes an approval card, so the model hears about it in the
+    same turn and can retry, instead of the user approving a call that then fails.
+    """
+    schema = _SCHEMA_BY_NAME.get(name)
+    if not schema:
+        return None  # MCP tools validate themselves
+    missing = [
+        key for key in schema.get("required") or []
+        if args.get(key) is None or (isinstance(args.get(key), str) and not args[key].strip())
+    ]
+    if not missing:
+        return None
+    props = schema.get("properties") or {}
+    wanted = "; ".join(
+        f"`{k}`: {str((props.get(k) or {}).get('description') or '').strip()[:120]}" for k in missing
+    )
+    given = ", ".join(sorted(args)) or "nothing"
+    return (
+        f"{name} needs {', '.join(f'`{k}`' for k in missing)} (got: {given}). {wanted} "
+        "Call it again with every required argument filled in."
+    )
+
+
 def describe_action(name: str, args: dict[str, Any]) -> str:
     """Produce a concise, human-readable 1-line summary for a pending action card."""
     if name == "open_coding_session":
@@ -211,6 +265,10 @@ class ToolRuntime:
         thread_id: str | None = None,
     ) -> dict[str, Any]:
         """Execute a tool call and return JSON-serializable result (+ optional _ui_event)."""
+        arguments = normalize_arguments(name, arguments)
+        problem = check_arguments(name, arguments)
+        if problem:
+            return {"ok": False, "error": problem}
         try:
             if name == "open_coding_session":
                 _, reg_models = self.telemetry.load_registry_models()
