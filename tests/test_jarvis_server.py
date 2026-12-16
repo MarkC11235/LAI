@@ -3714,6 +3714,24 @@ def test_tool_call_missing_arguments_is_returned_to_the_model_not_queued(tmp_pat
     assert problem and "`task`" in problem and "got: project, task" in problem
     assert check_arguments("open_coding_session", {"project": "X", "task": "Fix it"}) is None
     assert check_arguments("some_mcpo_tool", {}) is None
+    # send_to_coding_session's text really is `prompt`: it must survive untouched
+    steer = {"project": "X", "prompt": "Also add tests"}
+    assert normalize_arguments("send_to_coding_session", steer) == steer
+    assert check_arguments("send_to_coding_session", steer) is None
+    assert normalize_arguments("send_to_coding_session", {"message": "Hi"}) == {"prompt": "Hi"}
+    # Every alias points at a real parameter, and no alias is itself a parameter
+    from jarvis.server.tools import _ARGUMENT_ALIASES, _SCHEMA_BY_NAME, split_unknown_arguments
+
+    for tool, table in _ARGUMENT_ALIASES.items():
+        props = set(_SCHEMA_BY_NAME[tool]["properties"])
+        for canonical, alts in table.items():
+            assert canonical in props, (tool, canonical)
+            assert not set(alts) & props, (tool, alts)
+    kept, dropped = split_unknown_arguments(
+        "open_coding_session", {"project": "X", "task": "t", "branch": "b"},
+    )
+    assert kept == {"project": "X", "task": "t"} and dropped == ["branch"]
+    assert split_unknown_arguments("some_mcpo_tool", {"a": 1}) == ({"a": 1}, [])
 
     db = JarvisDB(tmp_path / "jarvis.db")
     thread = db.create_thread("Args", mode="act")
@@ -3738,7 +3756,8 @@ def test_tool_call_missing_arguments_is_returned_to_the_model_not_queued(tmp_pat
     calls = [
         {"project": "Monster Survival"},  # no task at all
         '{"project": "Monster Survival", "task": "Fix the spawn bug}',  # broken JSON
-        {"project": "Monster Survival", "prompt": "Fix the spawn bug"},  # alias
+        # alias, plus an argument the tool doesn't have (seen 2026-12-16)
+        {"project": "Monster Survival", "prompt": "Fix the spawn bug", "branch": "fix/spawn"},
     ]
     payloads: list[dict] = []
 
@@ -3799,6 +3818,7 @@ def test_tool_call_missing_arguments_is_returned_to_the_model_not_queued(tmp_pat
     assert "needs `task`" in tool_msgs[0] and "got: project" in tool_msgs[0]
     assert "not valid JSON" in tool_msgs[1]
     assert "awaiting_confirmation" in tool_msgs[2]
+    assert "has no `branch` argument" in tool_msgs[2]
     # Only the complete call became an approval card, with the task under its real name.
     pending = db.list_pending_actions(thread_id=thread["id"], status="pending")
     assert len(pending) == 1

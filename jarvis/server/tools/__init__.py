@@ -77,7 +77,7 @@ def is_read_only_tool(name: str) -> bool:
 # so a call that says `prompt` where the schema says `task` still works.
 _ARGUMENT_ALIASES: dict[str, dict[str, tuple[str, ...]]] = {
     "open_coding_session": {"task": ("prompt", "instructions", "description", "message")},
-    "send_to_coding_session": {"message": ("prompt", "task", "text", "instructions")},
+    "send_to_coding_session": {"prompt": ("message", "task", "text", "instructions")},
 }
 
 _SCHEMA_BY_NAME: dict[str, dict[str, Any]] = {
@@ -99,6 +99,22 @@ def normalize_arguments(name: str, args: dict[str, Any]) -> dict[str, Any]:
                 out[canonical] = out.pop(alt)
                 break
     return out
+
+
+def split_unknown_arguments(name: str, args: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """(the arguments the built-in tool's schema knows, the names of the rest).
+
+    Unknown names (e.g. `branch` on open_coding_session) would be silently ignored by
+    the tool; they're dropped from the call and reported back, so the model learns.
+    """
+    schema = _SCHEMA_BY_NAME.get(name)
+    if schema is None or schema.get("additionalProperties"):
+        return args, []
+    known = set((schema.get("properties") or {}).keys())
+    unknown = sorted(k for k in args if k not in known)
+    if not unknown:
+        return args, []
+    return {k: v for k, v in args.items() if k in known}, unknown
 
 
 def check_arguments(name: str, args: dict[str, Any]) -> str | None:
@@ -124,6 +140,16 @@ def check_arguments(name: str, args: dict[str, Any]) -> str | None:
     return (
         f"{name} needs {', '.join(f'`{k}`' for k in missing)} (got: {given}). {wanted} "
         "Call it again with every required argument filled in."
+    )
+
+
+def describe_ignored_arguments(name: str, ignored: list[str]) -> str:
+    known = sorted(((_SCHEMA_BY_NAME.get(name) or {}).get("properties") or {}).keys())
+    return (
+        f"{name} has no {', '.join(f'`{k}`' for k in ignored)} argument, so "
+        f"{'it was' if len(ignored) == 1 else 'they were'} left out of the call. "
+        f"Its arguments are: {', '.join(known) or 'none'}. If that value mattered, say how "
+        "you'll handle it another way (e.g. put it in the task text)."
     )
 
 
@@ -265,7 +291,7 @@ class ToolRuntime:
         thread_id: str | None = None,
     ) -> dict[str, Any]:
         """Execute a tool call and return JSON-serializable result (+ optional _ui_event)."""
-        arguments = normalize_arguments(name, arguments)
+        arguments, _ignored = split_unknown_arguments(name, normalize_arguments(name, arguments))
         problem = check_arguments(name, arguments)
         if problem:
             return {"ok": False, "error": problem}

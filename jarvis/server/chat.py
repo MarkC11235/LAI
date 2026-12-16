@@ -21,8 +21,10 @@ from jarvis.server.tools import (
     ToolRuntime,
     check_arguments,
     describe_action,
+    describe_ignored_arguments,
     is_read_only_tool,
     normalize_arguments,
+    split_unknown_arguments,
 )
 from jarvis.server.traffic import LLM_INFLIGHT
 from jarvis.server.turn_status import (
@@ -795,7 +797,9 @@ async def stream_chat_turn(
                     if not isinstance(parsed_args, dict):
                         parsed_args = {}
                         bad_json = f"Arguments for {call['name']} must be a JSON object; nothing ran."
-                    parsed_args = normalize_arguments(call["name"], parsed_args)
+                    parsed_args, ignored_args = split_unknown_arguments(
+                        call["name"], normalize_arguments(call["name"], parsed_args),
+                    )
                     arg_problem = bad_json or check_arguments(call["name"], parsed_args)
 
                     yield _sse("tool_call", {
@@ -855,6 +859,9 @@ async def stream_chat_turn(
                         seen_tool_calls.add(dedup_key)
                         yield _status({**describe_tool(call["name"]), "model_id": chosen_model})
                         result = await tools_runtime.execute(call["name"], parsed_args, thread_id=thread_id)
+                    if ignored_args and not arg_problem and isinstance(result, dict):
+                        result["ignored_arguments"] = ignored_args
+                        result["argument_note"] = describe_ignored_arguments(call["name"], ignored_args)
                     ui_event = result.pop("_ui_event", None) if isinstance(result, dict) else None
 
                     tool_record = {
