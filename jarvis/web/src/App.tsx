@@ -297,6 +297,12 @@ export function App() {
         .getTelemetry()
         .then((snap) => setTelemetry(snap))
         .catch(() => null);
+      // Replies still running (e.g. iOS reloaded the home-screen app mid-reply): without
+      // this the HUD only learns of one from chat_turn_started, which it has missed.
+      void api
+        .activeChats()
+        .then((r) => setRunningThreads(r.thread_ids))
+        .catch(() => undefined);
       const [s, m, t] = await Promise.all([
         api.getSettings(),
         api.getModels(),
@@ -425,6 +431,8 @@ export function App() {
       } else if (ev === "chat_turn_live" && payload.thread_id) {
         const snap = payload as unknown as LiveTurnSnapshot;
         setLiveTurns((prev) => ({ ...prev, [snap.thread_id]: snap }));
+        // A live update proves the turn is running, even if its start event was missed.
+        setRunningThreads((prev) => (prev.includes(snap.thread_id) ? prev : [...prev, snap.thread_id]));
       } else if (ev === "chat_turn_finished" && payload.thread_id) {
         const tid = String(payload.thread_id);
         setRunningThreads((prev) => prev.filter((x) => x !== tid));
