@@ -20,7 +20,7 @@ import httpx
 from jarvis.server.chat import resolve_reasoning_kwargs
 from jarvis.server.config import ServerConfig
 from jarvis.server.db import JarvisDB
-from jarvis.server.missions import MissionManager
+from jarvis.server.missions import MissionManager, extract_worker_question
 from jarvis.server.tools import ToolRuntime
 from jarvis.server.traffic import LLM_INFLIGHT
 
@@ -132,6 +132,17 @@ def format_question_for_prompt(question: dict[str, Any], *, session_id: str) -> 
         "asking in your debrief so the user can decide."
     )
     return "\n".join(lines)
+
+
+def format_text_question_for_prompt(question: str, *, role: str) -> str:
+    """The coordinator's view of a question a worker asked in plain text (a `QUESTION:` line)."""
+    return (
+        f"Worker [{role}] asked, in plain text:\n{question}\n"
+        "It ended its turn to wait for an answer. If the answer follows from the mission goal, "
+        f"reply with update_mission steer_task {{\"role\": \"{role}\", \"prompt\": <your answer>}}, "
+        "and it carries on. answer_coding_question does not apply: there is no question tool call. "
+        "If it needs the user's judgement, do not answer; say what the worker is asking in your debrief."
+    )
 
 
 def _brief_snippet(text: str, limit: int = 220) -> str:
@@ -341,6 +352,30 @@ class MissionOrchestrator:
         )
         return mission, task
 
+    async def _hold_for_text_question(self, session_id: str, mission_id: str, question: str) -> None:
+        """A worker asked in plain text (`QUESTION:`) and stopped: it isn't done.
+
+        Held as `waiting_input` (dependents stay locked) and J.A.R.V.I.S. is woken to answer;
+        the answer moves the session again, which puts the task back to running.
+        """
+        async with self._lock_for(mission_id):
+            mission = self.db.get_mission(mission_id)
+            task = self.db.get_mission_task_by_session(session_id)
+            if not mission or mission["status"] in ("aborted", "completed") or not task:
+                return
+            if task["status"] not in _WORKING_TASK_STATUSES:
+                return
+            self.db.update_mission_task(
+                task["id"], status="waiting_input", result_summary=_brief_snippet(f"Asked: {question}"),
+            )
+            self._emit("mission_updated", {"mission": self.db.get_mission(mission_id) or mission})
+        self._spawn_wakeup(
+            mission_id,
+            trigger="worker_question",
+            trigger_role=str(task["role"]),
+            detail=format_text_question_for_prompt(question, role=str(task["role"])),
+        )
+
     async def on_session_completed(
         self,
         session_id: str,
@@ -355,6 +390,11 @@ class MissionOrchestrator:
             return False
 
         mission_id = str(task["mission_id"])
+        question = None if tool_errors else extract_worker_question(last_text)
+        if question:
+            await self._hold_for_text_question(session_id, mission_id, question)
+            return True
+
         async with self._lock_for(mission_id):
             mission = self.db.get_mission(mission_id)
             if not mission or mission["status"] in ("aborted", "completed"):

@@ -4393,3 +4393,43 @@ def test_dispatch_records_why_queued_tasks_wait(tmp_path: Path) -> None:
     asyncio.run(mgr.dispatch_ready(mission["id"]))
     ui = next(t for t in db.get_mission(mission["id"])["tasks"] if t["role"] == "ui")
     assert ui["status"] == "queued" and ui["wait_reason"].startswith("Ready, waiting for a free machine")
+
+
+def test_plain_text_worker_question_holds_the_task_and_wakes_jarvis(tmp_path: Path) -> None:
+    import asyncio
+
+    import jarvis.server.tools  # noqa: F401  (import order: missions <-> tools)
+    from jarvis.server.missions import compose_worker_prompt, extract_worker_question
+    from jarvis.server.orchestrator import MissionOrchestrator
+
+    asked = "Done the API.\n\nQUESTION: Use SQLite or Postgres?\n- SQLite\n- Postgres"
+    assert extract_worker_question(asked) == "Use SQLite or Postgres?\n- SQLite\n- Postgres"
+    assert extract_worker_question("**QUESTION:** Keep the old endpoint?") == "Keep the old endpoint?"
+    assert extract_worker_question("All tests pass. No questions.") is None
+    assert extract_worker_question("QUESTION:") is None
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    mission = db.create_mission(title="T", goal="g", project="P", repo_dir=str(tmp_path))
+    db.update_mission(mission["id"], status="running")
+    api_task = db.add_mission_task(mission_id=mission["id"], role="api", title="API", prompt="p")
+    db.add_mission_task(mission_id=mission["id"], role="ui", title="UI", prompt="p", depends_on=["api"])
+    db.update_mission_task(api_task["id"], status="running", opencode_session_id="ses_1")
+    assert "QUESTION:" in compose_worker_prompt(db.get_mission(mission["id"]), api_task)
+
+    orch = MissionOrchestrator(config=None, db=db, missions=None, tools=None)  # type: ignore[arg-type]
+    wakeups: list[dict] = []
+    orch._spawn_wakeup = lambda mid, **kw: wakeups.append({"mission_id": mid, **kw})  # type: ignore[method-assign]
+
+    handled = asyncio.run(orch.on_session_completed(
+        "ses_1", last_text="Schema drafted.\nQUESTION: SQLite or Postgres?", changed_files=[], tool_errors=[],
+    ))
+    assert handled
+    tasks = {t["role"]: t for t in db.get_mission(mission["id"])["tasks"]}
+    assert tasks["api"]["status"] == "waiting_input"  # not done: dependents stay locked
+    assert tasks["ui"]["status"] == "queued"
+    assert wakeups and wakeups[0]["trigger"] == "worker_question" and wakeups[0]["trigger_role"] == "api"
+    assert "SQLite or Postgres?" in wakeups[0]["detail"] and '"role": "api"' in wakeups[0]["detail"]
+
+    # The answer moves the session again: back to running
+    orch.on_session_resumed("ses_1")
+    assert {t["role"]: t for t in db.get_mission(mission["id"])["tasks"]}["api"]["status"] == "running"

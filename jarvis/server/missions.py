@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import re
 import subprocess
 import time
 from collections import deque
@@ -273,6 +274,16 @@ def compose_worker_prompt(mission: dict[str, Any], task: dict[str, Any]) -> str:
         note_lines = [f"- ({n['author']}): {n['content']}" for n in notes[-10:]]
         parts.extend(["", "Shared Mission Notes:", *note_lines])
 
+    parts.extend([
+        "",
+        "Questions:",
+        "- If you cannot continue without a decision you can't make yourself, ask with your "
+        "question tool if you have one.",
+        f"- Otherwise end your final message with a line starting `{QUESTION_MARKER}` followed by the "
+        "question (and the options, if any). The answer arrives as your next message; then carry on.",
+        "- Don't ask about anything you can reasonably decide from the goal and the code.",
+    ])
+
     if task.get("use_worktree"):
         parts.extend([
             "",
@@ -282,6 +293,20 @@ def compose_worker_prompt(mission: dict[str, Any], task: dict[str, Any]) -> str:
             "- Run relevant checks/tests and commit your changes cleanly on this branch when done.",
         ])
     return "\n".join(parts)
+
+
+QUESTION_MARKER = "QUESTION:"
+_QUESTION_RE = re.compile(r"^[\s>*_]*QUESTION:[*_]*\s*(.*)", re.MULTILINE)
+
+
+def extract_worker_question(text: str) -> str | None:
+    """The question a worker ended its turn with (a `QUESTION:` line and what follows), or None."""
+    matches = list(_QUESTION_RE.finditer(text or ""))
+    if not matches:
+        return None
+    last = matches[-1]
+    question = (last.group(1) + text[last.end():]).strip()
+    return question[:1500] or None
 
 
 _DEP_PHRASES = {

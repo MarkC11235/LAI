@@ -99,6 +99,28 @@ checked before the card is made, and the error goes back to the model.
   question").
 - Plain-text questions from workers (the `QUESTION:` marker in TODO.md).
 
+**Status (2026-12-16): built, needs live testing.**
+
+- An approved action that fails starts a follow-up turn (`follow_up_action_id`):
+  JARVIS sees the tool, arguments and error, and fixes the call or explains.
+- Approvals from every thread: a strip above the composer, badges in the
+  sessions list, and a toast with a sound. "Always allow" adds the tool to
+  `auto_approve_tools`; Settings > General lists them.
+- Tool arguments:
+  - Unknown arguments (e.g. `branch`) are dropped and reported back to the
+    model.
+  - Fixed: the `send_to_coding_session` alias pointed the wrong way, so every
+    steer message was rejected.
+- "Said he'd act but didn't" (`detect_unfulfilled_action`): the reply is marked
+  `announced_action` and the HUD offers [Do it] [Dismiss]. The Act-mode hint
+  now tells him to call the tool or ask instead.
+- Mission board: each queued task has a `wait_reason` set by the dispatcher.
+  Plain reasons also cover the approval, question, review and turn-limit states.
+- Plain-text worker questions:
+  - A worker that ends its turn on a `QUESTION:` line is held as
+    `waiting_input` instead of done.
+  - JARVIS answers through `update_mission` `steer_task`.
+
 ## Phase 3: settings where you'd look
 
 - Tabs by task: **General · J.A.R.V.I.S.** (his model, effort, persona) **·
