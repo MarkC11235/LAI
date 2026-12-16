@@ -445,6 +445,13 @@ export function openEventStream(
     "action_proposed",
     "action_updated",
     "memories_updated",
+    "message_deleted",
+    "mission_deleted",
+    "coding_session_deleted",
+    "coordinator_turns",
+    "chat_turn_started",
+    "chat_turn_live",
+    "chat_turn_finished",
     "error",
   ]) {
     bind(name);

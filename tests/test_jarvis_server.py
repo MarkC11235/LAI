@@ -4539,3 +4539,24 @@ def test_live_turn_snapshot_and_hub_backpressure() -> None:
     types = asyncio.run(run())
     # Live snapshots stop at half the queue; the message still gets through
     assert types.count("chat_turn_live") == 128 and types[-1] == "message_added"
+
+
+def test_hud_subscribes_to_every_event_the_server_publishes() -> None:
+    """EventSource only delivers named events the HUD binds (api.ts). Seen 2026-12-16:
+    chat_turn_live and five others were published but never reached the HUD."""
+    import re
+
+    root = Path(__file__).resolve().parents[1] / "jarvis"
+    api_ts = (root / "web/src/api.ts").read_text()
+    block = api_ts[api_ts.index('es.addEventListener("connected"'):api_ts.index("bind(name);")]
+    bound = set(re.findall(r'^\s+"([a-z_]+)",', block, re.MULTILINE))
+
+    published: set[str] = set()
+    for py in (root / "server").rglob("*.py"):
+        published |= set(re.findall(r'(?:publish|_emit)\(\s*"([a-z_]+)"', py.read_text()))
+    missing = sorted(published - bound)
+    assert not missing, f"published but not bound in api.ts: {missing}"
+
+    app_tsx = (root / "web/src/App.tsx").read_text()
+    handled = set(re.findall(r'\bev === "([a-z_]+)"', app_tsx)) - {"plan"}
+    assert not sorted(handled - bound), f"handled in App.tsx but never bound: {sorted(handled - bound)}"
