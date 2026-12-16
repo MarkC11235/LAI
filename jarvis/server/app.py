@@ -33,6 +33,7 @@ from jarvis.server.telemetry import TelemetryCollector, resolve_coding_model, re
 from jarvis.server.tools import ToolRuntime, coding
 from jarvis.server.topology import build_topology
 from jarvis.server.traffic import TrafficMonitor
+from jarvis.server.turn_status import LiveTurn
 from jarvis.server.voice import analyze_transcript, synthesize_speech, transcribe_audio
 from jarvis.server.watcher import CodingSessionWatcher
 from jarvis.server.worktrees import WorktreeError
@@ -46,18 +47,23 @@ logger = logging.getLogger("jarvis.server")
 class EventHub:
     """In-memory pub/sub fan-out for settings updates and coding session notifications."""
 
+    DROPPABLE = frozenset({"chat_turn_live"})
+
     def __init__(self) -> None:
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
 
     def publish(self, event_type: str, payload: dict[str, Any]) -> None:
         msg = {"type": event_type, "ts": time.time(), **payload}
+        # Live reply snapshots are frequent and superseded by the next one: never let them
+        # crowd out events that matter (messages, approvals) for a slow or paused client.
+        droppable = event_type in self.DROPPABLE
         for q in list(self._subscribers):
-            if q.full():
+            if q.full() or (droppable and q.qsize() >= q.maxsize // 2):
                 continue
             q.put_nowait(msg)
 
     async def subscribe(self) -> AsyncIterator[str]:
-        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=64)
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=256)
         self._subscribers.add(q)
         try:
             yield f"event: connected\ndata: {json.dumps({'ts': time.time()})}\n\n"
@@ -689,6 +695,9 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     # switching apps drops the connection). Only an explicit stop ends it early.
     _turn_stops: dict[str, asyncio.Event] = {}
     _turn_tasks: set[asyncio.Task[None]] = set()
+    # Live view of each running turn, broadcast as `chat_turn_live` to every device.
+    _live_turns: dict[str, LiveTurn] = {}
+    live_every_s = 0.4
 
     @app.post("/api/chat")
     async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
@@ -706,8 +715,12 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         async def _should_stop() -> bool:
             return stop.is_set()
 
+        live = LiveTurn(body.thread_id, time.time())
+        _live_turns[body.thread_id] = live
+
         async def _run_turn() -> None:
             hub.publish("chat_turn_started", {"thread_id": body.thread_id})
+            last_live = 0.0
             try:
                 async for chunk in stream_chat_turn(
                     config=cfg,
@@ -730,12 +743,19 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                 ):
                     if not listener["gone"]:
                         queue.put_nowait(chunk)
+                    if live.apply(chunk):
+                        now = time.monotonic()
+                        if now - last_live >= live_every_s:
+                            last_live = now
+                            hub.publish("chat_turn_live", live.snapshot())
             except Exception:
                 logger.exception("Chat turn failed on thread %s", body.thread_id)
             finally:
                 _active_chat_threads.discard(body.thread_id)
                 if _turn_stops.get(body.thread_id) is stop:
                     _turn_stops.pop(body.thread_id, None)
+                if _live_turns.get(body.thread_id) is live:
+                    _live_turns.pop(body.thread_id, None)
                 queue.put_nowait(None)
                 hub.publish("chat_turn_finished", {"thread_id": body.thread_id})
 
@@ -768,6 +788,12 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             return {"ok": False, "running": False}
         stop.set()
         return {"ok": True, "running": True}
+
+    @app.get("/api/chat/live/{thread_id}")
+    async def live_chat(thread_id: str) -> dict[str, Any]:
+        """What the running turn in a thread has produced so far (null if none is running)."""
+        live = _live_turns.get(thread_id)
+        return {"live": live.snapshot() if live else None}
 
     @app.get("/api/chat/active")
     async def active_chats() -> dict[str, Any]:

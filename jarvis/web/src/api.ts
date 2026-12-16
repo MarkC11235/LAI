@@ -1,5 +1,6 @@
 import type {
   CoordinatorTurn,
+  LiveTurnSnapshot,
   CalendarEvent,
   ChatMessage,
   ChatMode,
@@ -137,6 +138,9 @@ export const api = {
     }),
   /** Threads with a turn running on the server now. */
   activeChats: () => req<{ thread_ids: string[] }>("/api/chat/active"),
+  /** What the running turn in a thread has produced so far. */
+  liveChat: (threadId: string) =>
+    req<{ live: LiveTurnSnapshot | null }>(`/api/chat/live/${encodeURIComponent(threadId)}`),
   rejectAction: (id: string) =>
     req<{ ok: boolean; action: PendingAction }>(`/api/actions/${encodeURIComponent(id)}/reject`, {
       method: "POST",

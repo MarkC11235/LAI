@@ -1,4 +1,4 @@
-import type { CoordinatorTurn } from "../types";
+import type { CoordinatorTurn, LiveTurnSnapshot } from "../types";
 import { TurnActivity, TurnTimelineToggle, type TurnPhase } from "./TurnActivity";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -74,6 +74,8 @@ interface ChatViewProps {
   onRetry?: () => void;
   /** A turn is running on the server for this thread, but not streaming to this device. */
   backgroundTurn?: boolean;
+  /** Its progress so far, broadcast by the server. */
+  liveTurn?: LiveTurnSnapshot;
   /** Ask him to actually make the tool call he announced. */
   onDoAnnouncedAction?: () => void;
   threadsOpen: boolean;
@@ -136,6 +138,7 @@ export function ChatView({
   coordinatorTurns = [],
   onRetry,
   backgroundTurn = false,
+  liveTurn,
   onDoAnnouncedAction,
   threadsOpen,
   mobileThreadsOpen,
@@ -221,7 +224,15 @@ export function ChatView({
         lastScrollTopRef.current = el.scrollTop;
       }
     }
-  }, [messages.length, streamingContent, streamingReasoning, streamingTools.length, turnPhase?.message]);
+  }, [
+    messages.length,
+    streamingContent,
+    streamingReasoning,
+    streamingTools.length,
+    turnPhase?.message,
+    liveTurn?.content,
+    liveTurn?.tools.length,
+  ]);
 
   const chatModels = useMemo(
     () => models.filter((m) => m.engine !== "sd.cpp" && m.modality !== "image" && m.modality !== "video"),
@@ -605,7 +616,50 @@ export function ChatView({
           })()}
 
           {/* Still running on the server after this device lost the stream */}
-          {backgroundTurn && (
+          {backgroundTurn && liveTurn && (
+            <div className="msg-row assistant">
+              {liveTurn.status.message ? (
+                <TurnActivity
+                  status={{
+                    phase: liveTurn.status.phase || "",
+                    message: liveTurn.status.message,
+                    progress: liveTurn.status.progress ?? null,
+                    turnStarted: liveTurn.started_at * 1000,
+                  }}
+                  onStop={onAbortStream}
+                />
+              ) : null}
+              {liveTurn.reasoning && <ReasoningTraceCard reasoning={liveTurn.reasoning} live />}
+              {liveTurn.tools.map((tc) => (
+                <ToolHoloCard
+                  key={tc.id}
+                  tool={tc}
+                  pendingActions={pendingActions}
+                  onInspectCodingSession={onInspectCodingSession}
+                  onOpenStudio={onOpenStudio}
+                  onApproveAction={onApproveAction}
+                  onRejectAction={onRejectAction}
+                />
+              ))}
+              {liveTurn.content ? (
+                <div className="msg-bubble">
+                  <div className="msg-prose" dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(liveTurn.content) }} />
+                </div>
+              ) : !liveTurn.status.message ? (
+                <div className="turn-activity" role="status">
+                  <Loader2 size={13} className="turn-activity-icon spin" />
+                  <div className="turn-activity-body">
+                    <span className="turn-activity-text">J.A.R.V.I.S. is working on this.</span>
+                  </div>
+                  <button type="button" className="btn ghost sm turn-activity-stop" onClick={onAbortStream}>
+                    <Square size={11} /> Stop
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          )}
+
+          {backgroundTurn && !liveTurn && (
             <div className="msg-row assistant">
               <div className="turn-activity" role="status">
                 <Loader2 size={13} className="turn-activity-icon spin" />

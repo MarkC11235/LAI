@@ -4496,3 +4496,46 @@ def test_chat_turn_survives_the_client_leaving_and_stops_only_on_request(
         while stopped not in outcome and _time.time() < deadline:
             _time.sleep(0.05)
         assert outcome.get(stopped) == "stopped"
+
+
+def test_live_turn_snapshot_and_hub_backpressure() -> None:
+    import asyncio
+    import json as _json
+
+    from jarvis.server.app import EventHub
+    from jarvis.server.turn_status import LiveTurn
+
+    def sse(event: str, data: dict) -> str:
+        return f"event: {event}\ndata: {_json.dumps(data)}\n\n"
+
+    live = LiveTurn("t1", 100.0)
+    assert live.apply(sse("status", {"phase": "reading", "message": "Reading...", "model_id": "m"}))
+    assert live.apply(sse("reasoning_delta", {"delta": "Hmm. "}))
+    assert live.apply(sse("tool_call", {"id": "c1", "name": "list_missions", "arguments": {}}))
+    assert live.apply(sse("tool_result", {"id": "c1", "name": "list_missions", "result": {"ok": True}}))
+    assert live.apply(sse("content_delta", {"delta": "Two missions"}))
+    assert live.apply(sse("content_delta", {"delta": " are running, sir."}))
+    assert not live.apply(sse("metrics", {"tokens_per_sec": 40}))
+    snap = live.snapshot()
+    assert snap["content"] == "Two missions are running, sir."
+    assert snap["status"] == {"phase": "reading", "message": "Reading..."}
+    assert snap["tools"] == [{"id": "c1", "name": "list_missions", "arguments": {}, "pending": False,
+                              "result": {"ok": True}}]
+
+    async def run() -> list[str]:
+        hub = EventHub()
+        sub = hub.subscribe()
+        await sub.__anext__()  # connected
+        for _ in range(200):
+            hub.publish("chat_turn_live", {"thread_id": "t1"})
+        hub.publish("message_added", {"thread_id": "t1"})
+        q = next(iter(hub._subscribers))
+        types = []
+        while not q.empty():
+            types.append(q.get_nowait()["type"])
+        await sub.aclose()
+        return types
+
+    types = asyncio.run(run())
+    # Live snapshots stop at half the queue; the message still gets through
+    assert types.count("chat_turn_live") == 128 and types[-1] == "message_added"

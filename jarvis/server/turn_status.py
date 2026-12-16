@@ -11,6 +11,7 @@ Pure functions plus one probe; chat.py decides when to call them.
 
 from __future__ import annotations
 
+import json
 import re
 import time
 import urllib.parse
@@ -228,3 +229,66 @@ def detect_unfulfilled_action(text: str) -> str | None:
     if _LATER_RE.search(sentence):
         return None
     return sentence[:200]
+
+
+class LiveTurn:
+    """What a running chat turn has produced so far, for devices not streaming it.
+
+    Built from the turn's own SSE chunks, so a phone coming back to the app, or the PC
+    watching a question asked from the phone, sees the reply grow instead of nothing
+    until it lands. Snapshots carry everything so far, so joining mid-turn works.
+    """
+
+    MAX_REASONING_CHARS = 6000
+
+    def __init__(self, thread_id: str, started_at: float) -> None:
+        self.thread_id = thread_id
+        self.started_at = started_at
+        self.status: dict[str, Any] = {}
+        self.history: list[dict[str, Any]] = []
+        self.content = ""
+        self.reasoning = ""
+        self.tools: list[dict[str, Any]] = []
+
+    def apply(self, chunk: str) -> bool:
+        """Fold one SSE chunk in; True if it changed what a viewer sees."""
+        event, _, data_part = chunk.partition("\ndata: ")
+        event = event.removeprefix("event: ").strip()
+        try:
+            data = json.loads(data_part) if data_part.strip() else {}
+        except json.JSONDecodeError:
+            return False
+        if not isinstance(data, dict):
+            return False
+        if event == "status":
+            self.status = {k: data.get(k) for k in ("phase", "message", "progress", "tool") if k in data}
+            return True
+        if event == "reasoning_delta":
+            self.reasoning = (self.reasoning + str(data.get("delta") or ""))[-self.MAX_REASONING_CHARS:]
+            return True
+        if event == "content_delta":
+            self.content += str(data.get("delta") or "")
+            return True
+        if event == "tool_call":
+            self.tools.append({
+                "id": str(data.get("id") or ""), "name": str(data.get("name") or ""),
+                "arguments": data.get("arguments") or {}, "pending": True,
+            })
+            return True
+        if event == "tool_result":
+            for tool in self.tools:
+                if tool["id"] == str(data.get("id") or ""):
+                    tool["result"] = data.get("result") or {}
+                    tool["pending"] = False
+            return True
+        return False
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "thread_id": self.thread_id,
+            "started_at": self.started_at,
+            "status": self.status,
+            "content": self.content,
+            "reasoning": self.reasoning,
+            "tools": self.tools,
+        }

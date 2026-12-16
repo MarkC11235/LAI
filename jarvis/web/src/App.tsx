@@ -24,7 +24,7 @@ import { CommandPalette, type PaletteAction } from "./components/CommandPalette"
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { SettingsModal } from "./components/SettingsModal";
 import { addToHistory, type TurnPhase } from "./components/TurnActivity";
-import type { CoordinatorTurn } from "./types";
+import type { CoordinatorTurn, LiveTurnSnapshot } from "./types";
 import { StudioView } from "./components/StudioView";
 import { SwapSystemsView } from "./components/SwapSystemsView";
 import { TelemetryRail } from "./components/TelemetryRail";
@@ -131,6 +131,8 @@ export function App() {
   const detachedRef = useRef(false);
   // Threads with a turn running on the server (it keeps going if this device disconnects).
   const [runningThreads, setRunningThreads] = useState<string[]>([]);
+  // Live progress of turns this device isn't streaming (asked from another device, or lost).
+  const [liveTurns, setLiveTurns] = useState<Record<string, LiveTurnSnapshot>>({});
   const voiceRef = useRef<VoiceEngine | null>(null);
   const activeThreadIdRef = useRef<string | null>(null);
   const rightRailOpenRef = useRef<boolean>(true);
@@ -209,7 +211,19 @@ export function App() {
     try {
       void api
         .activeChats()
-        .then((r) => setRunningThreads(r.thread_ids))
+        .then((r) => {
+          setRunningThreads(r.thread_ids);
+          const cur = activeThreadIdRef.current;
+          if (cur && r.thread_ids.includes(cur)) {
+            void api
+              .liveChat(cur)
+              .then((l) => {
+                const snap = l.live;
+                if (snap) setLiveTurns((prev) => ({ ...prev, [cur]: snap }));
+              })
+              .catch(() => undefined);
+          }
+        })
         .catch(() => undefined);
       const t = await api.listThreads();
       setThreads(t);
@@ -377,9 +391,18 @@ export function App() {
       } else if (ev === "chat_turn_started" && payload.thread_id) {
         const tid = String(payload.thread_id);
         setRunningThreads((prev) => (prev.includes(tid) ? prev : [...prev, tid]));
+      } else if (ev === "chat_turn_live" && payload.thread_id) {
+        const snap = payload as unknown as LiveTurnSnapshot;
+        setLiveTurns((prev) => ({ ...prev, [snap.thread_id]: snap }));
       } else if (ev === "chat_turn_finished" && payload.thread_id) {
         const tid = String(payload.thread_id);
         setRunningThreads((prev) => prev.filter((x) => x !== tid));
+        setLiveTurns((prev) => {
+          if (!(tid in prev)) return prev;
+          const next = { ...prev };
+          delete next[tid];
+          return next;
+        });
         // A reply finished while this device wasn't streaming it: fetch it.
         if (tid === activeThreadIdRef.current && !isStreamingRef.current) void syncFromServer();
       } else if (ev === "message_deleted" && payload.message_id) {
@@ -482,23 +505,22 @@ export function App() {
       },
     );
 
+    let hiddenAt = 0;
     const onWake = () => {
-      if (document.visibilityState !== "visible") return;
-      void syncFromServer();
-      // A phone may leave the stream hanging after a switch-away: if the server turn has
-      // ended, stop waiting on it (the reply comes from the sync, not the dead stream).
-      const tid = activeThreadIdRef.current;
-      if (isStreamingRef.current && tid) {
-        void api
-          .activeChats()
-          .then((r) => {
-            if (!r.thread_ids.includes(tid) && isStreamingRef.current) {
-              detachedRef.current = true;
-              abortRef.current?.abort();
-            }
-          })
-          .catch(() => undefined);
+      if (document.visibilityState !== "visible") {
+        hiddenAt = Date.now();
+        return;
       }
+      const wasAwayMs = hiddenAt ? Date.now() - hiddenAt : 0;
+      hiddenAt = 0;
+      // After time in the background a phone's stream is often dead but still "open".
+      // Let go of it: the turn keeps running on the server and shows through the live
+      // view (chat_turn_live), which picks up from wherever it got to.
+      if (isStreamingRef.current && wasAwayMs > 3000) {
+        detachedRef.current = true;
+        abortRef.current?.abort();
+      }
+      void syncFromServer();
     };
     const onFocus = () => void syncFromServer();
     window.addEventListener("focus", onFocus);
@@ -1333,6 +1355,7 @@ export function App() {
                 abortRef.current?.abort();
               }}
               backgroundTurn={Boolean(activeThreadId && runningThreads.includes(activeThreadId) && !isStreaming)}
+              liveTurn={activeThreadId ? liveTurns[activeThreadId] : undefined}
               onStartMic={() => void voiceRef.current?.startListening()}
               onStopMic={() => void voiceRef.current?.stopRecordingAndTranscribe()}
               onToggleMic={() => void voiceRef.current?.toggleListening()}

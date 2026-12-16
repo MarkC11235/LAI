@@ -576,3 +576,14 @@ export interface CoordinatorTurn {
   state: "queued" | "running";
   started_at: number;
 }
+
+/** A running chat turn as other devices see it (`chat_turn_live`, /api/chat/live). */
+export interface LiveTurnSnapshot {
+  thread_id: string;
+  /** Unix seconds. */
+  started_at: number;
+  status: { phase?: string; message?: string; progress?: { done: number; total: number } | null; tool?: string };
+  content: string;
+  reasoning: string;
+  tools: ToolCallRecord[];
+}
