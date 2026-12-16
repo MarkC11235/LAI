@@ -704,6 +704,22 @@ export function App() {
 
       const ctrl = new AbortController();
       abortRef.current = ctrl;
+      // Dead-stream watchdog: a phone back from the background can hold a connection that
+      // never delivers again, without any error or visibility event. If nothing arrives for
+      // a while but the turn is still running on the server, switch to its live view.
+      let lastChunkAt = Date.now();
+      const watchdog = window.setInterval(() => {
+        if (Date.now() - lastChunkAt < 6000 || abortRef.current !== ctrl) return;
+        void api
+          .liveChat(tid)
+          .then(({ live }) => {
+            if (live && abortRef.current === ctrl && Date.now() - lastChunkAt >= 6000) {
+              detachedRef.current = true;
+              ctrl.abort();
+            }
+          })
+          .catch(() => undefined);
+      }, 1000);
 
       try {
         await streamChat(
@@ -721,6 +737,7 @@ export function App() {
             ...(followUpActionId ? { follow_up_action_id: followUpActionId } : {}),
           },
           (event, data) => {
+            lastChunkAt = Date.now();
             if (event === "user_message") {
               const um = data as unknown as ChatMessage;
               setMessages((prev) => (prev.some((m) => m.id === um.id) ? prev : [...prev, um]));
@@ -837,6 +854,7 @@ export function App() {
           }
         }
       } finally {
+        window.clearInterval(watchdog);
         detachedRef.current = false;
         setIsStreaming(false);
         setTurnPhase(null);

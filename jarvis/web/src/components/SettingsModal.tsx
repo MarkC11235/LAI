@@ -663,7 +663,13 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
           )}
         </div>
 
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
+        <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 8, marginTop: 14 }}>
+          <span
+            style={{ marginRight: "auto", fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--text-dim)" }}
+            title="When this copy of the HUD was built (UTC). After an update, it should match the server's build."
+          >
+            HUD build {__BUILD_TIME__} UTC
+          </span>
           <button className="btn ghost" onClick={onClose}>
             Cancel
           </button>
