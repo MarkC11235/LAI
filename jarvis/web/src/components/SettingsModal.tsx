@@ -285,6 +285,21 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
                 </div>
               </div>
 
+              <div style={{ fontSize: 12 }}>
+                <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={form.review_mission_tasks ?? true}
+                    onChange={(e) => setForm({ ...form, review_mission_tasks: e.target.checked })}
+                  />
+                  Review Each Agent Task Before Dependents Start
+                </label>
+                <div style={{ fontSize: 10.5, color: "var(--text-muted)", marginTop: 3, marginLeft: 22 }}>
+                  J.A.R.V.I.S. runs the project&apos;s tests, reads the diff, and approves or sends work back.
+                  Adds one coordinator turn per task.
+                </div>
+              </div>
+
               {targetGroups.length > 0 && (
                 <div>
                   <label className="hud-label" style={{ marginBottom: 4 }}>

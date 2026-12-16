@@ -25,7 +25,8 @@ from jarvis.server.tools import ToolRuntime
 
 logger = logging.getLogger(__name__)
 
-MAX_COORDINATOR_TOOL_ROUNDS = 4
+# A review takes ~4 rounds on its own (diff, checks, verdict, merge on the last task).
+MAX_COORDINATOR_TOOL_ROUNDS = 6
 # Room for reasoning plus the reply. 500 tokens could all go to reasoning on a
 # thinking model (GLM-5.3-Flash on high), leaving an empty reply.
 COORDINATOR_MAX_TOKENS = 4096
@@ -37,7 +38,13 @@ COORDINATOR_TIMEOUT = httpx.Timeout(600.0, connect=10.0)
 # check-ins) gets low, so a slow model answers quickly.
 _DEEP_TRIGGERS = frozenset({"task_failed", "all_tasks_finished", "task_review", "worker_question"})
 # Task states that still hold a worker (and keep the mission from finishing).
-ACTIVE_TASK_STATUSES = ("queued", "running", "waiting_permission", "waiting_input")
+ACTIVE_TASK_STATUSES = ("queued", "running", "waiting_permission", "waiting_input", "in_review")
+# Wakeups that don't count against a mission's coordinator_turns: each is tied to
+# one task event (bounded by tasks x MAX_REVIEW_ROUNDS), and counting them would
+# exhaust an 8-turn budget halfway through a 10-task mission.
+_UNMETERED_TRIGGERS = frozenset({"task_review", "worker_question"})
+# A worker's session holds a task in these states; a completion in any other is stale.
+_WORKING_TASK_STATUSES = ("running", "waiting_permission", "waiting_input")
 # States a busy session can sit in while blocked on the user or J.A.R.V.I.S.
 _BLOCKED_TASK_STATUSES = ("waiting_permission", "waiting_input")
 _COORDINATOR_ALLOWED_TOOLS = frozenset({
@@ -50,6 +57,8 @@ _COORDINATOR_ALLOWED_TOOLS = frozenset({
     "read_project_file",
     "inspect_project_git",
     "answer_coding_question",
+    "run_worktree_checks",
+    "review_mission_task",
 })
 
 
@@ -67,6 +76,31 @@ def coordinator_request_options(model_id: str, trigger: str) -> dict[str, Any]:
     if kwargs:
         options["chat_template_kwargs"] = kwargs
     return options
+
+
+def format_review_for_prompt(mission: dict[str, Any], task: dict[str, Any]) -> str:
+    """The coordinator's brief for reviewing one finished task before its dependents start."""
+    role = str(task.get("role") or "")
+    sid = str(task.get("opencode_session_id") or "")
+    files = ", ".join((task.get("changed_files") or [])[:20]) or "(none reported)"
+    dependents = [
+        t["role"] for t in mission.get("tasks") or [] if role in (t.get("depends_on") or [])
+    ]
+    rounds = int(task.get("review_rounds") or 0)
+    return "\n".join([
+        f"Review task '{role}' (session_id={sid}, branch={task.get('branch_name') or '?'}, "
+        f"revisions so far: {rounds}).",
+        f"  Its instructions: {str(task.get('prompt') or '')[:600]}",
+        f"  Worker's final message: {str(task.get('result_summary') or '')[:400]}",
+        f"  Files changed: {files}",
+        f"  Waiting on it: {', '.join(dependents) or 'nothing (no dependents)'}",
+        "Steps: inspect_worktree_diff(session_id) for commits and uncommitted changes, and "
+        "run_worktree_checks(session_id) for the project's tests and lint. Then call "
+        f"review_mission_task(mission_id, role='{role}', verdict=...): approve if the work does "
+        "what its instructions ask, is committed, and checks pass (or none exist); revise with "
+        "specific, fixable feedback (it goes back to the same worker); reject only if the "
+        "approach is wrong, then consider update_mission(retry_task=...).",
+    ])
 
 
 def format_question_for_prompt(question: dict[str, Any], *, session_id: str) -> str:
@@ -269,12 +303,22 @@ class MissionOrchestrator:
             mission = self.db.get_mission(mission_id)
             if not mission or mission["status"] in ("aborted", "completed"):
                 return True
+            task = self.db.get_mission_task_by_session(session_id) or task
+            if task["status"] not in _WORKING_TASK_STATUSES:
+                return True  # already settled (in review, done, failed): a stale completion
 
             failed = bool(tool_errors)
             summary = _brief_snippet(tool_errors[0] if failed else (last_text or "Completed."))
+            # Successful worktree tasks wait for J.A.R.V.I.S.'s review before their
+            # dependents start; tasks without a worktree have no diff to review.
+            review = (
+                not failed
+                and bool(task.get("worktree_dir"))
+                and bool(self.db.get_settings().get("review_mission_tasks", True))
+            )
             self.db.update_mission_task(
                 task["id"],
-                status="failed" if failed else "done",
+                status="failed" if failed else ("in_review" if review else "done"),
                 result_summary=summary,
                 changed_files=changed_files[:40],
                 error="; ".join(tool_errors[:3]) if failed else "",
@@ -293,6 +337,15 @@ class MissionOrchestrator:
         # mission stay single-flight without holding up the watcher.
         if failed:
             self._spawn_wakeup(mission_id, trigger="task_failed", trigger_role=task["role"])
+        elif review:
+            self._spawn_wakeup(
+                mission_id,
+                trigger="task_review",
+                trigger_role=task["role"],
+                detail=format_review_for_prompt(
+                    mission, {**task, "result_summary": summary, "changed_files": changed_files},
+                ),
+            )
         elif not active_tasks:
             self._spawn_wakeup(mission_id, trigger="all_tasks_finished", trigger_role=task["role"])
         elif dispatched:
@@ -300,6 +353,33 @@ class MissionOrchestrator:
             pass
 
         return True
+
+    def resume_review(self, task: dict[str, Any]) -> None:
+        """Re-wake the coordinator for a task left in review, e.g. across a server restart."""
+        mission = self.db.get_mission(str(task["mission_id"]))
+        if not mission or mission["status"] in ("aborted", "completed"):
+            return
+        self._spawn_wakeup(
+            str(mission["id"]),
+            trigger="task_review",
+            trigger_role=str(task["role"]),
+            detail=format_review_for_prompt(mission, task),
+        )
+
+    async def _settle_unreviewed(self, mission_id: str, role: str) -> None:
+        """Approve a task the coordinator left in review, so a mission never stalls on a review.
+
+        Covers a coordinator model that is unset, unreachable, or answers without a verdict.
+        Reviews are an extra check: without one, the task proceeds as it did before reviews.
+        """
+        mission = self.db.get_mission(mission_id)
+        task = next((t for t in (mission or {}).get("tasks") or [] if t["role"] == role), None)
+        if not task or task["status"] != "in_review":
+            return
+        logger.warning("No review verdict for %s/%s; approving by default", mission_id, role)
+        await self.missions.review_task(
+            mission_id, role, "approve", "No verdict from the coordinator; approved without review.",
+        )
 
     async def _wake_coordinator(
         self,
@@ -323,9 +403,10 @@ class MissionOrchestrator:
         }
         failed_roles = [t["role"] for t in (mission.get("tasks") or []) if t["status"] == "failed"]
 
+        metered = trigger not in _UNMETERED_TRIGGERS
         cur_turns = int(mission.get("coordinator_turns") or 0)
         max_turns = int(mission.get("max_turns") or 8)
-        if cur_turns >= max_turns:
+        if metered and cur_turns >= max_turns:
             final_status = "failed" if failed_roles else "awaiting_user"
             mission = self.db.update_mission(mission_id, status=final_status) or mission
             debrief = (
@@ -337,7 +418,10 @@ class MissionOrchestrator:
             self._post_debrief(mission, debrief, failed=bool(failed_roles))
             return
 
-        self.db.update_mission(mission_id, coordinator_turns=cur_turns + 1, status="reviewing")
+        if metered:
+            self.db.update_mission(mission_id, coordinator_turns=cur_turns + 1, status="reviewing")
+        else:
+            self.db.update_mission(mission_id, status="reviewing")
 
         debrief = await self._run_coordinator_llm(
             mission_id=mission_id,
@@ -347,11 +431,27 @@ class MissionOrchestrator:
             detail=detail,
         )
 
+        if trigger == "task_review":
+            await self._settle_unreviewed(mission_id, trigger_role)
+
         # Re-read after coordinator tool calls (it may have added/retried tasks or merged!)
         refreshed = self.db.get_mission(mission_id) or mission
         tasks = refreshed.get("tasks") or []
         still_active = any(t["status"] in ACTIVE_TASK_STATUSES for t in tasks)
         still_failed = [t["role"] for t in tasks if t["status"] == "failed"]
+
+        if (
+            trigger == "task_review"
+            and not still_active
+            and refreshed["status"] not in ("completed", "aborted", "failed")
+        ):
+            # The last review settled the last task. Hand over to the normal end-of-mission
+            # turn (merge in autonomous mode, debrief in supervised) unless the reviewer
+            # already finished the mission itself.
+            await self._wake_coordinator(
+                mission_id, trigger="all_tasks_finished", trigger_role=trigger_role,
+            )
+            return
 
         if still_active:
             if refreshed["status"] == "reviewing":

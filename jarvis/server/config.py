@@ -77,6 +77,11 @@ DEFAULT_USER_SETTINGS: dict[str, object] = {
     "auto_open_coding_tab": True,
     "agent_notify_mode": "vocal",  # "vocal" (chat + voice + chime) | "quiet" (chat + toast only)
     "orchestrator_mode": "supervised",  # "supervised" (human approves merges) | "autonomous"
+    # J.A.R.V.I.S. reviews each finished worktree task (diff + checks) before its dependents start
+    "review_mission_tasks": True,
+    # Per-project check commands for reviews, e.g. {"Monster Survival": ["bash test.sh"]};
+    # projects not listed get detected commands (test.sh, make test, npm test, pytest, ruff)
+    "worktree_check_commands": {},
     "default_chat_mode": "act",  # "act" | "plan" (per-thread default interaction mode)
     "confirm_before_action": True,  # Require explicit user confirmation before executing action tools
     "target_tiers": {},  # Optional tier overrides, e.g. {"SYCL1": 1, "VICTUS": 1, "HP": 2}

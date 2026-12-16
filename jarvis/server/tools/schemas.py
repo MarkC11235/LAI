@@ -203,6 +203,28 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "run_worktree_checks",
+            "description": (
+                "Run the project's own tests and lint in a coding session's git worktree (commands "
+                "from the worktree_check_commands setting, or detected: test.sh, make test, npm "
+                "test, pytest, ruff). Returns each command's exit code and output tail. Runs the "
+                "worker's code on the CPU; up to 5 minutes per command."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "description": "OpenCode session ID."},
+                    "project": {
+                        "type": "string",
+                        "description": "Optional project hint if session_id is omitted.",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "inspect_worktree_diff",
             "description": (
                 "Inspect an isolated coding session's git worktree: commits, uncommitted files, "
@@ -386,6 +408,30 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
                         "description": "Maximum missions to return (1-30, default 10).",
                     },
                 },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "review_mission_task",
+            "description": (
+                "Settle a mission task that is in review (status in_review): approve lets its "
+                "dependents start; revise sends specific feedback back to the same worker (at "
+                "most twice per task), and it is reviewed again when done; reject fails it."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "mission_id": {"type": "string"},
+                    "role": {"type": "string", "description": "The task's role."},
+                    "verdict": {"type": "string", "enum": ["approve", "revise", "reject"]},
+                    "feedback": {
+                        "type": "string",
+                        "description": "Required for revise: what to fix. Optional note otherwise.",
+                    },
+                },
+                "required": ["mission_id", "role", "verdict"],
             },
         },
     },

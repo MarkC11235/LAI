@@ -1,6 +1,6 @@
 # J.A.R.V.I.S. active supervision plan
 
-Status: Phases A and C done; C verified live (2026-12-16). Follows
+Status: Phases A, B and C done; C verified live, A and B not yet (2026-12-16). Follows
 [jarvis-orchestrator-plan.md](jarvis-orchestrator-plan.md).
 
 ## Problem
@@ -55,15 +55,44 @@ share the prefix. Measure before changing.
 
 ## Phase B: review each task before its dependents start
 
-- A successful finish moves a task to a new `reviewing` state instead of
-  `done`, and wakes the coordinator with trigger `task_review`.
-- New coordinator tool `run_worktree_checks`: runs the project's tests and lint
-  in the task's worktree, CPU only, with a timeout. Commands detected (pytest,
-  ruff, npm test) or configured per project.
-- The coordinator reads `inspect_worktree_diff` and the check results, then
-  approves (task becomes `done`, `dispatch_ready` runs) or sends fixes back to
-  the same session with `send_to_coding_session`, or retries elsewhere.
-- Supervised mode keeps merging manual; reviews run in both modes.
+Done (2026-12-16), not yet verified live.
+
+- A successful worktree task moves to `in_review` (not `done`), and the
+  coordinator wakes with trigger `task_review` and a brief: the task's
+  instructions, the worker's final message, changed files, and what waits on
+  it. Its dependents stay locked. Tasks without a worktree skip review (no
+  diff). Setting `review_mission_tasks` (default on) controls it.
+- `run_worktree_checks` (`jarvis/server/checks.py`) runs the project's checks
+  in the worktree: `worktree_check_commands[project]` from settings, else
+  detected (`test.sh`, `make test`, a real `npm test`, pytest, ruff). CPU only,
+  300 s per command, process group killed on timeout; a missing tool (exit
+  126/127) is reported, not counted as a failure. The model never supplies a
+  command. The commands run the worker's code, which the worker already ran
+  through OpenCode's bash tool, so this adds no capability.
+- `review_mission_task(mission_id, role, verdict, feedback)`: `approve` marks
+  the task done and dispatches its dependents; `revise` sends the feedback to
+  the same worker session (at most `MAX_REVIEW_ROUNDS` = 2 per task) and the
+  task is reviewed again when it finishes; `reject` fails it, after which
+  `update_mission(retry_task=...)` can requeue it.
+- A review never stalls a mission: if the coordinator ends its turn without a
+  verdict (model unset, unreachable, or it forgot), the task is approved with a
+  log warning, as it would have been before reviews existed.
+- Reviews and worker questions don't count against `coordinator_turns`; each
+  is tied to one task event and bounded, and counting them would exhaust an
+  8-turn budget halfway through a 10-task mission.
+- When the last task's review settles it, the normal `all_tasks_finished` turn
+  runs (merge in autonomous mode), unless the reviewer already finished the
+  mission.
+- A task still in review across a server restart gets its review restarted.
+- A completion for a task that is no longer working (in review, done, failed)
+  is ignored as stale.
+- HUD toggle: Settings → "Review Each Agent Task Before Dependents Start". It
+  is read at each task completion, so it applies to running missions; tasks
+  already in review still finish their review.
+
+Cost: one coordinator turn per task, a few minutes each on GLM-5.3-Flash. They
+run while the peers work on other tasks, but on one slot they queue with chat
+turns.
 
 ## Phase C: workers can ask questions
 

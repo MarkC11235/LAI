@@ -324,6 +324,11 @@ class CodingSessionWatcher:
     ) -> None:
         """Reconcile mission tasks whose OpenCode sessions finished or disappeared while JARVIS was down."""
         for task in active_tasks:
+            if task.get("status") == "in_review":
+                # Its review wakeup died with the old process; start it again.
+                if self.orchestrator is not None:
+                    self.orchestrator.resume_review(task)
+                continue
             sid = str(task.get("opencode_session_id") or "")
             if not sid or sid in self._active or perms_by_sid.get(sid):
                 continue

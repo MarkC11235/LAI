@@ -156,6 +156,7 @@ CREATE TABLE IF NOT EXISTS mission_tasks (
     worktree_dir TEXT NOT NULL DEFAULT '',
     branch_name TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'queued',
+    review_rounds INTEGER NOT NULL DEFAULT 0,
     result_summary TEXT NOT NULL DEFAULT '',
     changed_files_json TEXT NOT NULL DEFAULT '[]',
     error TEXT NOT NULL DEFAULT '',
@@ -250,6 +251,10 @@ class JarvisDB:
             for col in extra_cs_cols:
                 if col not in cs_cols:
                     conn.execute(f"ALTER TABLE coding_sessions ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            mt_cols = {row["name"] for row in conn.execute("PRAGMA table_info(mission_tasks)")}
+            if "review_rounds" not in mt_cols:
+                # Reviewer send-backs so far; bounds how often one task can be revised.
+                conn.execute("ALTER TABLE mission_tasks ADD COLUMN review_rounds INTEGER NOT NULL DEFAULT 0")
             self._migrate_retired_model_ids(conn)
 
     @staticmethod
@@ -1125,7 +1130,7 @@ class JarvisDB:
         with self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM mission_tasks "
-                "WHERE status IN ('running', 'waiting_permission', 'waiting_input') "
+                "WHERE status IN ('running', 'waiting_permission', 'waiting_input', 'in_review') "
                 "ORDER BY created_at ASC",
             ).fetchall()
             return [self._decode_mission_task(r) for r in rows]
@@ -1144,6 +1149,7 @@ class JarvisDB:
             "result_summary",
             "error",
             "completed_at",
+            "review_rounds",
         }
         updates: list[str] = []
         params: list[Any] = []

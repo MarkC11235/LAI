@@ -98,6 +98,11 @@ def describe_action(name: str, args: dict[str, Any]) -> str:
     if name == "update_mission":
         mid = str(args.get("mission_id") or "mission")
         return f"Update mission {mid}"
+    if name == "review_mission_task":
+        verdict = str(args.get("verdict") or "review")
+        return f"{verdict.capitalize()} mission task {args.get('role') or ''}".strip()
+    if name == "run_worktree_checks":
+        return f"Run tests and lint in worktree ({args.get('session_id') or args.get('project') or 'latest'})"
     if name in ("abort_coding_session", "abort_mission"):
         target = str(args.get("mission_id") or args.get("session_id") or args.get("project") or "active")
         return f"Abort {name.replace('abort_', '').replace('_', ' ')} ({target})"
@@ -254,6 +259,10 @@ class ToolRuntime:
                 return await coding.answer_coding_question(
                     self.db, self.opencode, arguments, thread_id=thread_id,
                 )
+            if name == "run_worktree_checks":
+                return await asyncio.to_thread(
+                    coding.run_worktree_checks, self.db, arguments, thread_id=thread_id,
+                )
             if name == "inspect_worktree_diff":
                 return await asyncio.to_thread(
                     coding.inspect_worktree_diff, self.db, arguments, thread_id=thread_id,
@@ -287,6 +296,15 @@ class ToolRuntime:
                     return {"error": "Mission manager is not initialized"}
                 return await asyncio.to_thread(
                     self.missions.get_mission_status, arguments.get("mission_id"),
+                )
+            if name == "review_mission_task":
+                if not self.missions:
+                    return {"error": "Mission manager is not initialized"}
+                return await self.missions.review_task(
+                    str(arguments["mission_id"]),
+                    str(arguments["role"]),
+                    str(arguments.get("verdict") or ""),
+                    str(arguments.get("feedback") or ""),
                 )
             if name == "update_mission":
                 if not self.missions:

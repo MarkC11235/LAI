@@ -108,6 +108,8 @@ export interface JarvisSettings {
   auto_open_coding_tab: boolean;
   agent_notify_mode: AgentNotifyMode;
   orchestrator_mode?: OrchestratorMode;
+  /** J.A.R.V.I.S. reviews each finished worktree task before its dependents start. */
+  review_mission_tasks?: boolean;
   default_chat_mode?: ChatMode;
   reasoning_effort?: ReasoningEffort;
   confirm_before_action?: boolean;
@@ -298,7 +300,7 @@ export interface WorktreeInfo {
 
 export type MissionComplexity = "high" | "medium" | "low";
 export type MissionStatus = "running" | "reviewing" | "awaiting_user" | "completed" | "failed" | "aborted";
-export type MissionTaskStatus = "queued" | "running" | "waiting_permission" | "waiting_input" | "done" | "failed" | "aborted";
+export type MissionTaskStatus = "queued" | "running" | "waiting_permission" | "waiting_input" | "in_review" | "done" | "failed" | "aborted";
 
 export interface MissionTask {
   id: string;

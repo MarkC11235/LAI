@@ -19,7 +19,13 @@ interface ActiveAgentsStripProps {
 
 function workerDotClass(status: string): string {
   if (status === "done" || status === "completed") return "emerald";
-  if (status === "running" || status === "reviewing" || status === "awaiting_user" || status === "busy") {
+  if (
+    status === "running" ||
+    status === "reviewing" ||
+    status === "in_review" ||
+    status === "awaiting_user" ||
+    status === "busy"
+  ) {
     return "amber";
   }
   if (status === "failed" || status === "waiting_permission" || status === "waiting_input") return "crimson";
@@ -28,7 +34,7 @@ function workerDotClass(status: string): string {
 
 function workerPillClass(status: string): string {
   if (status === "done") return "emerald";
-  if (status === "running" || status === "busy") return "amber";
+  if (status === "running" || status === "in_review" || status === "busy") return "amber";
   if (status === "failed" || status === "waiting_permission" || status === "waiting_input") return "crimson";
   return "muted";
 }
@@ -118,7 +124,13 @@ export function ActiveAgentsStrip({
                     <span className="comms-chip-target">{target}</span>
                     <span>{t.role}</span>
                     <span className="comms-chip-state">
-                      {t.status === "waiting_permission" ? "approval" : t.status === "waiting_input" ? "question" : t.status}
+                      {t.status === "waiting_permission"
+                        ? "approval"
+                        : t.status === "waiting_input"
+                          ? "question"
+                          : t.status === "in_review"
+                            ? "review"
+                            : t.status}
                     </span>
                   </button>
                 );

@@ -218,6 +218,10 @@ def select_target_for_task(
     return None
 
 
+# How many times a reviewer may send one task back to its worker.
+MAX_REVIEW_ROUNDS = 2
+
+
 def compose_worker_prompt(mission: dict[str, Any], task: dict[str, Any]) -> str:
     """Build the full OpenCode prompt for a mission worker with upstream context and notes."""
     parts = [
@@ -645,6 +649,84 @@ class MissionManager:
         self._emit("mission_updated", {"mission": updated})
         return {"ok": True, "actions": actions, "dispatched": dispatched, "mission": updated}
 
+    async def review_task(
+        self,
+        mission_id: str,
+        role: str,
+        verdict: str,
+        feedback: str = "",
+    ) -> dict[str, Any]:
+        """Settle a task in review: approve it, send it back to its worker, or reject it.
+
+        approve: the task is done and its dependents may start.
+        revise:  the feedback goes to the same worker session, at most
+                 MAX_REVIEW_ROUNDS times; the task is reviewed again when it finishes.
+        reject:  the task fails; update_mission(retry_task=...) can requeue it.
+        """
+        mission = self.db.get_mission(mission_id)
+        if not mission:
+            raise MissionError(f"Mission '{mission_id}' not found.")
+        task = next((t for t in mission.get("tasks") or [] if t["role"] == role), None)
+        if not task:
+            raise MissionError(f"Mission '{mission_id}' has no task '{role}'.")
+        if task["status"] != "in_review":
+            return {"ok": False, "error": f"Task '{role}' is {task['status']}, not in review."}
+        verdict = verdict.strip().lower()
+        feedback = feedback.strip()
+
+        if verdict == "approve":
+            self.db.update_mission_task(task["id"], status="done")
+            if feedback:
+                self.db.add_mission_note(mission_id, "jarvis", f"Review of {role}: {feedback}")
+            await self.dispatch_ready(mission_id)
+        elif verdict == "revise":
+            rounds = int(task.get("review_rounds") or 0)
+            if rounds >= MAX_REVIEW_ROUNDS:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Task '{role}' was already sent back {rounds} time(s), the limit. "
+                        "Approve it or reject it."
+                    ),
+                }
+            if not feedback:
+                return {"ok": False, "error": "Say what to fix: feedback is required to revise."}
+            _, models = self.telemetry.load_registry_models()
+            sent = await coding.send_to_coding_session(
+                self.db,
+                self.opencode,
+                {
+                    "session_id": task["opencode_session_id"],
+                    "prompt": (
+                        "Review feedback from J.A.R.V.I.S. (the mission coordinator):\n"
+                        f"{feedback}\n\n"
+                        "Fix these, re-run the project's checks, commit on your branch, and finish "
+                        "with a short summary of what changed."
+                    ),
+                },
+                thread_id=mission.get("thread_id"),
+                on_dispatched=self.on_session_dispatched,
+                registry_models=models,
+            )
+            if not sent.get("ok"):
+                return {"ok": False, "error": sent.get("error") or "Could not reach the worker."}
+            self.db.update_mission_task(
+                task["id"], status="running", review_rounds=rounds + 1, completed_at=None,
+            )
+        elif verdict == "reject":
+            self.db.update_mission_task(
+                task["id"],
+                status="failed",
+                error=f"Rejected in review: {feedback or 'no reason given'}",
+                completed_at=time.time(),
+            )
+        else:
+            return {"ok": False, "error": "verdict must be approve, revise or reject."}
+
+        updated = self.db.get_mission(mission_id) or mission
+        self._emit("mission_updated", {"mission": updated})
+        return {"ok": True, "role": role, "verdict": verdict, "mission": updated}
+
     async def abort_mission(self, mission_id: str) -> dict[str, Any]:
         mission = self.db.get_mission(mission_id)
         if not mission:
@@ -653,7 +735,7 @@ class MissionManager:
         aborted_sessions: list[str] = []
         now = time.time()
         for t in mission.get("tasks") or []:
-            holds_worker = t["status"] in ("running", "waiting_permission", "waiting_input")
+            holds_worker = t["status"] in ("running", "waiting_permission", "waiting_input", "in_review")
             if holds_worker and t.get("opencode_session_id"):
                 with contextlib.suppress(OpenCodeError, Exception):
                     await self.opencode.abort_session(
@@ -661,7 +743,7 @@ class MissionManager:
                         directory=t.get("worktree_dir") or mission["repo_dir"],
                     )
                 aborted_sessions.append(t["opencode_session_id"])
-            if t["status"] in ("queued", "running", "waiting_permission", "waiting_input"):
+            if t["status"] in ("queued", "running", "waiting_permission", "waiting_input", "in_review"):
                 self.db.update_mission_task(t["id"], status="aborted", completed_at=now)
 
         updated = self.db.update_mission(mission_id, status="aborted", completed_at=now) or mission
@@ -679,7 +761,7 @@ class MissionManager:
             sid = str(t.get("opencode_session_id") or "")
             if sid:
                 worker_sessions.append(sid)
-            if t["status"] in ("running", "waiting_permission", "waiting_input") and sid:
+            if t["status"] in ("running", "waiting_permission", "waiting_input", "in_review") and sid:
                 with contextlib.suppress(OpenCodeError, Exception):
                     await self.opencode.abort_session(
                         sid,

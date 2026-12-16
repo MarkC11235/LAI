@@ -10,7 +10,7 @@ from typing import Any
 
 import httpx
 
-from jarvis.server import worktrees
+from jarvis.server import checks, worktrees
 from jarvis.server.db import JarvisDB
 from jarvis.server.opencode import OpenCodeClient, OpenCodeError
 from jarvis.server.telemetry import effective_target_models, resolve_coding_model, resolve_target_key
@@ -583,6 +583,23 @@ def inspect_worktree_diff(
         "target": tracked.get("target") or None,
         **info,
     }
+
+
+def run_worktree_checks(
+    db: JarvisDB,
+    args: dict[str, Any],
+    *,
+    thread_id: str | None = None,
+) -> dict[str, Any]:
+    """Run the project's tests and lint in a session's worktree (blocking; call in a thread)."""
+    tracked = _require_worktree_session(db, args, thread_id=thread_id)
+    repo_dir = str(tracked.get("repo_dir") or "")
+    result = checks.run_worktree_checks(
+        Path(tracked["worktree_dir"]),
+        project=Path(repo_dir).name if repo_dir else "",
+        overrides=db.get_settings().get("worktree_check_commands") or {},
+    )
+    return {"session_id": tracked["opencode_session_id"], **result}
 
 
 def merge_coding_worktree(

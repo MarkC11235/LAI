@@ -1483,6 +1483,8 @@ def test_mission_orchestrator_event_loop_autonomous_merge_and_turn_cap(tmp_path:
     mgr = MissionManager(db=db, opencode=oc, telemetry=tel, publish=publish)  # type: ignore[arg-type]
     tools = ToolRuntime(cfg, db, oc, tel, publish=publish, missions=mgr)  # type: ignore[arg-type]
     orch = MissionOrchestrator(config=cfg, db=db, missions=mgr, tools=tools, publish=publish)
+    # This test covers the flow without per-task review (test_review_* cover reviews).
+    db.update_settings({"review_mission_tasks": False})
 
     # Create a 2-stage autonomous mission: builder -> verifier
     created = asyncio.run(mgr.create_mission(
@@ -3018,7 +3020,7 @@ def test_coordinator_wakeup_does_not_block_the_caller(monkeypatch) -> None:
 
     class FakeDB:
         def get_mission_task_by_session(self, sid: str) -> dict:
-            return {"id": "t1", "mission_id": "m1", "role": "solo"}
+            return {"id": "t1", "mission_id": "m1", "role": "solo", "status": "running"}
 
         def get_mission(self, mid: str) -> dict:
             return {"id": mid, "status": "running", "tasks": [{"role": "solo", "status": "failed"}]}
@@ -3254,3 +3256,200 @@ def test_watcher_holds_a_mission_task_while_its_worker_asks(tmp_path: Path, monk
 
     asyncio.run(scenario())
     assert any(m["meta"].get("kind") == "coding_question" for m in db.list_messages(thread["id"]))
+
+
+def test_worktree_checks_detect_run_and_bound(tmp_path: Path) -> None:
+    from jarvis.server import checks
+
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    # npm's placeholder test script is not a check
+    (wt / "package.json").write_text('{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}')
+    assert checks.detect_check_commands(wt) == []
+    res = checks.run_worktree_checks(wt, project="demo")
+    assert res["ok"] and res["all_passed"] is None and "No checks found" in res["note"]
+
+    (wt / "test.sh").write_text("echo 7/7 passed\n")
+    res = checks.run_worktree_checks(wt, project="demo")
+    assert res["commands"] == ["bash test.sh"] and res["source"] == "detected"
+    assert res["all_passed"] is True and "7/7 passed" in res["results"][0]["output_tail"]
+
+    (wt / "test.sh").write_text("echo 1 failed; exit 1\n")
+    assert checks.run_worktree_checks(wt, project="demo")["all_passed"] is False
+
+    # Settings override detection; a missing tool is reported, not counted as a failure.
+    res = checks.run_worktree_checks(
+        wt, project="demo", overrides={"demo": ["definitely-not-a-command-xyz", "true"]},
+    )
+    assert res["source"] == "settings"
+    assert res["results"][0]["unavailable"] is True and res["all_passed"] is True
+
+    # A hung check is killed at the timeout, child processes included.
+    slow = checks.run_command(wt, "sleep 30 & sleep 30", timeout=1)
+    assert slow["timed_out"] is True and slow["passed"] is False and slow["duration_s"] < 10
+
+
+class _ReviewOpenCode:
+    def __init__(self) -> None:
+        self.prompts: list[tuple[str, str]] = []
+
+    async def ensure_running(self) -> bool:
+        return True
+
+    async def list_all_questions(self, directories: list) -> list:
+        return []
+
+    async def get_session_detail(self, sid: str, directory=None) -> dict:
+        return {"messages": []}
+
+    async def send_prompt(self, sid: str, prompt: str, *, directory=None, model_id=None, async_mode=True):
+        self.prompts.append((sid, prompt))
+        return {"accepted": True}
+
+
+class _ReviewTelemetry:
+    def load_registry_models(self) -> tuple:
+        return None, []
+
+
+def _review_mission(tmp_path: Path) -> tuple:
+    db = JarvisDB(tmp_path / "jarvis.db")
+    thread = db.create_thread("Swarm")
+    mission = db.create_mission(
+        title="Night Shift", goal="Monsters then balance", project="Monster Survival",
+        repo_dir=str(tmp_path), mode="autonomous", thread_id=thread["id"],
+    )
+    for role, deps in (("monsters", []), ("balance", ["monsters"])):
+        db.add_mission_task(
+            mission_id=mission["id"], role=role, title=role.capitalize(), prompt=f"Do {role}",
+            depends_on=deps,
+        )
+    tasks = {t["role"]: t for t in (db.get_mission(mission["id"]) or {})["tasks"]}
+    db.update_mission_task(
+        tasks["monsters"]["id"], status="running", opencode_session_id="ses_monsters",
+        worktree_dir=str(tmp_path / "wt-monsters"), branch_name="jarvis/monsters",
+    )
+    return db, mission["id"], thread["id"]
+
+
+def _task(db, mission_id: str, role: str) -> dict:
+    return next(t for t in (db.get_mission(mission_id) or {})["tasks"] if t["role"] == role)
+
+
+def test_review_task_verdicts_and_revision_limit(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    from jarvis.server.missions import MAX_REVIEW_ROUNDS, MissionManager
+
+    db, mid, _ = _review_mission(tmp_path)
+    oc = _ReviewOpenCode()
+    mgr = MissionManager(db=db, opencode=oc, telemetry=_ReviewTelemetry())  # type: ignore[arg-type]
+    dispatches: list[str] = []
+
+    async def fake_dispatch(mission_id=None) -> list:
+        dispatches.append(str(mission_id))
+        return []
+
+    monkeypatch.setattr(mgr, "dispatch_ready", fake_dispatch)
+    monsters = _task(db, mid, "monsters")
+
+    # Only a task in review can be settled.
+    res = asyncio.run(mgr.review_task(mid, "monsters", "approve"))
+    assert res["ok"] is False and "not in review" in res["error"]
+
+    # Revise: the feedback goes to the same session, and the task runs again.
+    db.update_mission_task(monsters["id"], status="in_review")
+    res = asyncio.run(mgr.review_task(mid, "monsters", "revise", "Commit game.js; it is uncommitted."))
+    assert res["ok"] is True
+    assert oc.prompts[-1][0] == "ses_monsters" and "Commit game.js" in oc.prompts[-1][1]
+    assert _task(db, mid, "monsters")["status"] == "running"
+    assert _task(db, mid, "monsters")["review_rounds"] == 1
+    # Revise needs feedback, and stops at the limit.
+    db.update_mission_task(monsters["id"], status="in_review")
+    assert "feedback is required" in asyncio.run(mgr.review_task(mid, "monsters", "revise"))["error"]
+    db.update_mission_task(monsters["id"], review_rounds=MAX_REVIEW_ROUNDS)
+    res = asyncio.run(mgr.review_task(mid, "monsters", "revise", "again"))
+    assert res["ok"] is False and "the limit" in res["error"]
+
+    # Approve: done, and dependents may start.
+    res = asyncio.run(mgr.review_task(mid, "monsters", "approve", "Clean."))
+    assert res["ok"] and _task(db, mid, "monsters")["status"] == "done"
+    assert dispatches == [mid]
+    assert any("Review of monsters: Clean." in n["content"] for n in (db.get_mission(mid) or {})["notes"])
+
+    # Reject: the task fails with the reason.
+    balance = _task(db, mid, "balance")
+    db.update_mission_task(balance["id"], status="in_review")
+    res = asyncio.run(mgr.review_task(mid, "balance", "reject", "Edited files outside its scope."))
+    assert res["ok"] and _task(db, mid, "balance")["status"] == "failed"
+    assert "outside its scope" in _task(db, mid, "balance")["error"]
+
+
+def test_review_flow_holds_dependents_and_never_stalls(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    from jarvis.server.missions import MissionManager
+    from jarvis.server.orchestrator import MissionOrchestrator
+
+    db, mid, _ = _review_mission(tmp_path)
+    mgr = MissionManager(db=db, opencode=_ReviewOpenCode(), telemetry=_ReviewTelemetry())  # type: ignore[arg-type]
+
+    async def no_dispatch(mission_id=None) -> list:
+        return []
+
+    monkeypatch.setattr(mgr, "dispatch_ready", no_dispatch)
+    def status_bundle(mission_id: str) -> dict:
+        return {"mission": db.get_mission(mission_id), "worktrees": {}}
+
+    monkeypatch.setattr(mgr, "get_mission_status", status_bundle)
+    orch = MissionOrchestrator(config=None, db=db, missions=mgr, tools=None)  # type: ignore[arg-type]
+    calls: list[tuple[str, str]] = []
+
+    async def silent_coordinator(**kw) -> None:
+        # A coordinator that answers without calling review_mission_task.
+        calls.append((kw["trigger"], kw["detail"]))
+        return None
+
+    monkeypatch.setattr(orch, "_run_coordinator_llm", silent_coordinator)
+
+    async def scenario() -> None:
+        handled = await orch.on_session_completed(
+            "ses_monsters", last_text="Added 3 monsters", changed_files=["game.js"], tool_errors=[],
+        )
+        assert handled is True
+        # Held in review until the coordinator has run: its dependent can't start yet.
+        assert _task(db, mid, "monsters")["status"] == "in_review"
+        await orch.drain()
+
+    asyncio.run(scenario())
+    # The coordinator got the review brief, with the dependent named.
+    assert calls[0][0] == "task_review"
+    assert "review_mission_task" in calls[0][1] and "Waiting on it: balance" in calls[0][1]
+    # It gave no verdict, so the task was approved rather than left stuck.
+    assert _task(db, mid, "monsters")["status"] == "done"
+    # Reviews don't spend the mission's coordinator turns.
+    assert (db.get_mission(mid) or {})["coordinator_turns"] == 0
+
+    # The last task: after its review settles, the end-of-mission turn runs.
+    balance = _task(db, mid, "balance")
+    db.update_mission_task(
+        balance["id"], status="running", opencode_session_id="ses_balance",
+        worktree_dir=str(tmp_path / "wt-balance"), branch_name="jarvis/balance",
+    )
+    calls.clear()
+
+    async def finish() -> None:
+        await orch.on_session_completed(
+            "ses_balance", last_text="Tuned", changed_files=["game.js"], tool_errors=[],
+        )
+        await orch.drain()
+
+    asyncio.run(finish())
+    assert [c[0] for c in calls] == ["task_review", "all_tasks_finished"]
+    assert _task(db, mid, "balance")["status"] == "done"
+
+    # A late duplicate completion for a settled task is ignored.
+    asyncio.run(orch.on_session_completed(
+        "ses_balance", last_text="again", changed_files=[], tool_errors=["boom"],
+    ))
+    assert _task(db, mid, "balance")["status"] == "done"
