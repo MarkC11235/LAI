@@ -391,7 +391,18 @@ export function ChatView({
             </div>
           )}
 
-          {messages.map((msg, idx) => (
+          {messages.map((msg, idx) =>
+            msg.meta?.kind === "action_followup" ? (
+              <div key={msg.id} className="msg-row assistant">
+                <details className="action-followup">
+                  <summary>
+                    <AlertTriangle size={12} />
+                    Told J.A.R.V.I.S. the approved action failed, so he can fix it or explain.
+                  </summary>
+                  <pre>{msg.content}</pre>
+                </details>
+              </div>
+            ) : (
             <div key={msg.id} className={`msg-row ${msg.role}`}>
               {msg.reasoning && <ReasoningTraceCard reasoning={msg.reasoning} />}
 
@@ -480,7 +491,8 @@ export function ChatView({
                 </div>
               )}
             </div>
-          ))}
+            ),
+          )}
 
           {/* A turn that ended without an answer: say why, offer Retry */}
           {!isStreaming && onRetry && messages.length > 0 && (() => {

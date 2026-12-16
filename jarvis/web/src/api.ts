@@ -125,7 +125,7 @@ export const api = {
     return req<PendingAction[]>(`/api/actions/pending?${qs.toString()}`);
   },
   approveAction: (id: string) =>
-    req<{ ok: boolean; action: PendingAction; result: Record<string, unknown> }>(
+    req<{ ok: boolean; action: PendingAction; result: Record<string, unknown>; follow_up?: boolean }>(
       `/api/actions/${encodeURIComponent(id)}/approve`,
       { method: "POST" },
     ),
@@ -452,6 +452,7 @@ export async function streamChat(
     enable_tools?: boolean;
     spoken?: boolean;
     retry?: boolean;
+    follow_up_action_id?: string;
   },
   onEvent: (event: string, data: Record<string, unknown>) => void,
   signal?: AbortSignal,

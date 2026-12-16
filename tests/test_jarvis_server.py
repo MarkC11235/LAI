@@ -4120,3 +4120,100 @@ def test_chat_turn_stops_with_a_reason_after_the_wait_limit_and_can_be_retried(
         ("user", "Plan the fixes"), ("assistant", "Done, sir."),
     ]
     assert sent[-1][-1]["role"] == "user" and "Plan the fixes" in str(sent[-1][-1]["content"])
+
+
+def test_failed_approved_action_is_reported_to_jarvis_in_a_follow_up_turn(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    import asyncio
+
+    from jarvis.server import chat
+    from jarvis.server.opencode import OpenCodeClient
+    from jarvis.server.tools import ToolRuntime
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    thread = db.create_thread("Follow", mode="act")
+    other = db.create_thread("Other", mode="act")
+    action = db.create_pending_action(
+        thread_id=thread["id"], tool_name="open_coding_session",
+        arguments={"project": "Monster Survival", "task": "Fix spawns"},
+        summary="Open coding session in Monster Survival: Fix spawns",
+    )
+    db.update_pending_action(
+        action["id"], status="failed", error="Project 'Monster Survival' has no git repo",
+    )
+    cfg = ServerConfig(
+        host="127.0.0.1", port=3100, db_path=tmp_path / "jarvis.db", secret_file=tmp_path / "s",
+        opencode_password_file=tmp_path / "p", swap_base_url="http://127.0.0.1:9090",
+        speaches_url="http://127.0.0.1:8001", jarvis_tts_url="http://127.0.0.1:8003",
+        chatterbox_url="http://127.0.0.1:8004", mcpo_url="http://127.0.0.1:8002",
+        searxng_url="http://127.0.0.1:8888", opencode_url="http://127.0.0.1:4096",
+        ldr_url="http://127.0.0.1:5000", webui_url="http://127.0.0.1:3000", web_dist_dir=tmp_path / "dist",
+    )
+
+    class FakeTelemetry:
+        def load_registry_models(self):
+            return {"SYCL0": 31.0}, [{"id": "m", "device": "SYCL0", "vision": False, "tools": False,
+                                      "slot_context": 65536, "engine": "vllm"}]
+
+        def snapshot(self, *, include_services: bool = False):
+            return {"loaded_models": ["m"]}
+
+    tools_rt = ToolRuntime(cfg, db, OpenCodeClient("http://127.0.0.1:1"), FakeTelemetry())  # type: ignore[arg-type]
+    sent: list[list[dict]] = []
+
+    class Resp:
+        status_code = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def aiter_lines(self):
+            yield 'data: {"choices": [{"delta": {"content": "That project has no git repo, sir."}}]}'
+            yield "data: [DONE]"
+
+    class Client:
+        def __init__(self, **_kw) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def get(self, *_a, **_kw):
+            raise chat.httpx.ConnectError("offline")
+
+        def stream(self, _method: str, _url: str, *, json: dict):
+            sent.append(json["messages"])
+            return Resp()
+
+    monkeypatch.setattr(chat.httpx, "AsyncClient", Client)
+
+    async def turn(thread_id: str) -> None:
+        async for _ in chat.stream_chat_turn(
+            config=cfg, db=db, tools_runtime=tools_rt, telemetry=FakeTelemetry(),  # type: ignore[arg-type]
+            thread_id=thread_id, user_text="", mode="act", follow_up_action_id=action["id"],
+        ):
+            pass
+
+    asyncio.run(turn(thread["id"]))
+    msgs = db.list_messages(thread["id"])
+    assert [m["role"] for m in msgs] == ["user", "assistant"]
+    notice = msgs[0]
+    assert notice["meta"] == {"kind": "action_followup", "action_id": action["id"]}
+    expected = (
+        "failed after I approved it", "open_coding_session", "has no git repo", '"task": "Fix spawns"',
+    )
+    for part in expected:
+        assert part in notice["content"], part
+    assert sent[-1][-1]["role"] == "user" and "has no git repo" in str(sent[-1][-1]["content"])
+
+    # Only for a failed action in the same thread: otherwise it's an ordinary (here empty) turn
+    asyncio.run(turn(other["id"]))
+    kinds = [(m.get("meta") or {}).get("kind") for m in db.list_messages(other["id"])]
+    assert "action_followup" not in kinds

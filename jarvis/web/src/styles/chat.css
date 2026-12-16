@@ -756,3 +756,21 @@
 .turn-timeline-toggle { display: inline-flex; flex-direction: column; align-items: flex-start; }
 .turn-timeline-toggle .btn { padding: 0 6px; font-size: 10px; }
 .turn-timeline-toggle:has(.turn-timeline) { flex-basis: 100%; }
+
+/* "Told J.A.R.V.I.S. the approved action failed" (an automatic follow-up turn). */
+.action-followup {
+  max-width: 720px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  border-left: 2px solid rgba(245, 166, 35, 0.5);
+  padding: 2px 8px;
+}
+.action-followup > summary { cursor: pointer; display: flex; align-items: center; gap: 6px; list-style: none; }
+.action-followup > summary > svg { color: var(--amber); }
+.action-followup > pre {
+  white-space: pre-wrap;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  margin: 6px 0 2px;
+  color: var(--text-main);
+}

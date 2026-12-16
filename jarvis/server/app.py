@@ -134,6 +134,8 @@ class ChatRequest(BaseModel):
     spoken: bool = False
     # Re-run the thread's last user message (after a stopped or failed turn) instead of adding one.
     retry: bool = False
+    # Tell J.A.R.V.I.S. that this approved action (in this thread) failed, instead of a message.
+    follow_up_action_id: str | None = None
 
 
 class CreateMemoryRequest(BaseModel):
@@ -709,6 +711,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                     enable_tools=body.enable_tools,
                     spoken=body.spoken,
                     retry=body.retry,
+                    follow_up_action_id=body.follow_up_action_id,
                     publish=hub.publish,
                     is_disconnected=request.is_disconnected,
                 ):
@@ -836,7 +839,8 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                 },
             )
             hub.publish("message_added", {"thread_id": tid, "message": msg})
-        return {"ok": not failed, "action": updated, "result": result}
+        # The HUD follows a failure up with a chat turn (follow_up_action_id) so he hears of it.
+        return {"ok": not failed, "action": updated, "result": result, "follow_up": failed}
 
     @app.post("/api/actions/{action_id}/reject")
     async def reject_pending_action(action_id: str) -> dict[str, Any]:

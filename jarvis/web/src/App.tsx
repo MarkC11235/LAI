@@ -570,7 +570,7 @@ export function App() {
 
   // Core send handler
   const handleSend = useCallback(
-    async (text: string, imgs: string[] = [], spoken = false, retry = false) => {
+    async (text: string, imgs: string[] = [], spoken = false, retry = false, followUpActionId?: string) => {
       if (!authenticated) {
         if (spoken) setStatusLine("Not signed in — voice message not sent");
         return;
@@ -628,6 +628,7 @@ export function App() {
             enable_tools: true,
             spoken,
             retry,
+            ...(followUpActionId ? { follow_up_action_id: followUpActionId } : {}),
           },
           (event, data) => {
             if (event === "user_message") {
@@ -880,12 +881,17 @@ export function App() {
           notify(`Executed: ${res.action?.summary || actionId}`, "ok");
         } else {
           notify(`Action failed: ${String(res.result?.error || "error")}`, "error");
+          // Tell J.A.R.V.I.S., so he fixes the call or explains, instead of the failure going unseen.
+          const tid = res.action?.thread_id;
+          if (res.follow_up && tid && tid === activeThreadIdRef.current && !isStreamingRef.current) {
+            void handleSend("", [], false, false, actionId);
+          }
         }
       } catch (err) {
         notify(`Approve failed: ${err instanceof Error ? err.message : String(err)}`, "error");
       }
     },
-    [notify],
+    [notify, handleSend],
   );
 
   const handleRejectAction = useCallback(

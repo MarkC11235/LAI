@@ -335,6 +335,8 @@ export interface ChatMessageMeta extends Partial<ChatMetrics> {
   changed_files?: string[];
   /** The turn was stopped (by you, or by the server with stop_reason). */
   aborted?: boolean;
+  /** The approved action an `action_followup` message reports as failed. */
+  action_id?: string;
   /** Why the server stopped the turn (waited or stalled too long). */
   stop_reason?: string;
   /** Each stage of the turn with times (seconds from its start). */

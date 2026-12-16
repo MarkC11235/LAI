@@ -222,6 +222,23 @@ def _trim_conversation_messages(
     return [system_msg, *kept]
 
 
+def describe_failed_action(action: dict[str, Any]) -> str:
+    """The message that tells J.A.R.V.I.S. an approved action failed (sent as the user)."""
+    args = json.dumps(action.get("arguments") or {}, ensure_ascii=False)
+    if len(args) > 1500:
+        args = args[:1500] + "...[truncated]"
+    error = str(action.get("error") or (action.get("result") or {}).get("error") or "unknown error")
+    return (
+        "[Automatic notice: the action you proposed failed after I approved it, so nothing was done.]\n"
+        f"Action: {action.get('summary') or action.get('tool_name')}\n"
+        f"Tool: {action.get('tool_name')}\n"
+        f"Arguments: {args}\n"
+        f"Error: {error}\n"
+        "Work out why. If a corrected call would work, make it now (I'll approve it if needed); "
+        "otherwise tell me plainly what went wrong and what you need from me."
+    )
+
+
 def _retry_target(
     messages: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
@@ -361,6 +378,7 @@ async def stream_chat_turn(
     enable_tools: bool = True,
     spoken: bool = False,
     retry: bool = False,
+    follow_up_action_id: str | None = None,
     publish: Any | None = None,
     is_disconnected: Callable[[], Awaitable[bool]] | None = None,
 ) -> AsyncIterator[str]:
@@ -398,8 +416,21 @@ async def stream_chat_turn(
         if publish:
             publish("thread_updated", title_evt)
 
+    follow_up = db.get_pending_action(follow_up_action_id) if follow_up_action_id else None
+    if follow_up and (follow_up.get("thread_id") != thread_id or follow_up.get("status") != "failed"):
+        follow_up = None
     retry_of = _retry_target(existing_msgs) if retry else None
-    if retry_of:
+    if follow_up:
+        # An action the user approved failed: tell J.A.R.V.I.S. so he can fix it or explain.
+        user_text = describe_failed_action(follow_up)
+        user_msg = db.add_message(
+            thread_id, "user", user_text,
+            meta={"kind": "action_followup", "action_id": follow_up["id"]},
+        )
+        yield _sse("user_message", user_msg)
+        if publish:
+            publish("message_added", {"thread_id": thread_id, "message": user_msg})
+    elif retry_of:
         # Run the last user message again: drop the stopped reply it got, if any.
         user_msg, stale_reply = retry_of
         if stale_reply:
