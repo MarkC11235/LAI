@@ -2939,3 +2939,22 @@ def test_stream_chat_turn_reports_silent_generation_without_capping_output(tmp_p
     assert "max_tokens" not in payloads[0]  # output is never capped
     assert any("No visible output for" in e for e in events)
     assert executed and executed[0] == "list_missions"
+
+
+def test_glm53_effort_maps_onto_its_low_high_template() -> None:
+    from jarvis.server.chat import resolve_reasoning_kwargs
+
+    def resolve(setting: str, *, mode: str = "chat", spoken: bool = True, text: str = "hi") -> tuple:
+        return resolve_reasoning_kwargs(
+            "glm53-flash", setting, chat_mode=mode, spoken=spoken, user_text=text,
+        )
+
+    # The template turns any other value into Max, so only low | high go on the wire.
+    assert resolve("off") == ({"reasoning_effort": "low"}, "low")
+    assert resolve("medium") == ({"reasoning_effort": "high"}, "high")
+    assert resolve("xhigh") == ({"reasoning_effort": "high"}, "high")
+    # Auto: quick voice turns stay low; typed, plan and complex voice turns go high.
+    assert resolve("auto") == ({"reasoning_effort": "low"}, "low")
+    assert resolve("auto", spoken=False) == ({"reasoning_effort": "high"}, "high")
+    assert resolve("auto", mode="plan") == ({"reasoning_effort": "high"}, "high")
+    assert resolve("auto", text="debug the watcher") == ({"reasoning_effort": "high"}, "high")

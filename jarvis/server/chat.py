@@ -89,6 +89,17 @@ def resolve_reasoning_kwargs(
         wire_effort = "xhigh" if resolved in ("high", "xhigh") else resolved
         return {"enable_thinking": True, "reasoning_effort": wire_effort}, resolved
 
+    if "glm53" in low_id:
+        # GLM-5.3-Flash's template accepts only low | high and turns anything else
+        # (including no value) into Max. Thinking can't be switched off, so off maps to low.
+        if choice in ("off", "low"):
+            return {"reasoning_effort": "low"}, "low"
+        if choice in ("medium", "high", "xhigh"):
+            return {"reasoning_effort": "high"}, "high"
+        if chat_mode == "plan" or not spoken or is_complex_voice:
+            return {"reasoning_effort": "high"}, "high"
+        return {"reasoning_effort": "low"}, "low"
+
     if "qwen4" in low_id:
         if choice == "medium":
             # Qwen4-35B's template only accepts off | low | high | xhigh
