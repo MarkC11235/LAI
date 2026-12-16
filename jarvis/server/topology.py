@@ -138,11 +138,15 @@ def build_topology(
         "cpu_pct": host.get("cpu_pct"),
         "ram_used_gb": host.get("ram_used_gb"),
         "ram_total_gb": host.get("ram_total_gb"),
+        "swap_used_gb": host.get("swap_used_gb"),
+        "swap_total_gb": host.get("swap_total_gb"),
         "cards": local_cards,
     }]
 
     for peer in snapshot.get("peers") or []:
         loaded = list(peer.get("loaded_models") or [])
+        # Stale numbers from an unreachable peer would mislead: show none.
+        peer_host = (peer.get("host") or {}) if peer.get("up") else {}
         cards = []
         remaining = list(loaded)
         for card_id, cap in (peer.get("cards") or {}).items():
@@ -167,9 +171,12 @@ def build_topology(
             "link": "tailscale :9443",
             "url": peer.get("url"),
             "cpu": None,
-            "cpu_pct": None,
-            "ram_used_gb": None,
-            "ram_total_gb": None,
+            "cpu_pct": peer_host.get("cpu_pct"),
+            "cpu_threads": peer_host.get("cpu_threads"),
+            "ram_used_gb": peer_host.get("ram_used_gb"),
+            "ram_total_gb": peer_host.get("ram_total_gb"),
+            "swap_used_gb": peer_host.get("swap_used_gb"),
+            "swap_total_gb": peer_host.get("swap_total_gb"),
             "cards": cards,
             # Loaded models the peer has no card entry for (e.g. CPU-only).
             "extra_models": remaining,

@@ -185,6 +185,48 @@ def resolve_coding_model(
     return default_model, None
 
 
+_GIB = 1024**3
+
+
+def parse_host_metrics(text: str) -> dict[str, Any]:
+    """Host RAM, swap, CPU and load from llama-swap's Prometheus `/metrics` text.
+
+    Returns the same keys as the local host sample, or {} when the text has no
+    memory gauges (an older llama-swap, or an error page).
+    """
+    values: dict[str, float] = {}
+    cores: list[float] = []
+    for line in text.splitlines():
+        if not line.startswith("llamaswap_"):
+            continue
+        name_labels, _, raw = line.rpartition(" ")
+        try:
+            value = float(raw)
+        except ValueError:
+            continue
+        if name_labels.startswith("llamaswap_cpu_util_percent{"):
+            cores.append(value)
+        elif name_labels == 'llamaswap_load_average{interval="1m"}':
+            values["load_1m"] = value
+        elif "{" not in name_labels:
+            values[name_labels.removeprefix("llamaswap_")] = value
+    total = values.get("memory_total_bytes")
+    if not total:
+        return {}
+    used = values.get("memory_used_bytes", 0.0)
+    swap_total = values.get("swap_total_bytes") or 0.0
+    return {
+        "ram_total_gb": round(total / _GIB, 1),
+        "ram_used_gb": round(used / _GIB, 1),
+        "ram_pct": round(100.0 * used / total, 1),
+        "swap_total_gb": round(swap_total / _GIB, 1) if swap_total else None,
+        "swap_used_gb": round(values.get("swap_used_bytes", 0.0) / _GIB, 1) if swap_total else None,
+        "cpu_pct": round(sum(cores) / len(cores), 1) if cores else None,
+        "cpu_threads": len(cores) or None,
+        "load_1m": values.get("load_1m"),
+    }
+
+
 def resolve_unload_target(
     swap_base_url: str,
     models: list[dict[str, Any]],
@@ -394,12 +436,18 @@ class TelemetryCollector:
     def _sample_host(self) -> dict[str, Any]:
         mem_total_kb = 0
         mem_avail_kb = 0
+        swap_total_kb = 0
+        swap_free_kb = 0
         try:
             for line in Path("/proc/meminfo").read_text().splitlines():
                 if line.startswith("MemTotal:"):
                     mem_total_kb = int(line.split()[1])
                 elif line.startswith("MemAvailable:"):
                     mem_avail_kb = int(line.split()[1])
+                elif line.startswith("SwapTotal:"):
+                    swap_total_kb = int(line.split()[1])
+                elif line.startswith("SwapFree:"):
+                    swap_free_kb = int(line.split()[1])
         except (OSError, ValueError):
             pass
 
@@ -446,6 +494,10 @@ class TelemetryCollector:
             "ram_used_gb": used_gb,
             "ram_total_gb": total_gb,
             "ram_pct": ram_pct,
+            "swap_total_gb": round(swap_total_kb / (1024 * 1024), 1) if swap_total_kb else None,
+            "swap_used_gb": (
+                round((swap_total_kb - swap_free_kb) / (1024 * 1024), 1) if swap_total_kb else None
+            ),
             **temps,
         }
 
@@ -463,6 +515,11 @@ class TelemetryCollector:
                 if bare:
                     bare_loaded.append(bare)
                     peer_loaded.append(f"{pm.key}/{bare}")
+        peer_host: dict[str, Any] = {}
+        if peer_up:
+            resp = peer_proxy.request("/metrics", timeout=3.0)
+            if resp.ok:
+                peer_host = parse_host_metrics(resp.text)
         peer_state = {
             "key": pm.key,
             "id": pm.key.upper(),
@@ -471,6 +528,8 @@ class TelemetryCollector:
             "up": peer_up,
             "loaded_models": peer_loaded,
             "cards": dict(getattr(pm, "cards", {}) or {}),
+            # RAM/CPU from the peer llama-swap's /metrics; empty if it has none.
+            "host": peer_host,
         }
         service_row = {
             "name": f"peer:{pm.key}",

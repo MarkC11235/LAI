@@ -96,6 +96,13 @@ function nodeHeight(n: TopologyNode, badges: AgentBadge[]): number {
   return base + cards + ram + extra + agentBlockHeight(n, badges) + 8;
 }
 
+/** Swap nearly full means the node is short of RAM: flag it. */
+function swapClass(n: TopologyNode): string {
+  if (!n.swap_total_gb) return "";
+  const pct = (n.swap_used_gb ?? 0) / n.swap_total_gb;
+  return pct >= 0.9 ? "arch-warn hot" : pct >= 0.6 ? "arch-warn" : "";
+}
+
 function statusColor(up: boolean | null): string {
   if (up === null) return "var(--text-dim)";
   return up ? "var(--emerald)" : "var(--crimson)";
@@ -519,7 +526,12 @@ export function ArchitectureDiagram({
                     <rect x={b.x + 74} y={y + 5} width={110 * pct} height={10} rx={3} className="arch-bar ram" />
                     <text x={b.x + 192} y={y + 14} className="arch-mono">
                       {(n.ram_used_gb ?? 0).toFixed(0)}/{n.ram_total_gb.toFixed(0)}G
-                      {n.cpu_pct !== null ? `  ·  CPU ${Math.round(n.cpu_pct)}%` : ""}
+                      {n.swap_total_gb ? (
+                        <tspan className={swapClass(n)}>
+                          {` · swap ${(n.swap_used_gb ?? 0).toFixed(0)}/${n.swap_total_gb.toFixed(0)}G`}
+                        </tspan>
+                      ) : null}
+                      {n.cpu_pct !== null ? ` · CPU ${Math.round(n.cpu_pct)}%` : ""}
                     </text>
                   </g>,
                 );
@@ -620,6 +632,18 @@ function Inspector({
     rows.push(["Role", node.role], ["Link", node.link]);
     if (node.url) rows.push(["llama-swap", <code key="u">{node.url}</code>]);
     if (node.cpu) rows.push(["CPU", node.cpu]);
+    if (node.ram_total_gb) {
+      rows.push([
+        "Memory",
+        `RAM ${(node.ram_used_gb ?? 0).toFixed(1)}/${node.ram_total_gb.toFixed(1)} GiB${
+          node.swap_total_gb ? ` · swap ${(node.swap_used_gb ?? 0).toFixed(1)}/${node.swap_total_gb.toFixed(1)} GiB` : ""
+        }${node.cpu_pct !== null ? ` · CPU ${Math.round(node.cpu_pct)}%` : ""}${
+          node.cpu_threads ? ` of ${node.cpu_threads} threads` : ""
+        }`,
+      ]);
+    } else if (node.key !== "local" && node.up) {
+      rows.push(["Memory", "not reported (this peer's llama-swap has no /metrics)"]);
+    }
     for (const c of node.cards) {
       rows.push([
         c.id,

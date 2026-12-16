@@ -1003,6 +1003,37 @@ def test_peer_model_load_and_unload_endpoints(tmp_path: Path, monkeypatch):
     ]
 
 
+# Captured from llama-swap v249's /metrics (trimmed).
+_SWAP_METRICS = """# HELP llamaswap_cpu_util_percent CPU utilization per core (0-100)
+# TYPE llamaswap_cpu_util_percent gauge
+llamaswap_cpu_util_percent{core="0"} 9.349593495800299
+llamaswap_cpu_util_percent{core="1"} 4.6370967738256335
+llamaswap_cpu_util_percent{core="2"} 8.519269776852918
+llamaswap_cpu_util_percent{core="3"} 25.5
+llamaswap_memory_total_bytes 65397587968
+llamaswap_memory_used_bytes 14428405760
+llamaswap_memory_free_bytes 2699034624
+llamaswap_swap_total_bytes 8588886016
+llamaswap_swap_used_bytes 8559525888
+llamaswap_load_average{interval="1m"} 1.11
+llamaswap_load_average{interval="5m"} 12.83
+llamaswap_network_bytes_total{interface="enp13s0",direction="recv"} 261218285916
+"""
+
+
+def test_parse_host_metrics_from_llama_swap() -> None:
+    from jarvis.server.telemetry import parse_host_metrics
+
+    host = parse_host_metrics(_SWAP_METRICS)
+    assert host == {
+        "ram_total_gb": 60.9, "ram_used_gb": 13.4, "ram_pct": 22.1,
+        "swap_total_gb": 8.0, "swap_used_gb": 8.0,
+        "cpu_pct": 12.0, "cpu_threads": 4, "load_1m": 1.11,
+    }
+    assert parse_host_metrics("404 page not found") == {}
+    assert parse_host_metrics("") == {}
+
+
 def test_telemetry_snapshot_probes_peers_via_proxy(monkeypatch):
     from jarvis.server.telemetry import TelemetryCollector
     from lai import stack
@@ -1017,6 +1048,8 @@ def test_telemetry_snapshot_probes_peers_via_proxy(monkeypatch):
                 return Response(200, "OK")
             if path == "/running":
                 return Response(200, '{"running":[{"model":"qwen35-9b"}]}')
+            if path == "/metrics":
+                return Response(200, _SWAP_METRICS)
         if path == "/health":
             return Response(200, "OK")
         if path == "/running":
@@ -1046,6 +1079,9 @@ def test_telemetry_snapshot_probes_peers_via_proxy(monkeypatch):
     hp_peer = next(p for p in snap["peers"] if p["key"] == "hp")
     assert hp_peer["up"] is True
     assert hp_peer["loaded_models"] == ["hp/qwen35-9b"]
+    assert hp_peer["host"]["ram_total_gb"] == 60.9
+    # A peer whose llama-swap has no /metrics (404) just reports no host stats.
+    assert all(p["host"] == {} for p in snap["peers"] if p["key"] != "hp")
 
     # A single transient peer timeout should not flap an online peer to offline; 2 consecutive should
     def failing_hp_request(self, path: str, *, method: str = "GET", body=None, timeout: float = 30):
@@ -3493,9 +3529,11 @@ def test_build_topology_places_models_and_status() -> None:
         ],
         "peers": [
             {"key": "hp", "label": "mark-HP", "url": "https://hp:9443", "up": True,
-             "loaded_models": ["hp/qwen4-35b"], "cards": {"CUDA0": 7.5}},
+             "loaded_models": ["hp/qwen4-35b"], "cards": {"CUDA0": 7.5},
+             "host": {"ram_total_gb": 31.2, "ram_used_gb": 12.0, "cpu_pct": 40.0, "cpu_threads": 16,
+                      "swap_total_gb": 2.0, "swap_used_gb": 0.1}},
             {"key": "victus", "label": "mark-Victus", "url": "https://victus:9443", "up": False,
-             "loaded_models": [], "cards": {"CUDA0": 5.5}},
+             "loaded_models": [], "cards": {"CUDA0": 5.5}, "host": {"ram_total_gb": 15.4}},
         ],
         "host": {"cpu_model": "Ryzen 9 7900X", "cpu_pct": 12.0, "ram_used_gb": 40.0, "ram_total_gb": 60.0},
     }
@@ -3518,6 +3556,9 @@ def test_build_topology_places_models_and_status() -> None:
         "model_name": "Qwen4 35B · mark-HP", "jarvis": False, "temp_c": None, "power_w": None,
     }]
     assert victus["up"] is False and victus["cards"][0]["model_id"] is None
+    hp_host = (hp["ram_used_gb"], hp["ram_total_gb"], hp["cpu_pct"], hp["swap_total_gb"])
+    assert hp_host == (12.0, 31.2, 40.0, 2.0)
+    assert victus["ram_total_gb"] is None  # last numbers from an unreachable peer aren't shown
     node_edges = [e for e in topo["edges"] if e["to"].startswith("node:")]
     assert [e["to"] for e in node_edges] == ["node:local", "node:hp", "node:victus"]
 

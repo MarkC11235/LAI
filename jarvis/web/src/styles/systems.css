@@ -365,3 +365,6 @@
 .arch-agent-dot.review { background: var(--cyan); }
 .arch-agent-dot.question,
 .arch-agent-dot.approval { background: var(--crimson); }
+
+.arch-mono .arch-warn, .arch-warn { fill: var(--amber); }
+.arch-mono .arch-warn.hot, .arch-warn.hot { fill: var(--crimson); }

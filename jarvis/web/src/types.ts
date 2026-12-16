@@ -207,6 +207,9 @@ export interface TopologyNode {
   cpu_pct: number | null;
   ram_used_gb: number | null;
   ram_total_gb: number | null;
+  swap_used_gb?: number | null;
+  swap_total_gb?: number | null;
+  cpu_threads?: number | null;
   cards: TopologyCard[];
   extra_models?: string[];
 }
