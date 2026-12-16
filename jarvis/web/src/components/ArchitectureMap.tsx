@@ -1,12 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink, Network, Play, RefreshCw, RotateCw, Square } from "lucide-react";
 import { api } from "../api";
-import type { TelemetrySnapshot, Topology, TopologyNode, TopologyService } from "../types";
+import type {
+  CodingPermission,
+  CodingSessionSummary,
+  Mission,
+  RegistryModel,
+  TelemetrySnapshot,
+  Topology,
+  TopologyNode,
+  TopologyService,
+} from "../types";
+import { type AgentBadge, agentsByNode, BADGE_STATE_LABEL } from "../utils/topologyAgents";
 
 /** Live map of the LAI stack: clients → frontends → core services → cluster nodes. */
 
 interface ArchitectureMapProps {
   telemetry: TelemetrySnapshot | null;
+  missions?: Mission[];
+  sessions?: CodingSessionSummary[];
+  permissions?: CodingPermission[];
+  models?: RegistryModel[];
+  onInspectSession?: (sessionId: string) => void;
   onNotify: (text: string, kind?: "info" | "ok" | "error") => void;
 }
 
@@ -37,12 +52,48 @@ function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
 
-function nodeHeight(n: TopologyNode): number {
+const CHIP_H = 20;
+const CHIP_GAP = 6;
+const NO_AGENTS: AgentBadge[] = [];
+
+interface ChipPos {
+  badge: AgentBadge;
+  x: number;
+  y: number;
+  w: number;
+  text: string;
+}
+
+/** Lay agent chips out in rows inside a node, relative to the block's top-left. */
+function chipLayout(badges: AgentBadge[], width: number, showTarget: boolean): { chips: ChipPos[]; height: number } {
+  const chips: ChipPos[] = [];
+  let x = 0;
+  let y = 0;
+  for (const badge of badges) {
+    const raw = `${showTarget && badge.target ? `${badge.target} ` : ""}${badge.label} · ${BADGE_STATE_LABEL[badge.state]}`;
+    const text = clip(raw, Math.floor((width - 26) / 6.1));
+    const w = Math.min(width, 24 + text.length * 6.1);
+    if (x > 0 && x + w > width) {
+      x = 0;
+      y += CHIP_H + CHIP_GAP;
+    }
+    chips.push({ badge, x, y, w, text });
+    x += w + CHIP_GAP;
+  }
+  return { chips, height: badges.length ? y + CHIP_H : 0 };
+}
+
+function agentBlockHeight(n: TopologyNode, badges: AgentBadge[]): number {
+  if (!badges.length) return 0;
+  return 14 + chipLayout(badges, COLS.nodes.w - 28, n.cards.length > 1).height;
+}
+
+function nodeHeight(n: TopologyNode, badges: AgentBadge[]): number {
   const base = 50;
   const cards = Math.max(1, n.cards.length) * CARD_ROW;
   const ram = n.ram_total_gb ? 22 : 0;
   const extra = n.extra_models && n.extra_models.length > 0 ? 18 : 0;
-  return base + cards + ram + extra + 8;
+  return base + cards + ram + extra + agentBlockHeight(n, badges) + 8;
 }
 
 function statusColor(up: boolean | null): string {
@@ -50,7 +101,7 @@ function statusColor(up: boolean | null): string {
   return up ? "var(--emerald)" : "var(--crimson)";
 }
 
-function layout(topo: Topology): { boxes: Map<string, Box>; height: number } {
+function layout(topo: Topology, agents: Map<string, AgentBadge[]>): { boxes: Map<string, Box>; height: number } {
   const boxes = new Map<string, Box>();
   const place = (list: TopologyService[], col: { x: number; w: number }) => {
     list.forEach((s, i) => {
@@ -62,7 +113,7 @@ function layout(topo: Topology): { boxes: Map<string, Box>; height: number } {
   const coreBottom = place(topo.services.filter((s) => s.layer === "core"), COLS.core);
   let y = TOP;
   for (const n of topo.nodes) {
-    const h = nodeHeight(n);
+    const h = nodeHeight(n, agents.get(n.id) ?? NO_AGENTS);
     boxes.set(n.id, { id: n.id, x: COLS.nodes.x, y, w: COLS.nodes.w, h, up: n.up });
     y += h + NODE_GAP;
   }
@@ -103,13 +154,25 @@ function edgePorts(topo: Topology, boxes: Map<string, Box>): Map<number, { y1: n
   return ports;
 }
 
-export function ArchitectureMap({ telemetry, onNotify }: ArchitectureMapProps) {
+export function ArchitectureMap({
+  telemetry,
+  missions = [],
+  sessions = [],
+  permissions = [],
+  models = [],
+  onInspectSession,
+  onNotify,
+}: ArchitectureMapProps) {
   const [topo, setTopo] = useState<Topology | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const lastFetch = useRef(0);
+  const agents = useMemo(
+    () => (topo ? agentsByNode(topo, missions, sessions, permissions, models) : NO_AGENT_MAP),
+    [topo, missions, sessions, permissions, models],
+  );
   const inFlight = useRef(false);
 
   const load = useCallback(async (force = false) => {
@@ -201,6 +264,8 @@ export function ArchitectureMap({ telemetry, onNotify }: ArchitectureMapProps) {
           busy={busy}
           onSelect={(id) => setSelected((cur) => (id === null || cur === id ? null : id))}
           onHover={setHovered}
+          agents={agents}
+          onAgent={onInspectSession}
         />
       </div>
 
@@ -217,6 +282,8 @@ export function ArchitectureMap({ telemetry, onNotify }: ArchitectureMapProps) {
           service={services.get(selected) ?? null}
           node={nodes.get(selected) ?? null}
           busy={busy}
+          agents={agents.get(selected) ?? NO_AGENTS}
+          onAgent={onInspectSession}
           onControl={(s, a) => void control(s, a)}
           onClose={() => setSelected(null)}
         />
@@ -232,7 +299,12 @@ interface ArchitectureDiagramProps {
   busy?: string | null;
   onSelect?: (id: string | null) => void;
   onHover?: (id: string | null) => void;
+  /** Live coding agents per node id (see utils/topologyAgents). */
+  agents?: Map<string, AgentBadge[]>;
+  onAgent?: (sessionId: string) => void;
 }
+
+const NO_AGENT_MAP = new Map<string, AgentBadge[]>();
 
 /** The map itself: pure SVG from a topology, so it can render without a server. */
 export function ArchitectureDiagram({
@@ -242,8 +314,10 @@ export function ArchitectureDiagram({
   busy = null,
   onSelect,
   onHover,
+  agents = NO_AGENT_MAP,
+  onAgent,
 }: ArchitectureDiagramProps) {
-  const geo = useMemo(() => layout(topo), [topo]);
+  const geo = useMemo(() => layout(topo, agents), [topo, agents]);
   const ports = useMemo(() => edgePorts(topo, geo.boxes), [topo, geo]);
   const focus = hovered ?? selected;
   const upOf = (id: string): boolean | null => geo.boxes.get(id)?.up ?? null;
@@ -452,6 +526,46 @@ export function ArchitectureDiagram({
               }
               return parts;
             })()}
+            {(() => {
+              const badges = agents.get(n.id) ?? NO_AGENTS;
+              if (!badges.length) return null;
+              const blockTop = b.y + b.h - 8 - agentBlockHeight(n, badges);
+              const { chips } = chipLayout(badges, b.w - 28, n.cards.length > 1);
+              return (
+                <g>
+                  <line x1={b.x + 14} x2={b.x + b.w - 14} y1={blockTop + 4} y2={blockTop + 4} className="arch-divider" />
+                  {chips.map((c) => {
+                    const x = b.x + 14 + c.x;
+                    const y = blockTop + 14 + c.y;
+                    const open = (e: React.SyntheticEvent) => {
+                      e.stopPropagation();
+                      if (c.badge.sessionId) onAgent?.(c.badge.sessionId);
+                    };
+                    return (
+                      <g
+                        key={c.badge.key}
+                        className={`arch-agent ${c.badge.state} ${c.badge.sessionId ? "" : "nosession"}`}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={c.badge.title}
+                        onClick={open}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            open(e);
+                          }
+                        }}
+                      >
+                        <rect x={x} y={y} width={c.w} height={CHIP_H} rx={CHIP_H / 2} />
+                        <circle cx={x + 10} cy={y + CHIP_H / 2} r={3.5} />
+                        <text x={x + 18} y={y + 14}>{c.text}</text>
+                        <title>{`${c.badge.title}${c.badge.sessionId ? "\nClick to open the session" : ""}`}</title>
+                      </g>
+                    );
+                  })}
+                </g>
+              );
+            })()}
           </g>
         );
       })}
@@ -464,6 +578,8 @@ function Inspector({
   service,
   node,
   busy,
+  agents,
+  onAgent,
   onControl,
   onClose,
 }: {
@@ -471,6 +587,8 @@ function Inspector({
   service: TopologyService | null;
   node: TopologyNode | null;
   busy: string | null;
+  agents: AgentBadge[];
+  onAgent?: (sessionId: string) => void;
   onControl: (s: TopologyService, action: "start" | "stop" | "restart") => void;
   onClose: () => void;
 }) {
@@ -510,6 +628,28 @@ function Inspector({
         }${c.power_w !== null ? ` · ${c.power_w} W` : ""}${c.jarvis ? " · J.A.R.V.I.S." : ""}`,
       ]);
     }
+    rows.push([
+      "Agents",
+      agents.length === 0 ? (
+        "none active"
+      ) : (
+        <span key="a" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+          {agents.map((a) => (
+            <button
+              key={a.key}
+              type="button"
+              className="btn ghost sm"
+              disabled={!a.sessionId}
+              onClick={() => a.sessionId && onAgent?.(a.sessionId)}
+              title={a.title}
+            >
+              <span className={`arch-agent-dot ${a.state}`} /> {a.target ? `${a.target} · ` : ""}
+              {a.label} · {BADGE_STATE_LABEL[a.state]}
+            </button>
+          ))}
+        </span>
+      ),
+    ]);
   } else {
     rows.push(["Access", topo.clients.detail]);
     if (topo.tailscale_dns) rows.push(["Host", <code key="d">{topo.tailscale_dns}</code>]);

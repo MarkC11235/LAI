@@ -465,9 +465,9 @@ export function App() {
     };
   }, [authenticated, syncFromServer, syncAgentActivity, notify]);
 
-  // Keep the Comms & Voice HUD live agent strip fresh while on the Comms page
+  // Keep live agent state fresh where it's shown: the Comms strip and the Systems map
   useEffect(() => {
-    if (!authenticated || activeTab !== "jarvis") return;
+    if (!authenticated || (activeTab !== "jarvis" && activeTab !== "systems")) return;
     const hasActive =
       liveMissions.some((m) => ["running", "reviewing", "awaiting_user"].includes(m.status)) ||
       liveCodingSessions.some((s) => s.status?.type && s.status.type !== "idle") ||
@@ -1277,6 +1277,13 @@ export function App() {
               onAssignAgent={(id) => void handleAssignAgentModel(id)}
               onAssignTargetAgent={(target, id) => void handleAssignTargetAgentModel(target, id)}
               onNotify={notify}
+              missions={liveMissions}
+              codingSessions={liveCodingSessions}
+              codingPermissions={liveCodingPerms}
+              onInspectSession={(sid) => {
+                setFocusedCodingSessionId(sid);
+                switchTab("coding");
+              }}
             />
           )}
           </ErrorBoundary>

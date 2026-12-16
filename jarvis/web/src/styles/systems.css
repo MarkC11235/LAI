@@ -332,3 +332,36 @@
 }
 .arch-dl dd { margin: 0; color: var(--text-main); overflow-wrap: anywhere; }
 .arch-dl a { color: var(--cyan); }
+
+.arch-divider { stroke: var(--border-subtle); stroke-width: 1; }
+
+.arch-agent { cursor: pointer; outline: none; }
+.arch-agent.nosession { cursor: default; }
+.arch-agent rect { fill: rgba(245, 166, 35, 0.12); stroke: rgba(245, 166, 35, 0.6); stroke-width: 1; }
+.arch-agent circle { fill: var(--amber); }
+.arch-agent text { font-family: var(--font-mono); font-size: 10px; fill: var(--text-main); }
+.arch-agent.review rect { fill: rgba(56, 232, 255, 0.1); stroke: rgba(56, 232, 255, 0.6); }
+.arch-agent.review circle { fill: var(--cyan); }
+.arch-agent.question rect,
+.arch-agent.approval rect { fill: rgba(255, 77, 94, 0.14); stroke: rgba(255, 77, 94, 0.75); }
+.arch-agent.question circle,
+.arch-agent.approval circle { fill: var(--crimson); animation: arch-blink 1.2s ease-in-out infinite; }
+.arch-agent.running circle { animation: arch-blink 2s ease-in-out infinite; }
+.arch-agent:hover rect,
+.arch-agent:focus-visible rect { stroke-width: 2; }
+
+@keyframes arch-blink {
+  50% { opacity: 0.35; }
+}
+
+.arch-agent-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--amber);
+  vertical-align: middle;
+}
+.arch-agent-dot.review { background: var(--cyan); }
+.arch-agent-dot.question,
+.arch-agent-dot.approval { background: var(--crimson); }

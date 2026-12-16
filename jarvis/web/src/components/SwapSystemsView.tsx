@@ -4,7 +4,10 @@ import { ArchitectureMap } from "./ArchitectureMap";
 import { api, openEventStream } from "../api";
 import { isTextModel, modelTargetId, resolveEffectiveTargetModels } from "../utils/targets";
 import type {
+  CodingPermission,
+  CodingSessionSummary,
   JarvisSettings,
+  Mission,
   RegistryModel,
   SwapActivityResponse,
   TelemetrySnapshot,
@@ -31,6 +34,10 @@ interface SwapSystemsViewProps {
   onAssignAgent: (modelId: string) => void;
   onAssignTargetAgent: (targetId: string, modelId: string) => void;
   onNotify: (text: string, kind?: "info" | "ok" | "error") => void;
+  missions?: Mission[];
+  codingSessions?: CodingSessionSummary[];
+  codingPermissions?: CodingPermission[];
+  onInspectSession?: (sessionId: string) => void;
 }
 
 function fmtNum(n: number): string {
@@ -53,6 +60,10 @@ export function SwapSystemsView({
   onAssignAgent,
   onAssignTargetAgent,
   onNotify,
+  missions = [],
+  codingSessions = [],
+  codingPermissions = [],
+  onInspectSession,
 }: SwapSystemsViewProps) {
   const [activity, setActivity] = useState<SwapActivityResponse | null>(null);
   const [modelFilter, setModelFilter] = useState<string>("");
@@ -221,7 +232,17 @@ export function SwapSystemsView({
         </button>
       </div>
 
-      {section === "map" && <ArchitectureMap telemetry={telemetry} onNotify={onNotify} />}
+      {section === "map" && (
+        <ArchitectureMap
+          telemetry={telemetry}
+          missions={missions}
+          sessions={codingSessions}
+          permissions={codingPermissions}
+          models={models}
+          onInspectSession={onInspectSession}
+          onNotify={onNotify}
+        />
+      )}
 
       {section === "stats" && (
       <>
