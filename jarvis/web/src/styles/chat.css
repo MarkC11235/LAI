@@ -815,3 +815,20 @@
 }
 .mission-wait > svg { flex-shrink: 0; margin-top: 2px; }
 .mission-wait.mission-level { font-size: 12px; margin-top: 2px; }
+
+/* "Latest" button while scrolled up during a reply. */
+.chat-jump-latest {
+  position: sticky;
+  bottom: 6px;
+  align-self: center;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+.turn-activity-icon.spin { animation: turn-spin 1.2s linear infinite; }
+@keyframes turn-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .turn-activity-icon.spin { animation: none; }
+}

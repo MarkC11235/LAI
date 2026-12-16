@@ -18,6 +18,8 @@ import {
   VolumeX,
   X,
   AlertTriangle,
+  ArrowDown,
+  Loader2,
   RotateCcw,
 } from "lucide-react";
 import { buildCoreSwarmNodes, JarvisCore } from "../core/JarvisCore";
@@ -70,6 +72,8 @@ interface ChatViewProps {
   coordinatorTurns?: CoordinatorTurn[];
   /** Re-run the last user message after a stopped or failed turn. */
   onRetry?: () => void;
+  /** A turn is running on the server for this thread, but not streaming to this device. */
+  backgroundTurn?: boolean;
   /** Ask him to actually make the tool call he announced. */
   onDoAnnouncedAction?: () => void;
   threadsOpen: boolean;
@@ -131,6 +135,7 @@ export function ChatView({
   codingPermissions,
   coordinatorTurns = [],
   onRetry,
+  backgroundTurn = false,
   onDoAnnouncedAction,
   threadsOpen,
   mobileThreadsOpen,
@@ -177,9 +182,46 @@ export function ChatView({
     }
   }, [draftTranscript, onConsumeDraftTranscript]);
 
+  // Follow new output only while you're at the bottom: scrolling up to read stays put.
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const followRef = useRef(true);
+  const [showJump, setShowJump] = useState(false);
+  const scrollToBottom = () => {
+    const el = scrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
+    }
+    followRef.current = true;
+    setShowJump(false);
+  };
+  const lastScrollTopRef = useRef(0);
+  const touchingRef = useRef(false);
+  const onMessagesScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const movedUp = el.scrollTop < lastScrollTopRef.current - 2;
+    lastScrollTopRef.current = el.scrollTop;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    // Any move up means you're reading: stop following until you're back at the bottom.
+    followRef.current = movedUp ? false : atBottom || followRef.current && !touchingRef.current;
+    if (atBottom && !touchingRef.current) followRef.current = true;
+    setShowJump(!followRef.current);
+  };
+  const lastMessage = messages[messages.length - 1];
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, streamingContent, streamingReasoning, streamingTools.length]);
+    // Your own new message, or another session: go to the bottom.
+    scrollToBottom();
+  }, [activeThreadId, lastMessage?.role === "user" ? lastMessage.id : null]);
+  useEffect(() => {
+    if (followRef.current && !touchingRef.current) {
+      const el = scrollRef.current;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+        lastScrollTopRef.current = el.scrollTop;
+      }
+    }
+  }, [messages.length, streamingContent, streamingReasoning, streamingTools.length, turnPhase?.message]);
 
   const chatModels = useMemo(
     () => models.filter((m) => m.engine !== "sd.cpp" && m.modality !== "image" && m.modality !== "video"),
@@ -389,7 +431,24 @@ export function ChatView({
         />
 
         {/* Messages */}
-        <div className="chat-messages">
+        <div
+          className="chat-messages"
+          ref={scrollRef}
+          onScroll={onMessagesScroll}
+          onWheel={(e) => {
+            if (e.deltaY < 0) {
+              followRef.current = false;
+              setShowJump(true);
+            }
+          }}
+          onTouchStart={() => {
+            touchingRef.current = true;
+          }}
+          onTouchEnd={() => {
+            touchingRef.current = false;
+            onMessagesScroll();
+          }}
+        >
           {messages.length === 0 && !isStreaming && (
             <div style={{ margin: "auto", textAlign: "center", maxWidth: 500, padding: "24px 12px" }}>
               <div style={{ display: "flex", justifyContent: "center", marginBottom: 10 }}>
@@ -545,8 +604,25 @@ export function ChatView({
             );
           })()}
 
+          {/* Still running on the server after this device lost the stream */}
+          {backgroundTurn && (
+            <div className="msg-row assistant">
+              <div className="turn-activity" role="status">
+                <Loader2 size={13} className="turn-activity-icon spin" />
+                <div className="turn-activity-body">
+                  <span className="turn-activity-text">
+                    J.A.R.V.I.S. is still working on this. The reply will appear here when it&apos;s ready.
+                  </span>
+                </div>
+                <button type="button" className="btn ghost sm turn-activity-stop" onClick={onAbortStream} title="Stop this turn">
+                  <Square size={11} /> Stop
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* A turn that ended without an answer: say why, offer Retry */}
-          {!isStreaming && onRetry && messages.length > 0 && (() => {
+          {!isStreaming && !backgroundTurn && onRetry && messages.length > 0 && (() => {
             const last = messages[messages.length - 1];
             // Only when this window saw the turn end (an error or Stop): a reply may still be
             // coming from a turn started on another device.
@@ -602,6 +678,11 @@ export function ChatView({
           )}
 
           <div ref={bottomRef} />
+          {showJump && (
+            <button type="button" className="btn sm chat-jump-latest" onClick={scrollToBottom} title="Back to the latest">
+              <ArrowDown size={12} /> Latest
+            </button>
+          )}
         </div>
 
         {/* Approvals waiting in other sessions: never hidden by being in another thread */}

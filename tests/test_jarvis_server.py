@@ -4433,3 +4433,66 @@ def test_plain_text_worker_question_holds_the_task_and_wakes_jarvis(tmp_path: Pa
     # The answer moves the session again: back to running
     orch.on_session_resumed("ses_1")
     assert {t["role"]: t for t in db.get_mission(mission["id"])["tasks"]}["api"]["status"] == "running"
+
+
+def test_chat_turn_survives_the_client_leaving_and_stops_only_on_request(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    """A phone switching apps drops the stream: the turn must finish anyway (seen 2026-12-16)."""
+    pytest.importorskip("fastapi")
+    import asyncio
+    import time as _time
+
+    from fastapi.testclient import TestClient
+
+    from jarvis.server import app as app_mod
+
+    cfg = ServerConfig(
+        host="127.0.0.1", port=3100, db_path=tmp_path / "jarvis.db", secret_file=tmp_path / "jarvis.secret",
+        opencode_password_file=tmp_path / "opencode.password", swap_base_url="http://127.0.0.1:1",
+        speaches_url="http://127.0.0.1:1", jarvis_tts_url="http://127.0.0.1:1",
+        chatterbox_url="http://127.0.0.1:1", mcpo_url="http://127.0.0.1:1", searxng_url="http://127.0.0.1:1",
+        opencode_url="http://127.0.0.1:1", ldr_url="http://127.0.0.1:1", webui_url="http://127.0.0.1:1",
+        web_dist_dir=tmp_path / "dist",
+    )
+    outcome: dict[str, str] = {}
+
+    async def fake_turn(*, thread_id: str, is_disconnected, **_kw):
+        yield "event: status\ndata: {}\n\n"
+        for _ in range(40):
+            await asyncio.sleep(0.02)
+            if await is_disconnected():
+                outcome[thread_id] = "stopped"
+                return
+        outcome[thread_id] = "finished"
+        yield "event: done\ndata: {}\n\n"
+
+    monkeypatch.setattr(app_mod, "stream_chat_turn", fake_turn)
+    app = app_mod.create_app(cfg)
+    headers = {"Authorization": f"Bearer {cfg.secret_file.read_text().strip()}"}
+    with TestClient(app) as client:
+        left = client.post("/api/threads", json={"title": "Left"}, headers=headers).json()["id"]
+        stopped = client.post("/api/threads", json={"title": "Stopped"}, headers=headers).json()["id"]
+
+        # Client reads one event, then goes away: the turn still finishes
+        def chat(tid: str):
+            body = {"thread_id": tid, "message": "hi"}
+            return client.stream("POST", "/api/chat", json=body, headers=headers)
+
+        with chat(left) as r:
+            next(r.iter_lines())
+        deadline = _time.time() + 5
+        while left not in outcome and _time.time() < deadline:
+            _time.sleep(0.05)
+        assert outcome.get(left) == "finished"
+        assert client.get("/api/chat/active", headers=headers).json()["thread_ids"] == []
+
+        # Stop is explicit
+        with chat(stopped) as r:
+            next(r.iter_lines())
+            assert stopped in client.get("/api/chat/active", headers=headers).json()["thread_ids"]
+            assert client.post("/api/chat/stop", json={"thread_id": stopped}, headers=headers).json()["ok"]
+        deadline = _time.time() + 5
+        while stopped not in outcome and _time.time() < deadline:
+            _time.sleep(0.05)
+        assert outcome.get(stopped) == "stopped"

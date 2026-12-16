@@ -129,6 +129,14 @@ export const api = {
       `/api/actions/${encodeURIComponent(id)}/approve`,
       { method: "POST" },
     ),
+  /** Stop the turn running in a thread (leaving the page does not stop it). */
+  stopChat: (threadId: string) =>
+    req<{ ok: boolean; running: boolean }>("/api/chat/stop", {
+      method: "POST",
+      body: JSON.stringify({ thread_id: threadId }),
+    }),
+  /** Threads with a turn running on the server now. */
+  activeChats: () => req<{ thread_ids: string[] }>("/api/chat/active"),
   rejectAction: (id: string) =>
     req<{ ok: boolean; action: PendingAction }>(`/api/actions/${encodeURIComponent(id)}/reject`, {
       method: "POST",

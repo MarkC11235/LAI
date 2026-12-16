@@ -127,6 +127,10 @@ export function App() {
   const { toast, notify } = useToast();
 
   const abortRef = useRef<AbortController | null>(null);
+  // Set when this device drops its stream on purpose because the server turn already ended.
+  const detachedRef = useRef(false);
+  // Threads with a turn running on the server (it keeps going if this device disconnects).
+  const [runningThreads, setRunningThreads] = useState<string[]>([]);
   const voiceRef = useRef<VoiceEngine | null>(null);
   const activeThreadIdRef = useRef<string | null>(null);
   const rightRailOpenRef = useRef<boolean>(true);
@@ -203,6 +207,10 @@ export function App() {
   // Sync threads + active thread messages (used on initial load, window focus, and mobile wake)
   const syncFromServer = useCallback(async () => {
     try {
+      void api
+        .activeChats()
+        .then((r) => setRunningThreads(r.thread_ids))
+        .catch(() => undefined);
       const t = await api.listThreads();
       setThreads(t);
       const currentId = activeThreadIdRef.current;
@@ -366,6 +374,14 @@ export function App() {
             setLastMetrics(msg.meta);
           }
         }
+      } else if (ev === "chat_turn_started" && payload.thread_id) {
+        const tid = String(payload.thread_id);
+        setRunningThreads((prev) => (prev.includes(tid) ? prev : [...prev, tid]));
+      } else if (ev === "chat_turn_finished" && payload.thread_id) {
+        const tid = String(payload.thread_id);
+        setRunningThreads((prev) => prev.filter((x) => x !== tid));
+        // A reply finished while this device wasn't streaming it: fetch it.
+        if (tid === activeThreadIdRef.current && !isStreamingRef.current) void syncFromServer();
       } else if (ev === "message_deleted" && payload.message_id) {
         const mid = String(payload.message_id);
         setMessages((prev) => prev.filter((m) => m.id !== mid));
@@ -467,7 +483,22 @@ export function App() {
     );
 
     const onWake = () => {
-      if (document.visibilityState === "visible") void syncFromServer();
+      if (document.visibilityState !== "visible") return;
+      void syncFromServer();
+      // A phone may leave the stream hanging after a switch-away: if the server turn has
+      // ended, stop waiting on it (the reply comes from the sync, not the dead stream).
+      const tid = activeThreadIdRef.current;
+      if (isStreamingRef.current && tid) {
+        void api
+          .activeChats()
+          .then((r) => {
+            if (!r.thread_ids.includes(tid) && isStreamingRef.current) {
+              detachedRef.current = true;
+              abortRef.current?.abort();
+            }
+          })
+          .catch(() => undefined);
+      }
     };
     const onFocus = () => void syncFromServer();
     window.addEventListener("focus", onFocus);
@@ -732,13 +763,28 @@ export function App() {
           ctrl.signal,
         );
       } catch (err) {
-        if ((err as Error).name === "AbortError") {
+        if ((err as Error).name === "AbortError" && detachedRef.current) {
+          // Not a Stop: this device let go of a stream whose turn already ended.
+          setStatusLine("");
+          void syncFromServer();
+        } else if ((err as Error).name === "AbortError") {
           setStatusLine("Stopped.");
           window.setTimeout(() => void syncFromServer(), 350);
         } else {
-          setStatusLine(`Error: ${err instanceof Error ? err.message : String(err)}`);
+          // The connection dropped (e.g. the phone switched apps). The turn carries on
+          // on the server, so only report an error if it isn't running any more.
+          const message = err instanceof Error ? err.message : String(err);
+          const active = await api.activeChats().catch(() => null);
+          if (active?.thread_ids.includes(tid)) {
+            setRunningThreads(active.thread_ids);
+            setStatusLine("");
+          } else {
+            await syncFromServer();
+            setStatusLine(`Error: ${message}`);
+          }
         }
       } finally {
+        detachedRef.current = false;
         setIsStreaming(false);
         setTurnPhase(null);
         isStreamingRef.current = false;
@@ -1280,7 +1326,13 @@ export function App() {
               }}
               onSelectModel={(id) => void handleAssignJarvisModel(id)}
               onSend={(t, imgs) => void handleSend(t, imgs)}
-              onAbortStream={() => abortRef.current?.abort()}
+              onAbortStream={() => {
+                // Stop is explicit on the server: closing the stream alone no longer stops a turn.
+                const tid = activeThreadIdRef.current;
+                if (tid) void api.stopChat(tid).catch(() => undefined);
+                abortRef.current?.abort();
+              }}
+              backgroundTurn={Boolean(activeThreadId && runningThreads.includes(activeThreadId) && !isStreaming)}
               onStartMic={() => void voiceRef.current?.startListening()}
               onStopMic={() => void voiceRef.current?.stopRecordingAndTranscribe()}
               onToggleMic={() => void voiceRef.current?.toggleListening()}

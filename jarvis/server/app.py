@@ -685,6 +685,11 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Thread not found")
         return db.list_messages(thread_id)
 
+    # A chat turn runs to completion on the server even if the client goes away (a phone
+    # switching apps drops the connection). Only an explicit stop ends it early.
+    _turn_stops: dict[str, asyncio.Event] = {}
+    _turn_tasks: set[asyncio.Task[None]] = set()
+
     @app.post("/api/chat")
     async def chat_stream(body: ChatRequest, request: Request) -> StreamingResponse:
         if body.thread_id in _active_chat_threads:
@@ -693,8 +698,16 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                 detail="A response is already streaming in this thread. Wait for it or click Stop.",
             )
         _active_chat_threads.add(body.thread_id)
+        stop = asyncio.Event()
+        _turn_stops[body.thread_id] = stop
+        queue: asyncio.Queue[str | None] = asyncio.Queue()
+        listener = {"gone": False}
 
-        async def _guarded_stream() -> AsyncIterator[str]:
+        async def _should_stop() -> bool:
+            return stop.is_set()
+
+        async def _run_turn() -> None:
+            hub.publish("chat_turn_started", {"thread_id": body.thread_id})
             try:
                 async for chunk in stream_chat_turn(
                     config=cfg,
@@ -713,17 +726,53 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                     retry=body.retry,
                     follow_up_action_id=body.follow_up_action_id,
                     publish=hub.publish,
-                    is_disconnected=request.is_disconnected,
+                    is_disconnected=_should_stop,
                 ):
-                    yield chunk
+                    if not listener["gone"]:
+                        queue.put_nowait(chunk)
+            except Exception:
+                logger.exception("Chat turn failed on thread %s", body.thread_id)
             finally:
                 _active_chat_threads.discard(body.thread_id)
+                if _turn_stops.get(body.thread_id) is stop:
+                    _turn_stops.pop(body.thread_id, None)
+                queue.put_nowait(None)
+                hub.publish("chat_turn_finished", {"thread_id": body.thread_id})
+
+        task = asyncio.create_task(_run_turn(), name=f"chat-{body.thread_id}")
+        _turn_tasks.add(task)
+        task.add_done_callback(_turn_tasks.discard)
+
+        async def _relay() -> AsyncIterator[str]:
+            try:
+                while True:
+                    chunk = await queue.get()
+                    if chunk is None:
+                        return
+                    yield chunk
+            finally:
+                # The client left: the turn carries on, its reply is saved and published.
+                listener["gone"] = True
 
         return StreamingResponse(
-            _guarded_stream(),
+            _relay(),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
+
+    @app.post("/api/chat/stop")
+    async def stop_chat(body: dict[str, Any]) -> dict[str, Any]:
+        """Stop the turn running in a thread (the Stop button; leaving the page does not stop it)."""
+        stop = _turn_stops.get(str(body.get("thread_id") or ""))
+        if stop is None:
+            return {"ok": False, "running": False}
+        stop.set()
+        return {"ok": True, "running": True}
+
+    @app.get("/api/chat/active")
+    async def active_chats() -> dict[str, Any]:
+        """Threads with a turn running now (e.g. one this device lost the connection to)."""
+        return {"thread_ids": sorted(_active_chat_threads)}
 
     # --- Long-Term Memories ---------------------------------------------------
 
