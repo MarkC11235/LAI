@@ -160,6 +160,7 @@ CREATE TABLE IF NOT EXISTS mission_tasks (
     result_summary TEXT NOT NULL DEFAULT '',
     changed_files_json TEXT NOT NULL DEFAULT '[]',
     error TEXT NOT NULL DEFAULT '',
+    wait_reason TEXT NOT NULL DEFAULT '',
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
     completed_at REAL
@@ -255,6 +256,9 @@ class JarvisDB:
             if "review_rounds" not in mt_cols:
                 # Reviewer send-backs so far; bounds how often one task can be revised.
                 conn.execute("ALTER TABLE mission_tasks ADD COLUMN review_rounds INTEGER NOT NULL DEFAULT 0")
+            if "wait_reason" not in mt_cols:
+                # Why a queued task hasn't started (set by the dispatcher), shown on the board.
+                conn.execute("ALTER TABLE mission_tasks ADD COLUMN wait_reason TEXT NOT NULL DEFAULT ''")
             self._migrate_retired_model_ids(conn)
 
     @staticmethod
@@ -1160,6 +1164,7 @@ class JarvisDB:
             "error",
             "completed_at",
             "review_rounds",
+            "wait_reason",
         }
         updates: list[str] = []
         params: list[Any] = []

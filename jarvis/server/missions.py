@@ -284,6 +284,51 @@ def compose_worker_prompt(mission: dict[str, Any], task: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
+_DEP_PHRASES = {
+    "queued": "waiting for {role}, which hasn't started yet",
+    "running": "waiting for {role} to finish{where}",
+    "in_review": "waiting for J.A.R.V.I.S. to review {role}",
+    "waiting_permission": "waiting for {role}, which needs your approval",
+    "waiting_input": "waiting for {role}, which asked a question",
+    "failed": "blocked: {role} failed",
+    "aborted": "blocked: {role} was aborted",
+}
+
+
+def dependency_wait_reason(task: dict[str, Any], tasks_by_role: dict[str, dict[str, Any]]) -> str:
+    """Why a queued task can't start yet because of what it depends on, in plain words."""
+    parts = []
+    for dep in task.get("depends_on") or []:
+        other = tasks_by_role.get(dep)
+        if other is None:
+            parts.append(f"blocked: it depends on {dep}, which isn't in this mission")
+            continue
+        if other["status"] == "done":
+            continue
+        target = str(other.get("resolved_target") or "")
+        phrase = _DEP_PHRASES.get(other["status"], "waiting for {role} ({status})")
+        parts.append(phrase.format(role=dep, status=other["status"], where=f" on {target}" if target else ""))
+    if not parts:
+        return ""
+    text = "; ".join(parts)
+    return text[0].upper() + text[1:] + "."
+
+
+def no_machine_reason(task: dict[str, Any], busy_with: dict[str, str]) -> str:
+    """Why a ready task wasn't placed: every machine that could take it is busy."""
+    wanted = str(task.get("target") or "auto")
+    if wanted.lower() != "auto":
+        holder = busy_with.get(wanted.upper())
+        return (
+            f"Ready, waiting for {wanted}" + (f" (busy with {holder})." if holder else " to be free.")
+        )
+    if not busy_with:
+        size = task.get("complexity") or "medium"
+        return f"Ready, but no suitable machine is online for a {size} task."
+    busy = ", ".join(f"{t} with {r}" for t, r in sorted(busy_with.items()))
+    return f"Ready, waiting for a free machine (busy: {busy})."
+
+
 class MissionManager:
     """Coordinates multi-agent missions, task DAG scheduling, and branch integration."""
 
@@ -422,9 +467,15 @@ class MissionManager:
             jarvis_auto = jarvis_auto_placement(
                 settings, models, last_user_message_at=self.db.last_user_message_at(), now=time.time(),
             )
+            active_tasks = self.db.list_active_mission_tasks()
             busy_targets = {
                 str(t.get("resolved_target") or "").upper()
-                for t in self.db.list_active_mission_tasks()
+                for t in active_tasks
+                if t.get("resolved_target")
+            }
+            busy_with = {
+                str(t.get("resolved_target") or "").upper(): str(t.get("role") or "a task")
+                for t in active_tasks
                 if t.get("resolved_target")
             }
 
@@ -441,6 +492,10 @@ class MissionManager:
                     and all(status_by_role.get(dep) == "done" for dep in (t.get("depends_on") or []))
                 ]
                 ready.sort(key=lambda t: (_COMPLEXITY_ORDER.get(t["complexity"], 1), t["created_at"]))
+                tasks_by_role = {t["role"]: t for t in tasks}
+                for task in tasks:
+                    if task["status"] == "queued" and task not in ready:
+                        self._set_wait_reason(task, dependency_wait_reason(task, tasks_by_role))
 
                 for task in ready:
                     try:
@@ -465,6 +520,7 @@ class MissionManager:
                         continue
 
                     if not chosen_target:
+                        self._set_wait_reason(task, no_machine_reason(task, busy_with))
                         continue
 
                     prompt_text = compose_worker_prompt(mission, task)
@@ -506,6 +562,7 @@ class MissionManager:
                         worktree_dir=str(res.get("worktree_dir") or ""),
                         branch_name=str(res.get("branch_name") or ""),
                         error="",
+                        wait_reason="",
                     )
                     dispatched.append({
                         "mission_id": mission["id"],
@@ -522,6 +579,11 @@ class MissionManager:
                     self._emit("mission_updated", {"mission": refreshed})
 
             return dispatched
+
+    def _set_wait_reason(self, task: dict[str, Any], reason: str) -> None:
+        if str(task.get("wait_reason") or "") != reason:
+            self.db.update_mission_task(task["id"], wait_reason=reason)
+            task["wait_reason"] = reason
 
     def get_mission_status(self, mission_id: str | None = None) -> dict[str, Any]:
         if mission_id:

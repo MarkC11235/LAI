@@ -7,6 +7,7 @@ import type {
   Mission,
   RegistryModel,
 } from "../types";
+import { taskWaitText } from "../utils/missionWait";
 import { findModelTarget } from "../utils/targets";
 
 interface ActiveAgentsStripProps {
@@ -159,7 +160,9 @@ export function ActiveAgentsStrip({
                       if (t.opencode_session_id) onInspectSession(t.opencode_session_id);
                       else onOpenAgentsTab();
                     }}
-                    title={`${t.role} on ${target} (${t.status})${t.result_summary ? ` — ${t.result_summary}` : ""}`}
+                    title={`${t.role} on ${target} (${t.status})${
+                      taskWaitText(t) ? ` — ${taskWaitText(t)}` : t.result_summary ? ` — ${t.result_summary}` : ""
+                    }`}
                   >
                     <span className={`hud-dot ${workerDotClass(t.status)}`} />
                     <span className="comms-chip-target">{target}</span>

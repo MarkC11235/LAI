@@ -4337,3 +4337,59 @@ def test_detect_unfulfilled_action() -> None:
     for text in fine:
         assert detect(text) is None, text
     assert detect(announced[0]) == "I'll open a coding session in Monster Survival to fix the spawn bug."
+
+
+def test_mission_task_wait_reasons() -> None:
+    import jarvis.server.tools  # noqa: F401  (import order: missions <-> tools)
+    from jarvis.server.missions import dependency_wait_reason, no_machine_reason
+
+    tasks = {
+        "api": {"role": "api", "status": "running", "resolved_target": "HP"},
+        "ui": {"role": "ui", "status": "in_review", "resolved_target": "VICTUS"},
+        "db": {"role": "db", "status": "done"},
+        "auth": {"role": "auth", "status": "failed"},
+    }
+    reason = dependency_wait_reason({"depends_on": ["api", "ui", "db"]}, tasks)
+    assert reason == "Waiting for api to finish on HP; waiting for J.A.R.V.I.S. to review ui."
+    assert dependency_wait_reason({"depends_on": ["auth"]}, tasks) == "Blocked: auth failed."
+    assert dependency_wait_reason({"depends_on": ["db"]}, tasks) == ""
+    assert "isn't in this mission" in dependency_wait_reason({"depends_on": ["ghost"]}, tasks)
+
+    busy = {"HP": "api", "VICTUS": "ui"}
+    assert no_machine_reason({"target": "auto"}, busy) == (
+        "Ready, waiting for a free machine (busy: HP with api, VICTUS with ui)."
+    )
+    assert no_machine_reason({"target": "HP"}, busy) == "Ready, waiting for HP (busy with api)."
+    assert "no suitable machine is online" in no_machine_reason({"target": "auto", "complexity": "high"}, {})
+
+
+def test_dispatch_records_why_queued_tasks_wait(tmp_path: Path) -> None:
+    import asyncio
+
+    import jarvis.server.tools  # noqa: F401  (import order: missions <-> tools)
+    from jarvis.server import missions as missions_mod
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    mission = db.create_mission(title="T", goal="g", project="P", repo_dir=str(tmp_path))
+    db.update_mission(mission["id"], status="running")
+    api_task = db.add_mission_task(mission_id=mission["id"], role="api", title="API", prompt="p")
+    db.add_mission_task(mission_id=mission["id"], role="ui", title="UI", prompt="p", depends_on=["api"])
+    db.update_mission_task(api_task["id"], status="running", resolved_target="HP")
+
+    mgr = missions_mod.MissionManager.__new__(missions_mod.MissionManager)
+    mgr.db = db
+    mgr._dispatch_lock = asyncio.Lock()
+    mgr._emit = lambda *_a, **_k: None  # type: ignore[method-assign]
+    mgr._fleet_state = lambda: ({}, [], {}, set(), False)  # type: ignore[method-assign]
+    asyncio.run(mgr.dispatch_ready(mission["id"]))
+    ui = next(t for t in db.get_mission(mission["id"])["tasks"] if t["role"] == "ui")
+    assert ui["wait_reason"] == "Waiting for api to finish on HP."
+
+    # Once its dependency is done and no machine is free, the reason says so
+    db.update_mission_task(api_task["id"], status="done")
+    db.add_mission_task(mission_id=mission["id"], role="other", title="O", prompt="p")
+    other = next(t for t in db.get_mission(mission["id"])["tasks"] if t["role"] == "other")
+    db.update_mission_task(other["id"], status="running", resolved_target="VICTUS")
+    asyncio.run(mgr.dispatch_ready(mission["id"]))
+    ui = next(t for t in db.get_mission(mission["id"])["tasks"] if t["role"] == "ui")
+    assert ui["status"] == "queued" and ui["wait_reason"].startswith("Ready, waiting for a free machine")

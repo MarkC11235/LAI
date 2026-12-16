@@ -803,3 +803,15 @@
 .other-approvals-what { flex: 1; min-width: 200px; overflow-wrap: anywhere; }
 .other-approvals-thread { color: var(--text-dim); }
 .other-approvals-more { color: var(--text-dim); font-size: 11px; }
+
+/* Why a mission task (or the mission) isn't moving. */
+.mission-wait {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--amber);
+  line-height: 1.35;
+}
+.mission-wait > svg { flex-shrink: 0; margin-top: 2px; }
+.mission-wait.mission-level { font-size: 12px; margin-top: 2px; }

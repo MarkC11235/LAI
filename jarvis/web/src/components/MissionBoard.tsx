@@ -9,11 +9,13 @@ import {
   MessageSquarePlus,
   Play,
   RefreshCw,
+  Hourglass,
   Square,
   Trash2,
 } from "lucide-react";
 import { api } from "../api";
 import type { Mission, MissionStatusResponse } from "../types";
+import { missionWaitText, taskWaitText } from "../utils/missionWait";
 
 interface MissionBoardProps {
   mission: Mission;
@@ -181,6 +183,11 @@ export function MissionBoard({
               {currentMission.project} · {doneCount}/{currentMission.tasks.length} tasks done ({pct}%)
               {currentMission.base_branch ? ` · base: ${currentMission.base_branch}` : ""}
             </div>
+            {missionWaitText(currentMission) && (
+              <div className="mission-wait mission-level">
+                <Hourglass size={11} /> {missionWaitText(currentMission)}
+              </div>
+            )}
           </div>
 
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap", flexShrink: 0, alignItems: "center" }}>
@@ -344,6 +351,12 @@ export function MissionBoard({
                           : `CONFLICTS (${wt.merge_check.conflicts.length})`}
                       </span>
                     )}
+                  </div>
+                )}
+
+                {taskWaitText(task) && (
+                  <div className="mission-wait">
+                    <Hourglass size={10} /> {taskWaitText(task)}
                   </div>
                 )}
 

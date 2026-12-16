@@ -421,6 +421,8 @@ export interface MissionTask {
   result_summary: string;
   changed_files: string[];
   error: string;
+  /** Why a queued task hasn't started, from the dispatcher (empty once it runs). */
+  wait_reason?: string;
   created_at: number;
   updated_at: number;
   completed_at: number | null;
