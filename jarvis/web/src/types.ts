@@ -110,6 +110,9 @@ export interface JarvisSettings {
   orchestrator_mode?: OrchestratorMode;
   /** J.A.R.V.I.S. reviews each finished worktree task before its dependents start. */
   review_mission_tasks?: boolean;
+  /** Lend J.A.R.V.I.S.'s own model to one coding agent (the JARVIS target). */
+  lend_jarvis_model?: "off" | "when_idle" | "always";
+  jarvis_idle_minutes?: number;
   default_chat_mode?: ChatMode;
   reasoning_effort?: ReasoningEffort;
   confirm_before_action?: boolean;

@@ -17,6 +17,7 @@ from jarvis.server.opencode import OpenCodeClient, OpenCodeError
 from jarvis.server.telemetry import (
     TelemetryCollector,
     effective_target_models,
+    jarvis_auto_placement,
     resolve_target_key,
 )
 from jarvis.server.tools import coding
@@ -147,6 +148,7 @@ def select_target_for_task(
     busy_targets: set[str],
     target_tiers: dict[str, Any] | None = None,
     avoid_local_gpu: bool = False,
+    jarvis_auto: bool = False,
 ) -> str | None:
     """Pick an idle, online compute target for a task, or None if it must stay queued."""
     model_by_id = {str(m["id"]): m for m in models}
@@ -167,6 +169,11 @@ def select_target_for_task(
 
     if req.lower() != "auto":
         resolved = resolve_target_key(req, models)
+        if resolved == "JARVIS" and resolved not in effective_targets:
+            raise MissionError(
+                "Target 'JARVIS' is unavailable: lending J.A.R.V.I.S.'s model is off in Settings, "
+                "or his model is not a local text model."
+            )
         if not resolved or resolved not in effective_targets:
             raise MissionError(f"Unknown compute target '{req}'.")
         if resolved in busy or not _is_online(resolved):
@@ -175,13 +182,17 @@ def select_target_for_task(
 
     # Automatic worker pool excludes SYCL0 (hosts JARVIS) and ALL (evicts SYCL0 + SYCL1)
     worker_targets = sorted(
-        (t for t in effective_targets if t not in ("SYCL0", "ALL") and _is_online(t)),
+        (
+            t for t in effective_targets
+            if t not in ("SYCL0", "ALL") and _is_online(t) and (t != "JARVIS" or jarvis_auto)
+        ),
         key=_target_sort_key,
     )
     # Co-residency protection: when a dual-card model (e.g. Flash-Next) is loaded on the main box,
     # route auto-scheduled agents to online remote peers first so SYCL1 doesn't evict JARVIS.
     if avoid_local_gpu:
-        remote_workers = [t for t in worker_targets if _is_peer(t)]
+        # JARVIS shares the resident model's spare slot, so it evicts nothing.
+        remote_workers = [t for t in worker_targets if _is_peer(t) or t == "JARVIS"]
         if remote_workers:
             worker_targets = remote_workers
     if not worker_targets:
@@ -196,6 +207,15 @@ def select_target_for_task(
     idle_t2 = [t for t in tier2 if t not in busy]
 
     comp = (complexity or "medium").strip().lower()
+    # A worker on J.A.R.V.I.S.'s own model shares his decode, so ordinary tasks use it
+    # only when nothing else is idle; hard tasks may take it as a strong model.
+    jarvis_idle = "JARVIS" in worker_targets and "JARVIS" not in busy
+    if comp != "high" and jarvis_idle:
+        idle_t1 = [t for t in idle_t1 if t != "JARVIS"]
+        idle_t2 = [t for t in idle_t2 if t != "JARVIS"]
+        if not idle_t1 and not idle_t2:
+            return "JARVIS"
+
     if comp == "high":
         if idle_t1:
             return idle_t1[0]
@@ -399,6 +419,9 @@ class MissionManager:
                 self._fleet_state
             )
             target_tiers = settings.get("target_tiers")
+            jarvis_auto = jarvis_auto_placement(
+                settings, models, last_user_message_at=self.db.last_user_message_at(), now=time.time(),
+            )
             busy_targets = {
                 str(t.get("resolved_target") or "").upper()
                 for t in self.db.list_active_mission_tasks()
@@ -430,6 +453,7 @@ class MissionManager:
                             busy_targets=busy_targets,
                             target_tiers=target_tiers if isinstance(target_tiers, dict) else None,
                             avoid_local_gpu=avoid_local,
+                            jarvis_auto=jarvis_auto,
                         )
                     except MissionError as exc:
                         self.db.update_mission_task(

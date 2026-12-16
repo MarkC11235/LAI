@@ -142,6 +142,17 @@ its own 8 of 288 experts, so expert reads grow almost linearly.
 
 ## Phase F: a local worker slot (only if Phase E shows a gain)
 
+**Needs live testing (built 2026-12-16, untested):** the `JARVIS` target and `lend_jarvis_model`.
+Check that an overnight mission puts a third task on his model only while you're away and HP and
+Victus are busy, that nothing is evicted, and that his reviews still run.
+
+Tried 2026-12-16 on Flash-Next: two slots measured slower in total and didn't stop a chat stalling
+behind an agent's long prompt (docs/findings.md), so it runs one slot. Done instead: the `JARVIS`
+coding target lends his whole model to one agent, automatically only while the user is away
+(`lend_jarvis_model`: off | when_idle | always, `jarvis_idle_minutes`, default 20) and the peers are
+busy. A task that names `JARVIS` may use it anytime unless lending is off. The original plan:
+
+
 - `parallel=2` with a unified KV pool and a per-slot limit; JARVIS pinned to
   slot 0 with `id_slot`.
 - Free ~0.75 GiB of VRAM per extra 64k slot. Host RAM is already at 3-8 GiB

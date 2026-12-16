@@ -418,6 +418,12 @@ class JarvisDB:
             ).fetchall()
             return [self._decode_message(dict(r)) for r in rows]
 
+    def last_user_message_at(self) -> float | None:
+        """When the user last sent a chat message, in any thread (None if never)."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT MAX(created_at) FROM messages WHERE role = 'user'").fetchone()
+            return float(row[0]) if row and row[0] is not None else None
+
     def add_message(
         self,
         thread_id: str,

@@ -354,6 +354,26 @@ Context headroom: only 12 of 48 layers carry a KV cache (the rest hold fixed-siz
 grid-dimension overflow in `rms_norm` at exactly that size; the practical ceiling is `261,888`). The
 registry now runs **`131,072`** cleanly on `UD-IQ4_XS`.
 
+**Two slots (`--parallel 2`) don't pay on this build (2026-12-16).** Tried so one coding agent could
+share J.A.R.V.I.S.'s model (the `JARVIS` coding target) without his chat queueing behind it. `UD-IQ4_XS`,
+`-c 131072` split into two 65,536 slots, same placement; it loaded, passed `lai smoke`, and used no
+visible extra memory (host 4.3 GiB free afterwards). Streaming via llama-swap, `enable_thinking=false`,
+256-token decodes:
+
+| Case | `--parallel 1` | `--parallel 2` |
+|---|---|---|
+| One request | 39.1 tok/s | 38.6 tok/s |
+| Two requests at once | 38.8 each, run one after the other (second waits ~7 s); 37.7 aggregate | **16.1 each, 31.7 aggregate** |
+| Short chat 3 s after a cold 44.6k-token prompt starts | first token after 60.4 s | first token after **58.5 s**, then 25.6 tok/s |
+
+Batching two sequences is slower in total than running them in turn (-16% aggregate), unlike the ~1.4x
+expected for an A6B MoE; the hybrid gated delta-net / sparse-attention path on SYCL evidently doesn't
+batch. And it doesn't fix the reason for trying: the second slot's 27-token prompt still waited for the
+whole 44.6k prefill (its prompt ran at 3.7 tok/s), so a chat behind an agent's long prompt stalls just as
+long. Kept at `parallel=1`. Instead, J.A.R.V.I.S. lends his whole model to one coding agent while the
+user is away (the `JARVIS` target, setting `lend_jarvis_model`): a lone worker gets the full ~39 tok/s,
+and his own coordinator turns wait behind at most one agent request.
+
 ### Qwen3.6-35B-A3B (`qwen36-moe-c1-mtp`)
 
 The batch-size, KV-type and split-mode measurements above. Cold load ~16.6 s,

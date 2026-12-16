@@ -180,6 +180,9 @@ QWEN38_FLASH_NEXT = Model(
     device=None,  # needs both cards
     # The architecture's hard limits, all enforced by `lai check`:
     ubatch=2048,  # its sparse-attention budget; 2049 aborts with DEVICE_LOST
+    # One slot: --parallel 2 measured slower in total and didn't stop a chat stalling
+    # behind an agent's long prompt (docs/findings.md). Agents borrow the whole model
+    # when J.A.R.V.I.S. is idle instead (the JARVIS coding target).
     kv_type=None,  # f16 only
     load_mode=None,  # mmap only; pinning the PLE table exceeds 64 GB of RAM
     # Decode attends to the ~2k cells the indexer picks instead of the whole KV cache.

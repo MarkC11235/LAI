@@ -79,6 +79,11 @@ DEFAULT_USER_SETTINGS: dict[str, object] = {
     "orchestrator_mode": "supervised",  # "supervised" (human approves merges) | "autonomous"
     # J.A.R.V.I.S. reviews each finished worktree task (diff + checks) before its dependents start
     "review_mission_tasks": True,
+    # Lend J.A.R.V.I.S.'s own model to one coding agent (the JARVIS target):
+    # "off" | "when_idle" (no chat from you for jarvis_idle_minutes) | "always".
+    # A task that asks for target JARVIS by name may use it unless this is "off".
+    "lend_jarvis_model": "when_idle",
+    "jarvis_idle_minutes": 20,
     # Per-project check commands for reviews, e.g. {"Monster Survival": ["bash test.sh"]};
     # projects not listed get detected commands (test.sh, make test, npm test, pytest, ruff)
     "worktree_check_commands": {},

@@ -348,7 +348,11 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
                                 "target": {
                                     "type": "string",
                                     "description": (
-                                        "Optional machine override ('SYCL1', 'VICTUS', 'HP', or 'auto')."
+                                        "Optional machine override ('SYCL1', 'VICTUS', 'HP', 'JARVIS', "
+                                        "or 'auto'). "
+                                        "'JARVIS' lends your own model to one agent; your replies wait "
+                                        "behind its requests while it runs. 'auto' uses it only when "
+                                        "the user is away and the peers are busy."
                                     ),
                                 },
                                 "depends_on": {

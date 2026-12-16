@@ -3630,3 +3630,67 @@ def test_traffic_from_slots_activity_and_jarvis_calls(monkeypatch) -> None:
     assert tr.LLM_INFLIGHT.snapshot() == {}
     # A model whose prefix isn't a peer key stays on the main node.
     assert tr.node_for_model("unsloth/foo", {"hp"}) == "node:local"
+
+
+def test_jarvis_model_is_lent_to_one_agent_when_he_is_idle() -> None:
+    import pytest
+
+    from jarvis.server.missions import MissionError, select_target_for_task
+    from jarvis.server.telemetry import (
+        effective_target_models,
+        jarvis_auto_placement,
+        resolve_coding_model,
+        resolve_target_key,
+    )
+
+    def models(parallel: int = 1) -> list[dict]:
+        return [
+            {"id": "flash-next", "name": "Flash-Next 125B", "device": "ALL", "peer": None,
+             "modality": "text", "engine": "llama.cpp", "vram_gb": 60, "parallel": parallel},
+            {"id": "c1", "name": "Coder c1", "device": "SYCL1", "peer": None,
+             "modality": "text", "engine": "llama.cpp", "vram_gb": 20, "parallel": 1},
+            {"id": "hp/q9", "name": "Q9 · mark-HP", "device": "HP", "peer": "hp",
+             "modality": "text", "engine": "llama.cpp", "vram_gb": 6, "parallel": 1},
+        ]
+
+    base = {"default_model": "flash-next", "default_coding_model": "c1", "jarvis_idle_minutes": 20}
+    m = models()
+    eff = effective_target_models(base, m)
+
+    # The target exists unless lending is off, and names resolve to it.
+    assert eff["JARVIS"] == "flash-next"
+    assert resolve_target_key("jarvis", m) == "JARVIS"
+    assert resolve_coding_model(base, m, target="JARVIS") == ("flash-next", "JARVIS")
+    off = {**base, "lend_jarvis_model": "off"}
+    assert "JARVIS" not in effective_target_models(off, m)
+    with pytest.raises(MissionError, match="lending"):
+        select_target_for_task("medium", "jarvis", effective_targets=effective_target_models(off, m),
+                               models=m, online_peers={}, busy_targets=set())
+    # A peer model as his chat model is never lent.
+    assert "JARVIS" not in effective_target_models({**base, "default_model": "hp/q9"}, m)
+
+    # Automatic placement: only once he's been idle, unless "always" or a spare slot.
+    now = 100_000.0
+    assert jarvis_auto_placement(base, m, last_user_message_at=now - 5 * 60, now=now) is False
+    assert jarvis_auto_placement(base, m, last_user_message_at=now - 25 * 60, now=now) is True
+    assert jarvis_auto_placement(base, m, last_user_message_at=None, now=now) is True
+    assert jarvis_auto_placement({**base, "lend_jarvis_model": "always"}, m,
+                                 last_user_message_at=now, now=now) is True
+    assert jarvis_auto_placement(base, models(parallel=2), last_user_message_at=now, now=now) is True
+    assert jarvis_auto_placement(off, m, last_user_message_at=None, now=now) is False
+
+    def pick(busy: set[str], *, auto: bool, complexity: str = "medium") -> str | None:
+        return select_target_for_task(
+            complexity, "auto", effective_targets=eff, models=m, online_peers={"HP": True},
+            busy_targets=busy, avoid_local_gpu=True, jarvis_auto=auto,  # his model is resident
+        )
+
+    # Peers first; his model only when they're busy, and never while he's in use.
+    assert pick(set(), auto=True) == "HP"
+    assert pick({"HP"}, auto=True) == "JARVIS"
+    assert pick({"HP"}, auto=False) is None
+    # One agent at a time on his model.
+    assert pick({"HP", "JARVIS"}, auto=True) is None
+    # Asking for it by name works even while he's active.
+    assert select_target_for_task("low", "JARVIS", effective_targets=eff, models=m,
+                                  online_peers={}, busy_targets=set()) == "JARVIS"

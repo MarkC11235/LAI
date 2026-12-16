@@ -42,6 +42,50 @@ def _norm_token(value: str) -> str:
     return "".join(ch for ch in value.strip().lower() if ch.isalnum())
 
 
+JARVIS_TARGET = "JARVIS"
+JARVIS_TARGET_ALIASES = {"jarvis", "self", "ownmodel", "jarvismodel"}
+
+
+def jarvis_worker_model(settings: dict[str, Any], models: list[dict[str, Any]]) -> str | None:
+    """J.A.R.V.I.S.'s own chat model, if he may lend it to a coding agent.
+
+    Agents on it use the model that is already resident, so nothing is evicted; his own
+    requests queue behind the agent's (one slot) or share decode (two). Then the
+    `JARVIS` target exists. When automatic placement may use it is decided by
+    `jarvis_auto_placement`.
+    """
+    if str(settings.get("lend_jarvis_model") or "when_idle").strip().lower() == "off":
+        return None
+    mid = str(settings.get("default_model") or "").strip()
+    meta = next((m for m in models if str(m.get("id")) == mid), None)
+    if not meta or meta.get("peer") or not is_text_model(meta):
+        return None
+    return mid
+
+
+def jarvis_auto_placement(
+    settings: dict[str, Any],
+    models: list[dict[str, Any]],
+    *,
+    last_user_message_at: float | None,
+    now: float,
+) -> bool:
+    """May automatic task placement put an agent on J.A.R.V.I.S.'s model right now?
+
+    "always", or "when_idle" and the user hasn't chatted for `jarvis_idle_minutes`. A
+    model with a spare slot (`parallel >= 2`) never makes him wait, so it is always allowed.
+    """
+    mid = jarvis_worker_model(settings, models)
+    if not mid:
+        return False
+    policy = str(settings.get("lend_jarvis_model") or "when_idle").strip().lower()
+    meta = next((m for m in models if str(m.get("id")) == mid), {})
+    if policy == "always" or int(meta.get("parallel") or 1) >= 2:
+        return True
+    idle_s = float(settings.get("jarvis_idle_minutes") or 20) * 60
+    return last_user_message_at is None or now - last_user_message_at >= idle_s
+
+
 def effective_target_models(
     settings: dict[str, Any],
     models: list[dict[str, Any]],
@@ -77,6 +121,9 @@ def effective_target_models(
             result[target_key] = default_coding
         else:
             result[target_key] = str(candidates[0]["id"])
+    jarvis_model = jarvis_worker_model(settings, models)
+    if jarvis_model:
+        result[JARVIS_TARGET] = jarvis_model
     return result
 
 
@@ -110,6 +157,8 @@ def resolve_target_key(raw_target: str, models: list[dict[str, Any]]) -> str | N
     }
     if norm in local_aliases and local_aliases[norm] in available_targets:
         return local_aliases[norm]
+    if norm in JARVIS_TARGET_ALIASES:
+        return JARVIS_TARGET
 
     # Exact match against device / peer key / peer label
     for m in text_models:
@@ -277,6 +326,7 @@ class TelemetryCollector:
                 "tools": m.tools,
                 "reasoning_field": m.reasoning_field,
                 "ttl": m.ttl if m.ttl is not None else reg.settings.idle_ttl_s,
+                "parallel": m.parallel,
                 "notes": m.notes,
             }
             for m in reg.active()
@@ -300,6 +350,7 @@ class TelemetryCollector:
                     "tools": m.tools,
                     "reasoning_field": m.reasoning_field,
                     "ttl": m.ttl if m.ttl is not None else reg.settings.idle_ttl_s,
+                "parallel": m.parallel,
                     "notes": m.notes,
                 })
         return dict(reg.settings.cards), models

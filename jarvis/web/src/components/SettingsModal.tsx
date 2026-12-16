@@ -300,6 +300,27 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
                 </div>
               </div>
 
+              <div>
+                <label className="hud-label" style={{ marginBottom: 4 }}>
+                  Lend J.A.R.V.I.S.&apos;s Model to a Coding Agent
+                </label>
+                <select
+                  className="select"
+                  value={form.lend_jarvis_model ?? "when_idle"}
+                  onChange={(e) =>
+                    setForm({ ...form, lend_jarvis_model: e.target.value as "off" | "when_idle" | "always" })
+                  }
+                >
+                  <option value="when_idle">When I&apos;m away ({form.jarvis_idle_minutes ?? 20} min without chat)</option>
+                  <option value="always">Always</option>
+                  <option value="off">Off</option>
+                </select>
+                <div style={{ fontSize: 10.5, color: "var(--text-muted)", marginTop: 3 }}>
+                  One mission task may run on his model when the other machines are busy. His replies wait
+                  behind its requests (up to about a minute), so overnight runs suit it best.
+                </div>
+              </div>
+
               {targetGroups.length > 0 && (
                 <div>
                   <label className="hud-label" style={{ marginBottom: 4 }}>
