@@ -11,6 +11,7 @@ Pure functions plus one probe; chat.py decides when to call them.
 
 from __future__ import annotations
 
+import time
 import urllib.parse
 from typing import Any
 
@@ -132,3 +133,52 @@ def describe_tool_writing(name: str, tokens: int) -> dict[str, Any]:
 
 def describe_tool(name: str) -> dict[str, Any]:
     return {"phase": "tool", "tool": name, "message": f"Running {name.replace('_', ' ')}..."}
+
+
+class TurnTimeline:
+    """Each stage a turn went through and when (seconds from the start), kept on the reply.
+
+    Answers "why did that take so long?" after the fact: e.g. queued 0-48 s behind an
+    agent, reading 48-91 s, thinking 91-130 s. A run of updates in one stage (reading
+    progress, thinking token counts) is one entry whose message is the latest.
+    """
+
+    MAX_ENTRIES = 80
+
+    def __init__(self, started: float) -> None:
+        self.started = started
+        self.entries: list[dict[str, Any]] = []
+
+    def _now(self) -> float:
+        return round(time.monotonic() - self.started, 1)
+
+    def note(self, status: dict[str, Any]) -> None:
+        phase = str(status.get("phase") or "")
+        message = str(status.get("message") or "")
+        if phase == "writing":
+            message = message or "Writing the answer."
+        if not phase or not message:
+            return
+        key = (phase, status.get("tool") or "")
+        now = self._now()
+        last = self.entries[-1] if self.entries else None
+        if last and (last["phase"], last.get("tool") or "") == key:
+            last["message"] = message
+            last["until"] = now
+            return
+        if last:
+            last.setdefault("until", now)
+        if len(self.entries) >= self.MAX_ENTRIES:
+            return
+        entry: dict[str, Any] = {"at": now, "phase": phase, "message": message}
+        if status.get("tool"):
+            entry["tool"] = status["tool"]
+        self.entries.append(entry)
+
+    def finish(self, outcome: str, message: str = "") -> list[dict[str, Any]]:
+        now = self._now()
+        if self.entries:
+            last = self.entries[-1]
+            last["until"] = max(float(last.get("until") or 0.0), now)
+        self.entries.append({"at": now, "phase": outcome, "message": message or outcome.capitalize() + "."})
+        return self.entries

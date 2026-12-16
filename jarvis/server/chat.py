@@ -26,11 +26,13 @@ from jarvis.server.tools import (
 )
 from jarvis.server.traffic import LLM_INFLIGHT
 from jarvis.server.turn_status import (
+    TurnTimeline,
     describe_progress,
     describe_thinking,
     describe_tool,
     describe_tool_writing,
     describe_wait,
+    fmt_duration,
     probe_wait_state,
 )
 
@@ -45,6 +47,8 @@ _SILENT_NOTICE_AFTER_S = 20.0
 _SILENT_POLL_S = 5.0
 # How often to say what a not-yet-started request is waiting on.
 _WAIT_POLL_S = 3.0
+# A started stream with no output at all for this long is a stall: end the turn with a reason.
+_STALL_LIMIT_S = 180.0
 # Minimum gap between progress/thinking status updates.
 _STATUS_EVERY_S = 1.5
 _MAX_TOOL_RESULT_CHARS = 10000
@@ -216,6 +220,28 @@ def _trim_conversation_messages(
     return [system_msg, *kept]
 
 
+def _retry_target(
+    messages: list[dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, Any] | None] | None:
+    """The user message a retry re-runs, and the stopped reply to drop (None if it got none).
+
+    Only the thread's last exchange can be retried, and only if it never got a full answer.
+    """
+    if not messages:
+        return None
+    tail = messages[-1]
+    if tail["role"] == "user":
+        return tail, None
+    if (
+        tail["role"] == "assistant"
+        and (tail.get("meta") or {}).get("aborted")
+        and len(messages) >= 2
+        and messages[-2]["role"] == "user"
+    ):
+        return messages[-2], tail
+    return None
+
+
 def _build_api_messages(
     system_prompt: str,
     history: list[dict[str, Any]],
@@ -332,6 +358,7 @@ async def stream_chat_turn(
     images: list[str] | None = None,
     enable_tools: bool = True,
     spoken: bool = False,
+    retry: bool = False,
     publish: Any | None = None,
     is_disconnected: Callable[[], Awaitable[bool]] | None = None,
 ) -> AsyncIterator[str]:
@@ -342,6 +369,12 @@ async def stream_chat_turn(
         return
 
     settings = db.get_settings()
+    timeline = TurnTimeline(time.monotonic())
+
+    def _status(payload: dict[str, Any]) -> str:
+        timeline.note(payload)
+        return _sse("status", payload)
+
     chosen_model = model_id or thread["model_id"] or str(settings["default_model"])
     raw_mode = (mode or thread.get("mode") or str(settings.get("default_chat_mode") or "act")).strip().lower()
     chat_mode = raw_mode if raw_mode in ("plan", "act") else "act"
@@ -363,10 +396,22 @@ async def stream_chat_turn(
         if publish:
             publish("thread_updated", title_evt)
 
-    user_msg = db.add_message(thread_id, "user", user_text, images=images or [])
-    yield _sse("user_message", user_msg)
-    if publish:
-        publish("message_added", {"thread_id": thread_id, "message": user_msg})
+    retry_of = _retry_target(existing_msgs) if retry else None
+    if retry_of:
+        # Run the last user message again: drop the stopped reply it got, if any.
+        user_msg, stale_reply = retry_of
+        if stale_reply:
+            db.delete_message(stale_reply["id"])
+            if publish:
+                publish("message_deleted", {"thread_id": thread_id, "message_id": stale_reply["id"]})
+        user_text = str(user_msg.get("content") or "")
+        images = list(user_msg.get("images") or [])
+    else:
+        user_msg = db.add_message(thread_id, "user", user_text, images=images or [])
+        yield _sse("user_message", user_msg)
+        if publish:
+            publish("message_added", {"thread_id": thread_id, "message": user_msg})
+    wait_limit_s = max(0.0, float(settings.get("chat_wait_limit_minutes") or 0) * 60.0)
 
     _, registry_models = telemetry.load_registry_models()
     model_meta = next((m for m in registry_models if m["id"] == chosen_model), None)
@@ -377,13 +422,17 @@ async def stream_chat_turn(
     # Check whether the model is already resident so HUD can show a clear cold-load state
     snap = await asyncio.to_thread(telemetry.snapshot, include_services=False)
     if chosen_model not in snap["loaded_models"]:
-        yield _sse("status", {
+        yield _status({
             "phase": "loading_model",
             "model_id": chosen_model,
             "message": f"Initializing {chosen_model} on {model_meta['device'] if model_meta else 'GPU'}...",
         })
 
-    history = db.list_messages(thread_id)
+    history = [
+        m for m in db.list_messages(thread_id)
+        # A turn the server stopped before any output is a notice for the user, not context.
+        if not ((m.get("meta") or {}).get("stop_reason") and not m.get("content") and not m.get("tool_calls"))
+    ]
     memories = db.list_memories(limit=15)
     mem_lines: list[str] = []
     mem_chars = 0
@@ -451,6 +500,8 @@ async def stream_chat_turn(
     last_prefill_tps: float | None = None
     turn_started = time.monotonic()
     aborted = False
+    # Set when the server ends the turn itself (waited or stalled too long): shown to the user.
+    stop_reason = ""
 
     async def _client_gone() -> bool:
         if is_disconnected is None:
@@ -515,6 +566,17 @@ async def stream_chat_turn(
                             opening.cancel()
                             aborted = True
                             break
+                        waited_s = time.monotonic() - wait_started
+                        if wait_limit_s and waited_s >= wait_limit_s:
+                            opening.cancel()
+                            aborted = True
+                            stop_reason = (
+                                f"Stopped after waiting {fmt_duration(waited_s)} for {chosen_model}. "
+                                f"Last status: {last_wait_status or 'no response from llama-swap'} "
+                                "Retry when it's free, or pick another model. (Limit: Settings > "
+                                "Models, \"Give up waiting for a model after\".)"
+                            )
+                            break
                         probe = await probe_wait_state(
                             client, chosen_model, is_peer=bool((model_meta or {}).get("peer")),
                         )
@@ -525,7 +587,7 @@ async def stream_chat_turn(
                         )
                         if status["message"] != last_wait_status:
                             last_wait_status = status["message"]
-                            yield _sse("status", {**status, "model_id": chosen_model, "round": round_idx})
+                            yield _status({**status, "model_id": chosen_model, "round": round_idx})
                     if aborted:
                         break
                     resp = opening.result()
@@ -535,7 +597,7 @@ async def stream_chat_turn(
                         yield _sse("error", {"message": f"llama-swap HTTP {resp.status_code}: {err_body}"})
                         return
 
-                    yield _sse("status", {"phase": "streaming", "model_id": chosen_model, "round": round_idx})
+                    yield _status({"phase": "streaming", "model_id": chosen_model, "round": round_idx})
 
                     chunk_count = 0
                     lines = resp.aiter_lines().__aiter__()
@@ -557,7 +619,7 @@ async def stream_chat_turn(
                             silent_s = now - last_visible
                             if silent_s >= _SILENT_NOTICE_AFTER_S and now - last_notice >= 2 * _SILENT_POLL_S:
                                 last_notice = now
-                                yield _sse("status", {
+                                yield _status({
                                     "phase": "silent",
                                     "model_id": chosen_model,
                                     "message": (
@@ -568,6 +630,15 @@ async def stream_chat_turn(
                             if await _client_gone():
                                 next_line.cancel()
                                 aborted = True
+                                break
+                            if silent_s >= _STALL_LIMIT_S:
+                                next_line.cancel()
+                                aborted = True
+                                stop_reason = (
+                                    f"Stopped: {chosen_model} started on this turn but produced nothing "
+                                    f"for {fmt_duration(silent_s)}, so llama.cpp looks stalled. Retry; "
+                                    "if it happens again, restart the model from the Systems tab."
+                                )
                                 break
                             continue
                         task_done, next_line = next_line, None
@@ -611,7 +682,7 @@ async def stream_chat_turn(
                             finished = bool(prog) and prog["done"] >= prog["total"]
                             if status and (finished or now - last_status_at >= _STATUS_EVERY_S):
                                 last_status_at = now
-                                yield _sse("status", {**status, "model_id": chosen_model, "round": round_idx})
+                                yield _status({**status, "model_id": chosen_model, "round": round_idx})
 
                         choices = chunk.get("choices") or []
                         if not choices:
@@ -634,7 +705,7 @@ async def stream_chat_turn(
                                 thinking_started = now
                             if now - last_status_at >= _STATUS_EVERY_S:
                                 last_status_at = now
-                                yield _sse("status", {
+                                yield _status({
                                     **describe_thinking(reasoning_tokens, now - thinking_started),
                                     "model_id": chosen_model, "round": round_idx,
                                 })
@@ -647,7 +718,7 @@ async def stream_chat_turn(
                             last_visible = time.monotonic()
                             if not round_content:
                                 # The answer itself is visible now; clear the status line.
-                                yield _sse("status", {
+                                yield _status({
                                     "phase": "writing", "message": "", "model_id": chosen_model,
                                     "round": round_idx,
                                 })
@@ -683,7 +754,7 @@ async def stream_chat_turn(
                                 now = time.monotonic()
                                 if now - last_status_at >= _STATUS_EVERY_S:
                                     last_status_at = now
-                                    yield _sse("status", {
+                                    yield _status({
                                         **describe_tool_writing(slot["name"], tool_call_tokens),
                                         "model_id": chosen_model, "round": round_idx,
                                     })
@@ -782,7 +853,7 @@ async def stream_chat_turn(
                         }
                     else:
                         seen_tool_calls.add(dedup_key)
-                        yield _sse("status", {**describe_tool(call["name"]), "model_id": chosen_model})
+                        yield _status({**describe_tool(call["name"]), "model_id": chosen_model})
                         result = await tools_runtime.execute(call["name"], parsed_args, thread_id=thread_id)
                     ui_event = result.pop("_ui_event", None) if isinstance(result, dict) else None
 
@@ -809,19 +880,27 @@ async def stream_chat_turn(
 
         if aborted:
             partial_text = "".join(all_content).strip()
-            if partial_text or recorded_tools:
+            if partial_text or recorded_tools or stop_reason:
+                meta: dict[str, Any] = {
+                    "model_id": chosen_model,
+                    "aborted": True,
+                    "elapsed_s": round(time.monotonic() - turn_started, 2),
+                }
+                if stop_reason:
+                    meta["stop_reason"] = stop_reason
+                meta["timeline"] = timeline.finish("stopped", stop_reason or "You stopped this turn.")
                 assistant_msg = db.add_message(
                     thread_id,
                     "assistant",
-                    partial_text or "[Response stopped before completion.]",
+                    partial_text or ("" if stop_reason else "[Response stopped before completion.]"),
                     reasoning="".join(all_reasoning),
                     tool_calls=recorded_tools,
-                    meta={
-                        "model_id": chosen_model,
-                        "aborted": True,
-                        "elapsed_s": round(time.monotonic() - turn_started, 2),
-                    },
+                    meta=meta,
                 )
+                if stop_reason:
+                    yield _sse(
+                        "stopped", {"reason": stop_reason, "message": assistant_msg, "retryable": True},
+                    )
                 if publish:
                     publish("message_added", {"thread_id": thread_id, "message": assistant_msg})
             return
@@ -853,7 +932,7 @@ async def stream_chat_turn(
             final_text,
             reasoning="".join(all_reasoning),
             tool_calls=recorded_tools,
-            meta=metrics,
+            meta={**metrics, "timeline": timeline.finish("done", f"Answered in {fmt_duration(elapsed_s)}.")},
         )
         yield _sse("metrics", metrics)
         yield _sse("done", {"message": assistant_msg, "metrics": metrics})

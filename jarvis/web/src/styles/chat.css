@@ -707,3 +707,52 @@
 @media (prefers-reduced-motion: reduce) {
   .turn-activity-icon { animation: none !important; }
 }
+
+.turn-activity-stop { flex-shrink: 0; padding: 2px 8px; font-size: 11px; }
+
+/* A turn that ended without an answer (stopped, failed, or never replied). */
+.turn-stopped {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border: 1px solid rgba(245, 166, 35, 0.45);
+  border-radius: 8px;
+  background: rgba(245, 166, 35, 0.07);
+  font-size: 12px;
+  color: var(--text-main);
+  max-width: 720px;
+}
+.turn-stopped > svg { color: var(--amber); flex-shrink: 0; }
+.turn-stopped > span { flex: 1; min-width: 200px; overflow-wrap: anywhere; }
+.turn-stopped.past { opacity: 0.75; font-size: 11px; padding: 4px 8px; }
+
+.turn-activity-wrap { max-width: 720px; }
+.turn-activity-wrap > .turn-activity { margin-bottom: 0; }
+
+/* Stages of a turn with times ("Why?" while running, "Timeline" on a reply). */
+.turn-timeline {
+  list-style: none;
+  margin: 4px 0 6px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--text-main);
+  font-family: var(--font-sans, inherit);
+}
+.turn-timeline-item { display: grid; grid-template-columns: 14px 120px 1fr; gap: 6px; align-items: start; }
+.turn-timeline-item > svg { margin-top: 2px; color: var(--cyan); }
+.turn-timeline-item.phase-queued > svg,
+.turn-timeline-item.phase-loading_model > svg,
+.turn-timeline-item.phase-silent > svg,
+.turn-timeline-item.phase-stopped > svg { color: var(--amber); }
+.turn-timeline-item.phase-done > svg { color: var(--emerald, #3ddc97); }
+.turn-timeline-time { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-dim); }
+.turn-timeline-msg { overflow-wrap: anywhere; }
+.turn-timeline-toggle { display: inline-flex; flex-direction: column; align-items: flex-start; }
+.turn-timeline-toggle .btn { padding: 0 6px; font-size: 10px; }
+.turn-timeline-toggle:has(.turn-timeline) { flex-basis: 100%; }

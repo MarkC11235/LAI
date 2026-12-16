@@ -1,4 +1,5 @@
-import { TurnActivity, type TurnPhase } from "./TurnActivity";
+import type { CoordinatorTurn } from "../types";
+import { TurnActivity, TurnTimelineToggle, type TurnPhase } from "./TurnActivity";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
@@ -16,6 +17,8 @@ import {
   Volume2,
   VolumeX,
   X,
+  AlertTriangle,
+  RotateCcw,
 } from "lucide-react";
 import { buildCoreSwarmNodes, JarvisCore } from "../core/JarvisCore";
 import { renderSafeMarkdown } from "../utils/markdown";
@@ -63,6 +66,10 @@ interface ChatViewProps {
   missions: Mission[];
   codingSessions: CodingSessionSummary[];
   codingPermissions: CodingPermission[];
+  /** Background coordinator turns queued or running. */
+  coordinatorTurns?: CoordinatorTurn[];
+  /** Re-run the last user message after a stopped or failed turn. */
+  onRetry?: () => void;
   threadsOpen: boolean;
   mobileThreadsOpen: boolean;
   voiceFocus: boolean;
@@ -118,6 +125,8 @@ export function ChatView({
   missions,
   codingSessions,
   codingPermissions,
+  coordinatorTurns = [],
+  onRetry,
   threadsOpen,
   mobileThreadsOpen,
   voiceFocus,
@@ -350,6 +359,7 @@ export function ChatView({
           missions={missions}
           sessions={codingSessions}
           permissions={codingPermissions}
+          coordinatorTurns={coordinatorTurns}
           models={models}
           onInspectSession={onInspectCodingSession}
           onOpenAgentsTab={onOpenAgentsTab}
@@ -381,7 +391,7 @@ export function ChatView({
             </div>
           )}
 
-          {messages.map((msg) => (
+          {messages.map((msg, idx) => (
             <div key={msg.id} className={`msg-row ${msg.role}`}>
               {msg.reasoning && <ReasoningTraceCard reasoning={msg.reasoning} />}
 
@@ -427,6 +437,13 @@ export function ChatView({
                 </div>
               )}
 
+              {msg.meta?.stop_reason && idx < messages.length - 1 && (
+                <div className="turn-stopped past">
+                  <AlertTriangle size={12} />
+                  <span>{msg.meta.stop_reason}</span>
+                </div>
+              )}
+
               {msg.role === "assistant" && msg.meta?.proactive && msg.meta?.session_id && (
                 <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                   <span
@@ -452,20 +469,48 @@ export function ChatView({
               )}
 
               {msg.role === "assistant" && msg.meta && (msg.meta.tokens_per_sec || msg.meta.elapsed_s) && (
-                <div style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--text-dim)", display: "flex", gap: 10 }}>
+                <div style={{ fontFamily: "var(--font-mono)", fontSize: 10, color: "var(--text-dim)", display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
                   <span>{msg.meta.model_id}</span>
                   {msg.meta.reasoning_effort && <span>think:{msg.meta.reasoning_effort}</span>}
                   {msg.meta.tokens_per_sec && <span>{msg.meta.tokens_per_sec} t/s</span>}
                   {msg.meta.elapsed_s && <span>{msg.meta.elapsed_s}s</span>}
+                  {msg.meta.timeline && msg.meta.timeline.length > 1 && (
+                    <TurnTimelineToggle entries={msg.meta.timeline} />
+                  )}
                 </div>
               )}
             </div>
           ))}
 
+          {/* A turn that ended without an answer: say why, offer Retry */}
+          {!isStreaming && onRetry && messages.length > 0 && (() => {
+            const last = messages[messages.length - 1];
+            // Only when this window saw the turn end (an error or Stop): a reply may still be
+            // coming from a turn started on another device.
+            const unanswered =
+              last.role === "user" && (statusLine.startsWith("Error") || statusLine.startsWith("Stopped"));
+            const stopped = last.role === "assistant" && Boolean(last.meta?.aborted);
+            if (!unanswered && !stopped) return null;
+            const reason =
+              last.meta?.stop_reason ||
+              (unanswered ? statusLine : "You stopped this reply.");
+            return (
+              <div className="msg-row assistant">
+                <div className="turn-stopped" role="status">
+                  <AlertTriangle size={13} />
+                  <span>{reason}</span>
+                  <button type="button" className="btn sm amber" onClick={onRetry} title="Run your last message again">
+                    <RotateCcw size={12} /> Retry
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Active Streaming Turn */}
           {isStreaming && (
             <div className="msg-row assistant">
-              {turnPhase && turnPhase.message && <TurnActivity status={turnPhase} />}
+              {turnPhase && turnPhase.message && <TurnActivity status={turnPhase} onStop={onAbortStream} />}
               {streamingReasoning && <ReasoningTraceCard reasoning={streamingReasoning} live />}
               {streamingTools.map((tc) => (
                 <ToolHoloCard
@@ -708,6 +753,7 @@ export function ChatView({
           streamingTools={streamingTools}
           isStreaming={isStreaming}
           coreState={coreState}
+          coordinatorTurns={coordinatorTurns}
           statusLine={statusLine}
           settings={settings}
           activeModelId={activeModelId}

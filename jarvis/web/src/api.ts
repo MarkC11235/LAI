@@ -1,4 +1,5 @@
 import type {
+  CoordinatorTurn,
   CalendarEvent,
   ChatMessage,
   ChatMode,
@@ -94,6 +95,7 @@ export const api = {
   getTelemetry: () => req<TelemetrySnapshot>("/api/telemetry"),
   getTopology: () => req<Topology>("/api/topology"),
   getTopologyTraffic: () => req<TopologyTraffic>("/api/topology/traffic"),
+  coordinatorTurns: () => req<{ turns: CoordinatorTurn[] }>("/api/coordinator/turns"),
   getSwapActivity: (limit = 200, model?: string) =>
     req<SwapActivityResponse>(
       `/api/swap/activity?limit=${limit}${model ? `&model=${encodeURIComponent(model)}` : ""}`,
@@ -449,6 +451,7 @@ export async function streamChat(
     images?: string[];
     enable_tools?: boolean;
     spoken?: boolean;
+    retry?: boolean;
   },
   onEvent: (event: string, data: Record<string, unknown>) => void,
   signal?: AbortSignal,

@@ -132,6 +132,8 @@ class ChatRequest(BaseModel):
     images: list[str] = []
     enable_tools: bool = True
     spoken: bool = False
+    # Re-run the thread's last user message (after a stopped or failed turn) instead of adding one.
+    retry: bool = False
 
 
 class CreateMemoryRequest(BaseModel):
@@ -526,6 +528,11 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         jarvis_model = str(db.get_settings().get("default_model") or "")
         return build_topology(snap, models, hostname=socket.gethostname(), jarvis_model=jarvis_model)
 
+    @app.get("/api/coordinator/turns")
+    async def get_coordinator_turns() -> dict[str, Any]:
+        """Background coordinator turns queued or running (also pushed as `coordinator_turns`)."""
+        return {"turns": orchestrator.active_turns()}
+
     @app.get("/api/topology/traffic")
     async def get_topology_traffic() -> dict[str, Any]:
         return await asyncio.to_thread(traffic.get)
@@ -701,6 +708,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                     images=body.images,
                     enable_tools=body.enable_tools,
                     spoken=body.spoken,
+                    retry=body.retry,
                     publish=hub.publish,
                     is_disconnected=request.is_disconnected,
                 ):

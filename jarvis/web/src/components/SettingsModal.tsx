@@ -321,6 +321,27 @@ export function SettingsModal({ settings, models, onSave, onClose }: SettingsMod
                 </div>
               </div>
 
+              <div>
+                <label className="hud-label" style={{ marginBottom: 4 }}>
+                  Give Up Waiting for a Model After (minutes)
+                </label>
+                <input
+                  className="input"
+                  type="number"
+                  min={0}
+                  max={120}
+                  value={form.chat_wait_limit_minutes ?? 15}
+                  onChange={(e) =>
+                    setForm({ ...form, chat_wait_limit_minutes: Math.max(0, Number(e.target.value) || 0) })
+                  }
+                  style={{ maxWidth: 120 }}
+                />
+                <div style={{ fontSize: 10.5, color: "var(--text-muted)", marginTop: 3 }}>
+                  A reply still waiting for its model (loading, or busy with a coding agent) after this long is
+                  stopped with the reason and a Retry button. 0 waits forever.
+                </div>
+              </div>
+
               {targetGroups.length > 0 && (
                 <div>
                   <label className="hud-label" style={{ marginBottom: 4 }}>

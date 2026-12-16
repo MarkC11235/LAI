@@ -418,6 +418,10 @@ class JarvisDB:
             ).fetchall()
             return [self._decode_message(dict(r)) for r in rows]
 
+    def delete_message(self, message_id: str) -> bool:
+        with self._connect() as conn:
+            return conn.execute("DELETE FROM messages WHERE id = ?", (message_id,)).rowcount > 0
+
     def last_user_message_at(self) -> float | None:
         """When the user last sent a chat message, in any thread (None if never)."""
         with self._connect() as conn:

@@ -23,7 +23,8 @@ import { CodingSessionPanel } from "./components/CodingSessionPanel";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { SettingsModal } from "./components/SettingsModal";
-import type { TurnPhase } from "./components/TurnActivity";
+import { addToHistory, type TurnPhase } from "./components/TurnActivity";
+import type { CoordinatorTurn } from "./types";
 import { StudioView } from "./components/StudioView";
 import { SwapSystemsView } from "./components/SwapSystemsView";
 import { TelemetryRail } from "./components/TelemetryRail";
@@ -101,6 +102,7 @@ export function App() {
   const [models, setModels] = useState<RegistryModel[]>([]);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
   const [liveMissions, setLiveMissions] = useState<Mission[]>([]);
+  const [coordinatorTurns, setCoordinatorTurns] = useState<CoordinatorTurn[]>([]);
   const [liveCodingSessions, setLiveCodingSessions] = useState<CodingSessionSummary[]>([]);
   const [liveCodingPerms, setLiveCodingPerms] = useState<CodingPermission[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
@@ -220,6 +222,7 @@ export function App() {
         api.codingSessions().catch(() => null),
       ]);
       if (mList) setLiveMissions(mList);
+      void api.coordinatorTurns().then((r) => setCoordinatorTurns(r.turns)).catch(() => {});
       if (sRes) {
         setLiveCodingSessions(sRes.sessions);
         setLiveCodingPerms(sRes.permissions);
@@ -358,6 +361,11 @@ export function App() {
             setLastMetrics(msg.meta);
           }
         }
+      } else if (ev === "message_deleted" && payload.message_id) {
+        const mid = String(payload.message_id);
+        setMessages((prev) => prev.filter((m) => m.id !== mid));
+      } else if (ev === "coordinator_turns") {
+        setCoordinatorTurns(Array.isArray(payload.turns) ? (payload.turns as CoordinatorTurn[]) : []);
       } else if (ev === "mission_created" || ev === "mission_updated" || ev === "mission_deleted") {
         setMissionSyncVersion((v) => v + 1);
         void syncAgentActivity();
@@ -562,7 +570,7 @@ export function App() {
 
   // Core send handler
   const handleSend = useCallback(
-    async (text: string, imgs: string[] = [], spoken = false) => {
+    async (text: string, imgs: string[] = [], spoken = false, retry = false) => {
       if (!authenticated) {
         if (spoken) setStatusLine("Not signed in — voice message not sent");
         return;
@@ -597,7 +605,12 @@ export function App() {
       setLoadingModel(false);
       setStatusLine("Dispatching to llama-swap...");
       const turnStarted = Date.now();
-      setTurnPhase({ phase: "sending", message: "Sending to J.A.R.V.I.S....", turnStarted });
+      setTurnPhase({
+        phase: "sending",
+        message: "Sending to J.A.R.V.I.S....",
+        turnStarted,
+        history: addToHistory([], { phase: "sending", message: "Sending to J.A.R.V.I.S...." }, 0),
+      });
 
       const ctrl = new AbortController();
       abortRef.current = ctrl;
@@ -614,6 +627,7 @@ export function App() {
             images: imgs,
             enable_tools: true,
             spoken,
+            retry,
           },
           (event, data) => {
             if (event === "user_message") {
@@ -629,15 +643,22 @@ export function App() {
               setLoadingModel(data.phase === "loading_model");
               setStatusLine(String(data.message || ""));
               const prog = data.progress as { done?: number; total?: number } | undefined;
-              setTurnPhase({
-                phase: String(data.phase || ""),
-                message: String(data.message || ""),
+              const phase = String(data.phase || "");
+              const message = String(data.message || "");
+              setTurnPhase((prev) => ({
+                phase,
+                message,
                 progress:
                   prog && typeof prog.done === "number" && typeof prog.total === "number"
                     ? { done: prog.done, total: prog.total }
                     : null,
                 turnStarted,
-              });
+                history: addToHistory(
+                  prev?.history,
+                  { phase, message, tool: data.tool ? String(data.tool) : undefined },
+                  (Date.now() - turnStarted) / 1000,
+                ),
+              }));
             } else if (event === "reasoning_delta") {
               setLoadingModel(false);
               setStreamingReasoning((prev) => prev + String(data.delta || ""));
@@ -690,6 +711,12 @@ export function App() {
               setStreamingTools([]);
               setLoadingModel(false);
               setStatusLine("");
+            } else if (event === "stopped") {
+              // The server ended the turn itself (waited or stalled too long): show why.
+              const msg = data.message as ChatMessage | undefined;
+              if (msg?.id) setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
+              setStatusLine(String(data.reason || "Stopped."));
+              setLoadingModel(false);
             } else if (event === "error") {
               setStatusLine(`Error: ${String(data.message || "unknown")}`);
               setLoadingModel(false);
@@ -1166,6 +1193,8 @@ export function App() {
               missions={liveMissions}
               codingSessions={liveCodingSessions}
               codingPermissions={liveCodingPerms}
+              onRetry={() => void handleSend("", [], false, true)}
+              coordinatorTurns={coordinatorTurns}
               threadsOpen={threadsOpen}
               mobileThreadsOpen={mobileThreadsOpen}
               voiceFocus={voiceFocus}

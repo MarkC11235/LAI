@@ -1,7 +1,9 @@
-import { Code2, Cpu, Layers, ShieldAlert } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Brain, Code2, Cpu, Layers, ShieldAlert } from "lucide-react";
 import type {
   CodingPermission,
   CodingSessionSummary,
+  CoordinatorTurn,
   Mission,
   RegistryModel,
 } from "../types";
@@ -12,6 +14,8 @@ interface ActiveAgentsStripProps {
   sessions: CodingSessionSummary[];
   permissions: CodingPermission[];
   models: RegistryModel[];
+  /** J.A.R.V.I.S.'s own background turns (reviews, answering a worker). */
+  coordinatorTurns?: CoordinatorTurn[];
   compact?: boolean;
   onInspectSession: (sessionId: string) => void;
   onOpenAgentsTab: () => void;
@@ -44,6 +48,7 @@ export function ActiveAgentsStrip({
   sessions,
   permissions,
   models,
+  coordinatorTurns = [],
   compact = false,
   onInspectSession,
   onOpenAgentsTab,
@@ -62,7 +67,19 @@ export function ActiveAgentsStrip({
       Boolean(s.status?.type && s.status.type !== "idle"),
   );
 
-  if (activeMissions.length === 0 && standaloneBusy.length === 0 && permissions.length === 0) {
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  useEffect(() => {
+    if (coordinatorTurns.length === 0) return;
+    const t = window.setInterval(() => setNow(Date.now() / 1000), 1000);
+    return () => clearInterval(t);
+  }, [coordinatorTurns.length]);
+
+  if (
+    activeMissions.length === 0 &&
+    standaloneBusy.length === 0 &&
+    permissions.length === 0 &&
+    coordinatorTurns.length === 0
+  ) {
     return null;
   }
 
@@ -83,6 +100,30 @@ export function ActiveAgentsStrip({
           <span>{permissions.length} APPROVAL{permissions.length > 1 ? "S" : ""}</span>
         </button>
       )}
+
+      {coordinatorTurns.map((turn) => {
+        const secs = Math.max(0, Math.round(now - turn.started_at));
+        const elapsed = secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m${String(secs % 60).padStart(2, "0")}`;
+        return (
+          <button
+            type="button"
+            key={turn.id}
+            className={`comms-agent-chip jarvis-turn ${turn.state === "running" ? "amber" : "muted"}`}
+            onClick={onOpenAgentsTab}
+            title={
+              `J.A.R.V.I.S. is working in the background: ${turn.label}` +
+              (turn.mission_title ? ` (mission: ${turn.mission_title})` : "") +
+              (turn.state === "queued" ? ". Queued behind his previous turn for this mission." : ".") +
+              " It uses his model, so a chat reply may wait for it."
+            }
+          >
+            <Brain size={10} />
+            <span className="comms-chip-target">JARVIS</span>
+            <span>{compact ? turn.label.split(" ")[0] : turn.label}</span>
+            <span className="comms-chip-state">{turn.state === "queued" ? "queued" : elapsed}</span>
+          </button>
+        );
+      })}
 
       {activeMissions.map((m) => {
         const done = m.tasks.filter((t) => t.status === "done").length;

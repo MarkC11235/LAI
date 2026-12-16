@@ -1,3 +1,4 @@
+import type { CoordinatorTurn } from "../types";
 import { useEffect, useMemo, useRef, type PointerEventHandler } from "react";
 import { Check, Mic, MicOff, Plus, ShieldCheck, ShieldOff, X } from "lucide-react";
 import { buildCoreSwarmNodes, JarvisCore } from "../core/JarvisCore";
@@ -50,6 +51,8 @@ interface VoiceFocusHudProps {
   missions: Mission[];
   codingSessions: CodingSessionSummary[];
   codingPermissions: CodingPermission[];
+  /** Background coordinator turns queued or running. */
+  coordinatorTurns?: CoordinatorTurn[];
   isPtt: boolean;
   micButtonHandlers: MicControlHandlers;
   getAudioLevel: () => number;
@@ -87,6 +90,7 @@ export function VoiceFocusHud({
   missions,
   codingSessions,
   codingPermissions,
+  coordinatorTurns = [],
   isPtt,
   micButtonHandlers,
   getAudioLevel,
@@ -211,6 +215,7 @@ export function VoiceFocusHud({
             missions={missions}
             sessions={codingSessions}
             permissions={codingPermissions}
+          coordinatorTurns={coordinatorTurns}
             models={models}
             compact
             onInspectSession={(sid) => {

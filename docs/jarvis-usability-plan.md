@@ -61,6 +61,33 @@ He is waiting, or stopped:
 Ask the user for two or three recent freezes (what was asked, what was seen)
 before choosing what Phase 2 fixes first.
 
+**Status (2026-12-16): built, needs live testing.**
+
+- Status line: `jarvis/server/turn_status.py`, shown by `TurnActivity`.
+  - Before a request starts, llama-swap is polled every 3 s (`/running`, then
+    `/upstream/<model>/slots`). This tells "loading" apart from "busy with
+    another request". `LLM_INFLIGHT` tells his own background turns apart from
+    an agent's requests.
+  - Reading progress comes from llama.cpp's `return_progress`. Through
+    llama-swap, it sends one chunk per 4096-token batch; a 35k-token prompt
+    took 43 s on Flash-Next.
+- Background turns: `MissionOrchestrator.active_turns()`, pushed as
+  `coordinator_turns` and shown as JARVIS chips in the agents strip.
+- Limits:
+  - A turn still waiting after `chat_wait_limit_minutes` (default 15;
+    Settings > Models) ends with the reason.
+  - A started stream with no output for 3 min ends as a stall.
+  - Either way, the reason is saved on the reply.
+- Retry: `retry: true` on `/api/chat` re-runs the thread's last user message
+  and drops the stopped reply.
+- Timeline: saved as `meta.timeline` on each reply (the stage, its times and
+  the last message for it). It shows live behind "Why?" and later behind
+  "Timeline".
+
+Found while starting this phase: tool calls with the wrong argument name
+(`prompt` for `task`) became approval cards that could only fail. They are now
+checked before the card is made, and the error goes back to the model.
+
 ## Phase 2: never fail to act silently
 
 - Pending approvals visible from any thread: badge, toast, voice cue; approve,

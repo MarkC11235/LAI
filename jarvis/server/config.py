@@ -87,6 +87,9 @@ DEFAULT_USER_SETTINGS: dict[str, object] = {
     # Per-project check commands for reviews, e.g. {"Monster Survival": ["bash test.sh"]};
     # projects not listed get detected commands (test.sh, make test, npm test, pytest, ruff)
     "worktree_check_commands": {},
+    # A chat turn still waiting for its model after this long (loading, or queued behind
+    # a coding agent) is stopped with the reason, so it can be retried. 0 = wait forever.
+    "chat_wait_limit_minutes": 15,
     "default_chat_mode": "act",  # "act" | "plan" (per-thread default interaction mode)
     "confirm_before_action": True,  # Require explicit user confirmation before executing action tools
     "target_tiers": {},  # Optional tier overrides, e.g. {"SYCL1": 1, "VICTUS": 1, "HP": 2}

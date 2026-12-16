@@ -3932,4 +3932,171 @@ def test_chat_turn_reports_what_a_queued_request_waits_on(tmp_path: Path, monkey
     assert "queued" in phases, phases
     assert "coding agent" in next(s for s in statuses if s["phase"] == "queued")["message"]
     assert phases.index("queued") < phases.index("reading") < phases.index("writing")
+
+    # The reply keeps the timeline: one entry per stage, in order, ending "done"
+    reply = db.list_messages(thread["id"])[-1]
+    timeline = reply["meta"]["timeline"]
+    stages = [e["phase"] for e in timeline]
+    assert stages[0] == "queued" and stages[-1] == "done", stages
+    assert stages.index("queued") < stages.index("reading") < stages.index("writing")
+    assert len(stages) == len(set(stages))  # repeated updates in one stage are merged
+    reading = next(e for e in timeline if e["phase"] == "reading")
+    assert "Read the conversation" in reading["message"] and reading["until"] >= reading["at"]
     assert statuses[-1]["message"] == "" or statuses[-1]["phase"] != "queued"
+
+
+def test_coordinator_turns_are_published_while_queued_and_running(tmp_path: Path) -> None:
+    import asyncio
+
+    from jarvis.server.orchestrator import MissionOrchestrator, describe_turn
+
+    assert describe_turn("task_review", "monsters") == "Reviewing monsters"
+    assert describe_turn("worker_question", "ui") == "Answering ui's question"
+    assert "odd_trigger" in describe_turn("odd_trigger", "x")
+
+    db = JarvisDB(tmp_path / "jarvis.db")
+    events: list[tuple[str, dict]] = []
+    orch = MissionOrchestrator(
+        config=None, db=db, missions=None, tools=None,  # type: ignore[arg-type]
+        publish=lambda ev, p: events.append((ev, p)),
+    )
+    release = asyncio.Event()
+    seen_states: list[list[tuple[str, str]]] = []
+
+    async def fake_wake(mission_id: str, *, trigger: str, trigger_role: str, detail: str = "") -> None:
+        seen_states.append([(t["label"], t["state"]) for t in orch.active_turns()])
+        await release.wait()
+
+    orch._wake_coordinator = fake_wake  # type: ignore[method-assign]
+
+    async def run() -> None:
+        first = asyncio.create_task(
+            orch._wake_coordinator_locked("m1", trigger="task_review", trigger_role="api"),
+        )
+        second = asyncio.create_task(
+            orch._wake_coordinator_locked("m1", trigger="worker_question", trigger_role="ui"),
+        )
+        await asyncio.sleep(0.05)
+        # One mission's turns are single-flight: the second waits its turn, visibly
+        assert [(t["label"], t["state"]) for t in orch.active_turns()] == [
+            ("Reviewing api", "running"), ("Answering ui's question", "queued"),
+        ]
+        release.set()
+        await asyncio.gather(first, second)
+
+    asyncio.run(run())
+    assert orch.active_turns() == []
+    turn_events = [p["turns"] for ev, p in events if ev == "coordinator_turns"]
+    assert turn_events and turn_events[-1] == []
+    assert seen_states[1] == [("Answering ui's question", "running")]
+
+
+def test_chat_turn_stops_with_a_reason_after_the_wait_limit_and_can_be_retried(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    import asyncio
+    import json as _json
+
+    from jarvis.server import chat
+    from jarvis.server.opencode import OpenCodeClient
+    from jarvis.server.tools import ToolRuntime
+
+    monkeypatch.setattr(chat, "_WAIT_POLL_S", 0.03)
+    db = JarvisDB(tmp_path / "jarvis.db")
+    db.update_settings({"chat_wait_limit_minutes": 0.002})  # ~0.12 s
+    thread = db.create_thread("Limit", mode="act")
+    cfg = ServerConfig(
+        host="127.0.0.1", port=3100, db_path=tmp_path / "jarvis.db", secret_file=tmp_path / "s",
+        opencode_password_file=tmp_path / "p", swap_base_url="http://127.0.0.1:9090",
+        speaches_url="http://127.0.0.1:8001", jarvis_tts_url="http://127.0.0.1:8003",
+        chatterbox_url="http://127.0.0.1:8004", mcpo_url="http://127.0.0.1:8002",
+        searxng_url="http://127.0.0.1:8888", opencode_url="http://127.0.0.1:4096",
+        ldr_url="http://127.0.0.1:5000", webui_url="http://127.0.0.1:3000", web_dist_dir=tmp_path / "dist",
+    )
+
+    class FakeTelemetry:
+        def load_registry_models(self):
+            return {"ALL": 63.0}, [{"id": "flash", "device": "ALL", "vision": False, "tools": False,
+                                    "slot_context": 131072, "engine": "llama.cpp"}]
+
+        def snapshot(self, *, include_services: bool = False):
+            return {"loaded_models": ["flash"]}
+
+    tools_rt = ToolRuntime(cfg, db, OpenCodeClient("http://127.0.0.1:1"), FakeTelemetry())  # type: ignore[arg-type]
+    behaviour = {"hang": True}
+    sent: list[list[dict]] = []
+
+    class JsonResp:
+        status_code = 200
+
+        def __init__(self, data) -> None:
+            self._data = data
+
+        def json(self):
+            return self._data
+
+    class StreamResp:
+        status_code = 200
+
+        async def aiter_lines(self):
+            yield 'data: {"choices": [{"delta": {"content": "Done, sir."}}]}'
+            yield "data: [DONE]"
+
+    class Opening:
+        async def __aenter__(self):
+            if behaviour["hang"]:
+                await asyncio.sleep(30)
+            return StreamResp()
+
+        async def __aexit__(self, *_a):
+            return False
+
+    class Client:
+        def __init__(self, **_kw) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_a):
+            return False
+
+        async def get(self, url: str, **_kw):
+            if url == "/running":
+                return JsonResp({"running": [{"model": "flash", "state": "ready"}]})
+            return JsonResp([{"id": 0, "is_processing": True}])
+
+        def stream(self, _method: str, _url: str, *, json: dict):
+            sent.append(json["messages"])
+            return Opening()
+
+    monkeypatch.setattr(chat.httpx, "AsyncClient", Client)
+
+    async def turn(**kw) -> list[tuple[str, dict]]:
+        out = []
+        async for ev in chat.stream_chat_turn(
+            config=cfg, db=db, tools_runtime=tools_rt, telemetry=FakeTelemetry(),  # type: ignore[arg-type]
+            thread_id=thread["id"], mode="act", model_id="flash", **kw,
+        ):
+            name = ev.split("\n", 1)[0].removeprefix("event: ")
+            out.append((name, _json.loads(ev.split("data: ", 1)[1])))
+        return out
+
+    first = asyncio.run(turn(user_text="Plan the fixes"))
+    stopped = [d for n, d in first if n == "stopped"]
+    assert stopped and stopped[0]["retryable"] is True
+    assert "Stopped after waiting" in stopped[0]["reason"]
+    assert "busy with another request" in stopped[0]["reason"]
+    msgs = db.list_messages(thread["id"])
+    assert [m["role"] for m in msgs] == ["user", "assistant"]
+    assert msgs[1]["meta"]["stop_reason"] == stopped[0]["reason"]
+
+    # Retry: the same user message runs again, the stop notice goes, no duplicate user message
+    behaviour["hang"] = False
+    second = asyncio.run(turn(user_text="", retry=True))
+    assert not any(n == "user_message" for n, _ in second)
+    msgs = db.list_messages(thread["id"])
+    assert [(m["role"], m["content"]) for m in msgs] == [
+        ("user", "Plan the fixes"), ("assistant", "Done, sir."),
+    ]
+    assert sent[-1][-1]["role"] == "user" and "Plan the fixes" in str(sent[-1][-1]["content"])

@@ -79,6 +79,20 @@ def coordinator_request_options(model_id: str, trigger: str) -> dict[str, Any]:
     return options
 
 
+_TURN_LABELS = {
+    "task_review": "Reviewing {role}",
+    "worker_question": "Answering {role}'s question",
+    "task_failed": "Deciding what to do about {role} failing",
+    "all_tasks_finished": "Wrapping up the mission",
+}
+
+
+def describe_turn(trigger: str, role: str) -> str:
+    """Plain label for a background coordinator turn, e.g. "Reviewing monsters"."""
+    template = _TURN_LABELS.get(trigger, "Checking on the mission ({trigger})")
+    return template.format(role=role or "a task", trigger=trigger)
+
+
 def format_review_for_prompt(mission: dict[str, Any], task: dict[str, Any]) -> str:
     """The coordinator's brief for reviewing one finished task before its dependents start."""
     role = str(task.get("role") or "")
@@ -180,6 +194,7 @@ class MissionOrchestrator:
         self.missions = missions
         self.tools = tools
         self.publish = publish
+        self._turns: dict[str, dict[str, Any]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
         self._wakeups: set[asyncio.Task[None]] = set()
 
@@ -221,15 +236,55 @@ class MissionOrchestrator:
     async def _wake_coordinator_locked(
         self, mission_id: str, *, trigger: str, trigger_role: str, detail: str = "",
     ) -> None:
-        async with self._lock_for(mission_id):
-            try:
-                await self._wake_coordinator(
-                    mission_id, trigger=trigger, trigger_role=trigger_role, detail=detail,
-                )
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.exception("Coordinator wakeup failed for mission %s (%s)", mission_id, trigger)
+        turn = self._begin_turn(mission_id, trigger=trigger, role=trigger_role)
+        try:
+            async with self._lock_for(mission_id):
+                self._update_turn(turn, state="running")
+                try:
+                    await self._wake_coordinator(
+                        mission_id, trigger=trigger, trigger_role=trigger_role, detail=detail,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    logger.exception("Coordinator wakeup failed for mission %s (%s)", mission_id, trigger)
+        finally:
+            self._end_turn(turn)
+
+    # --- background turns the HUD can show -----------------------------------
+
+    def active_turns(self) -> list[dict[str, Any]]:
+        """Coordinator turns queued or running now, oldest first."""
+        return sorted(self._turns.values(), key=lambda t: t["started_at"])
+
+    def _publish_turns(self) -> None:
+        self._emit("coordinator_turns", {"turns": self.active_turns()})
+
+    def _begin_turn(self, mission_id: str, *, trigger: str, role: str) -> str:
+        mission = self.db.get_mission(mission_id) or {}
+        turn_id = f"turn_{time.time_ns()}"
+        self._turns[turn_id] = {
+            "id": turn_id,
+            "mission_id": mission_id,
+            "mission_title": str(mission.get("title") or ""),
+            "trigger": trigger,
+            "role": role,
+            "label": describe_turn(trigger, role),
+            # queued: another turn for this mission holds its lock
+            "state": "queued",
+            "started_at": time.time(),
+        }
+        self._publish_turns()
+        return turn_id
+
+    def _update_turn(self, turn_id: str, **changes: Any) -> None:
+        if turn_id in self._turns:
+            self._turns[turn_id].update(changes)
+            self._publish_turns()
+
+    def _end_turn(self, turn_id: str) -> None:
+        if self._turns.pop(turn_id, None) is not None:
+            self._publish_turns()
 
     def _emit(self, event: str, payload: dict[str, Any]) -> None:
         if self.publish:
@@ -449,6 +504,12 @@ class MissionOrchestrator:
             # The last review settled the last task. Hand over to the normal end-of-mission
             # turn (merge in autonomous mode, debrief in supervised) unless the reviewer
             # already finished the mission itself.
+            for turn in list(self._turns.values()):
+                if turn["mission_id"] == mission_id and turn["state"] == "running":
+                    self._update_turn(
+                        turn["id"], trigger="all_tasks_finished",
+                        label=describe_turn("all_tasks_finished", trigger_role),
+                    )
             await self._wake_coordinator(
                 mission_id, trigger="all_tasks_finished", trigger_role=trigger_role,
             )

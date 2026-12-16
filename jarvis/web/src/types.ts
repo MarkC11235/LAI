@@ -113,6 +113,8 @@ export interface JarvisSettings {
   /** Lend J.A.R.V.I.S.'s own model to one coding agent (the JARVIS target). */
   lend_jarvis_model?: "off" | "when_idle" | "always";
   jarvis_idle_minutes?: number;
+  /** Stop a chat turn still waiting for its model after this many minutes (0 = never). */
+  chat_wait_limit_minutes?: number;
   default_chat_mode?: ChatMode;
   reasoning_effort?: ReasoningEffort;
   confirm_before_action?: boolean;
@@ -331,6 +333,12 @@ export interface ChatMessageMeta extends Partial<ChatMetrics> {
   permission_id?: string;
   project?: string;
   changed_files?: string[];
+  /** The turn was stopped (by you, or by the server with stop_reason). */
+  aborted?: boolean;
+  /** Why the server stopped the turn (waited or stalled too long). */
+  stop_reason?: string;
+  /** Each stage of the turn with times (seconds from its start). */
+  timeline?: { at: number; until?: number; phase: string; message: string; tool?: string }[];
 }
 
 export interface ChatMessage {
@@ -547,4 +555,16 @@ declare global {
   interface Window {
     jarvisDesktop?: DesktopBridge;
   }
+}
+
+/** A background coordinator turn (review, answering a worker, wrap-up), from the orchestrator. */
+export interface CoordinatorTurn {
+  id: string;
+  mission_id: string;
+  mission_title: string;
+  trigger: string;
+  role: string;
+  label: string;
+  state: "queued" | "running";
+  started_at: number;
 }
