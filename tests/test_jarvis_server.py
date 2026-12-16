@@ -4310,3 +4310,30 @@ def test_always_allowed_tools_skip_the_approval_card(tmp_path: Path, monkeypatch
     assert executed == ["save_memory"]  # always allowed: ran
     pending = db.list_pending_actions(thread_id=thread["id"], status="pending")
     assert [a["tool_name"] for a in pending] == ["delete_memory"]  # still asks
+
+
+def test_detect_unfulfilled_action() -> None:
+    from jarvis.server.turn_status import detect_unfulfilled_action as detect
+
+    announced = [
+        "Understood, sir. I'll open a coding session in Monster Survival to fix the spawn bug.",
+        "Launching the mission now. Expect results within the hour.",
+        "Let me start the builder on HP.",
+        "Right away, sir. Dispatching the builder to HP now.",
+    ]
+    fine = [
+        "Shall I open a coding session for this?",
+        "I'll open a coding session once you approve the plan.",
+        "Here is the plan:\n1. Fix spawns\n2. Add tests\nWould you like me to start?",
+        "I'll keep that in mind, sir.",
+        "The session is running; I'll let you know when it finishes.",
+        "Opening the file showed nothing unusual.",
+        "I'll send you a summary when it finishes.",
+        "Loading the model took three minutes.",
+        "```\nI'll open it\n```\nThat's the snippet.",
+    ]
+    for text in announced:
+        assert detect(text), text
+    for text in fine:
+        assert detect(text) is None, text
+    assert detect(announced[0]) == "I'll open a coding session in Monster Survival to fix the spawn bug."

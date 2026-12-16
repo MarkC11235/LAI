@@ -70,6 +70,8 @@ interface ChatViewProps {
   coordinatorTurns?: CoordinatorTurn[];
   /** Re-run the last user message after a stopped or failed turn. */
   onRetry?: () => void;
+  /** Ask him to actually make the tool call he announced. */
+  onDoAnnouncedAction?: () => void;
   threadsOpen: boolean;
   mobileThreadsOpen: boolean;
   voiceFocus: boolean;
@@ -129,6 +131,7 @@ export function ChatView({
   codingPermissions,
   coordinatorTurns = [],
   onRetry,
+  onDoAnnouncedAction,
   threadsOpen,
   mobileThreadsOpen,
   voiceFocus,
@@ -219,6 +222,7 @@ export function ChatView({
     [missions, codingSessions, peers, models, codingPermissions],
   );
 
+  const [dismissedNudges, setDismissedNudges] = useState<string[]>([]);
   const waiting = pendingActions.filter((a) => a.status === "pending");
   const currentPending = waiting.filter((a) => !a.thread_id || a.thread_id === activeThreadId);
   const otherPending = waiting.filter((a) => a.thread_id && a.thread_id !== activeThreadId);
@@ -512,6 +516,34 @@ export function ChatView({
             </div>
             ),
           )}
+
+          {/* He said he'd act but called no tool: offer to make him do it */}
+          {!isStreaming && onDoAnnouncedAction && messages.length > 0 && (() => {
+            const last = messages[messages.length - 1];
+            const said = last.role === "assistant" ? last.meta?.announced_action : undefined;
+            if (!said || dismissedNudges.includes(last.id)) return null;
+            return (
+              <div className="msg-row assistant">
+                <div className="turn-stopped" role="status">
+                  <AlertTriangle size={13} />
+                  <span>
+                    He said &ldquo;{said}&rdquo; but didn&apos;t run anything.
+                  </span>
+                  <button type="button" className="btn sm amber" onClick={onDoAnnouncedAction} title="Ask him to make the tool call now">
+                    <Check size={12} /> Do it
+                  </button>
+                  <button
+                    type="button"
+                    className="btn sm ghost"
+                    onClick={() => setDismissedNudges((prev) => [...prev, last.id])}
+                    title="It was just talk; hide this"
+                  >
+                    <X size={12} /> Dismiss
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* A turn that ended without an answer: say why, offer Retry */}
           {!isStreaming && onRetry && messages.length > 0 && (() => {

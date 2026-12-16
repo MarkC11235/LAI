@@ -1219,6 +1219,9 @@ export function App() {
               codingSessions={liveCodingSessions}
               codingPermissions={liveCodingPerms}
               onRetry={() => void handleSend("", [], false, true)}
+              onDoAnnouncedAction={() =>
+                void handleSend("Go ahead and do that now: make the tool call you just described.")
+              }
               coordinatorTurns={coordinatorTurns}
               threadsOpen={threadsOpen}
               mobileThreadsOpen={mobileThreadsOpen}

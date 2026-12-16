@@ -11,6 +11,7 @@ Pure functions plus one probe; chat.py decides when to call them.
 
 from __future__ import annotations
 
+import re
 import time
 import urllib.parse
 from typing import Any
@@ -182,3 +183,48 @@ class TurnTimeline:
             last["until"] = max(float(last.get("until") or 0.0), now)
         self.entries.append({"at": now, "phase": outcome, "message": message or outcome.capitalize() + "."})
         return self.entries
+
+
+# "Said he'd act but didn't": an announcement of an action with no action tool call.
+_ACTION_VERBS = (
+    "open|launch|start|create|dispatch|spin up|kick off|run|send|steer|merge|abort|cancel|retry|"
+    "schedule|add|delete|remove|update|load|unload|generate|restart|set up|fire off|hand (?:it|this) off"
+)
+_ANNOUNCE_RE = re.compile(
+    rf"\b(?:I'll|I will|I'm going to|I am going to|let me|I'll now|I'm now|now I'll|I shall)\s+"
+    rf"(?:go ahead and\s+|now\s+|just\s+|get\s+)?(?:{_ACTION_VERBS})\b"
+    # "Launching the mission now." needs the "now": "Opening the file showed..." is a report.
+    rf"|(?:^|[.!]\s+)(?:Opening|Launching|Starting|Dispatching|Creating|Spinning up|Kicking off|"
+    rf"Sending|Merging|Aborting|Retrying|Scheduling|Loading|Restarting)\b[^.!?\n]*?"
+    rf"\b(?:now|right away|immediately|straight away)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+# "I'll send you a summary when it finishes" is a promise about later, not an action now.
+_LATER_RE = re.compile(r"\b(?:when|once|after|as soon as|if|whenever|later)\b", re.IGNORECASE)
+_ASKS_FIRST_RE = re.compile(
+    r"\b(?:shall I|should I|would you like|do you want|want me to|if you(?:'d)? like|"
+    r"once you (?:approve|confirm|say)|let me know|your go-ahead|approve)\b",
+    re.IGNORECASE,
+)
+
+
+def detect_unfulfilled_action(text: str) -> str | None:
+    """The sentence where the reply announces an action, if it reads as done-now; else None.
+
+    Only for a turn with no action tool call. A reply that asks first ("Shall I...?",
+    "once you approve") is a proposal, not a broken promise.
+    """
+    body = re.sub(r"```.*?```", " ", text or "", flags=re.DOTALL)
+    match = _ANNOUNCE_RE.search(body)
+    if not match:
+        return None
+    tail = body[match.start():]
+    if _ASKS_FIRST_RE.search(body) or tail.rstrip().endswith("?"):
+        return None
+    start = max(body.rfind(".", 0, match.start()), body.rfind("\n", 0, match.start())) + 1
+    end_candidates = [i for i in (body.find(".", match.end()), body.find("\n", match.end())) if i != -1]
+    end = min(end_candidates) + 1 if end_candidates else len(body)
+    sentence = body[start:end].strip()
+    if _LATER_RE.search(sentence):
+        return None
+    return sentence[:200]

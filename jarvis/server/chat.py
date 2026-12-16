@@ -34,6 +34,7 @@ from jarvis.server.turn_status import (
     describe_tool,
     describe_tool_writing,
     describe_wait,
+    detect_unfulfilled_action,
     fmt_duration,
     probe_wait_state,
 )
@@ -347,7 +348,13 @@ def _build_api_messages(
                 "read_project_file as needed, present thorough ideas, trade-offs, and 1–2 clarifying "
                 "questions, and use propose_plan for structured plans. Do not claim to have executed edits.]"
             )
-        elif confirm_before_action:
+        if chat_mode != "plan":
+            hint += (
+                "\n[When you say you are doing something (opening a coding session, starting a mission, "
+                "sending, merging...), call its tool in this same reply. If you want the user's go-ahead "
+                "first, ask a question instead of announcing it as happening.]"
+            )
+        if chat_mode != "plan" and confirm_before_action:
             hint += (
                 "\n[Mode: ACT with Always Confirm ON. If the user is just brainstorming or asks you to "
                 "get back to them with ideas, discuss and inspect read-only sources without calling action "
@@ -969,13 +976,23 @@ async def stream_chat_turn(
             )
             yield _sse("content_delta", {"delta": final_text})
 
+        extra_meta: dict[str, Any] = {}
+        acted = any(not is_read_only_tool(str(t.get("name") or "")) for t in recorded_tools)
+        if chat_mode == "act" and tool_schemas and not acted:
+            announced = detect_unfulfilled_action(final_text)
+            if announced:
+                # He said he'd do it but called no tool: offer to make him do it.
+                extra_meta["announced_action"] = announced
         assistant_msg = db.add_message(
             thread_id,
             "assistant",
             final_text,
             reasoning="".join(all_reasoning),
             tool_calls=recorded_tools,
-            meta={**metrics, "timeline": timeline.finish("done", f"Answered in {fmt_duration(elapsed_s)}.")},
+            meta={
+                **metrics, **extra_meta,
+                "timeline": timeline.finish("done", f"Answered in {fmt_duration(elapsed_s)}."),
+            },
         )
         yield _sse("metrics", metrics)
         yield _sse("done", {"message": assistant_msg, "metrics": metrics})
