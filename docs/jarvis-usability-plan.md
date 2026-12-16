@@ -158,3 +158,8 @@ not loaded, a peer offline, opencode auth failing.
 
 1, then 2 (prioritised by what the Phase 1 timelines show), then 3. 4 when the
 others are done.
+
+Phases 1-3 are built. Phase 4 is deferred: other tools already cover
+monitoring. Next is `docs/jarvis-chat-clutter-plan.md` (hide finished
+agents and swarms, and a usable phone composer), written as a brief for an
+agent.
