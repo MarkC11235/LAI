@@ -5,14 +5,16 @@ import {
   Cpu,
   GitBranch,
   GitMerge,
+  Hourglass,
   Layers,
   MessageSquarePlus,
   Play,
   RefreshCw,
-  Hourglass,
+  Settings2,
   Square,
   Trash2,
 } from "lucide-react";
+import { openSettings } from "../utils/openSettings";
 import { api } from "../api";
 import type { Mission, MissionStatusResponse } from "../types";
 import { missionWaitText, taskWaitText } from "../utils/missionWait";
@@ -175,6 +177,15 @@ export function MissionBoard({
               >
                 {currentMission.mode.toUpperCase()}
               </span>
+              <button
+                type="button"
+                className="btn ghost sm"
+                style={{ marginLeft: "auto", padding: "0 6px" }}
+                onClick={() => openSettings("orchestrator_mode")}
+                title="Mission settings: merging, reviews, test commands, machines"
+              >
+                <Settings2 size={12} /> Settings
+              </button>
             </div>
             <div style={{ fontSize: 12.5, color: "var(--text-muted)", lineHeight: 1.4 }}>
               {currentMission.goal}

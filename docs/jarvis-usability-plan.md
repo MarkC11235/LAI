@@ -133,6 +133,22 @@ checked before the card is made, and the error goes back to the model.
   that machine's model.
 - Controls for the settings that have none.
 
+**Status (2026-12-16): built, needs a look in the HUD.**
+
+- Settings tabs: General · J.A.R.V.I.S. · Agents & Missions · Voice · Media ·
+  Memory.
+- Every setting is described once in `web/src/utils/settingsRegistry.ts`
+  (label, one sentence, search words). The search box and the command palette
+  ("Settings: ...") read the same list. A test fails if a server setting has no
+  entry or no control.
+- New controls: away-minutes for lending (`jarvis_idle_minutes`), test commands
+  per project (`worktree_check_commands`), and a task size per machine
+  (`target_tiers`, set in the per-machine model rows).
+- Links: `openSettings(focus)` opens the window at one setting and highlights
+  it. It's used by the mission board header, a machine on the architecture
+  map, and the Systems tab's model summary. The Systems tab's quick-assign
+  buttons stay: they write the same settings.
+
 ## Phase 4 (later): health check
 
 One panel listing what's wrong with one-click fixes: a service down, the model

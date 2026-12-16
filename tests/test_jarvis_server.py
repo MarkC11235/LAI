@@ -4561,3 +4561,29 @@ def test_hud_subscribes_to_every_event_the_server_publishes() -> None:
     app_tsx = (root / "web/src/App.tsx").read_text()
     handled = set(re.findall(r'\bev === "([a-z_]+)"', app_tsx)) - {"plan"}
     assert not sorted(handled - bound), f"handled in App.tsx but never bound: {sorted(handled - bound)}"
+
+
+def test_every_setting_has_a_described_control_in_the_hud() -> None:
+    """Settings with no control (jarvis_idle_minutes, target_tiers...) were hard to find or change.
+    Each server setting needs an entry in the HUD's settings registry, which the Settings window,
+    its search and the command palette all read."""
+    import re
+
+    from jarvis.server.config import DEFAULT_USER_SETTINGS
+
+    root = Path(__file__).resolve().parents[1] / "jarvis" / "web" / "src"
+    registry = (root / "utils" / "settingsRegistry.ts").read_text()
+    pattern = (
+        r'id: "([a-z_]+)",\s*\n\s*tab: "[a-z]+",\s*\n\s*label: "[^"]+",\s*\n'
+        r'\s*help:\s*"((?:[^"\\]|\\.)+)"'
+    )
+    entries = dict(re.findall(pattern, registry))
+    # Set inside another setting's control: the voice picker, and the per-machine rows.
+    covered_elsewhere = {"tts_engine", "target_tiers"}
+    missing = sorted(set(DEFAULT_USER_SETTINGS) - set(entries) - covered_elsewhere)
+    assert not missing, f"settings without a registry entry: {missing}"
+    assert all(len(h) > 20 for h in entries.values())
+
+    modal = (root / "components" / "SettingsModal.tsx").read_text()
+    unrendered = sorted(k for k in entries if f'<Field id="{k}"' not in modal)
+    assert not unrendered, f"registry entries with no control: {unrendered}"

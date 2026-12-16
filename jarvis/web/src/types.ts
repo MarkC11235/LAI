@@ -113,6 +113,10 @@ export interface JarvisSettings {
   /** Lend J.A.R.V.I.S.'s own model to one coding agent (the JARVIS target). */
   lend_jarvis_model?: "off" | "when_idle" | "always";
   jarvis_idle_minutes?: number;
+  /** Per-project commands a task review runs, e.g. {"Monster Survival": ["bash test.sh"]}. */
+  worktree_check_commands?: Record<string, string[]>;
+  /** Per-machine task size: 1 = hard tasks first, 2 = light tasks. Missing = guessed. */
+  target_tiers?: Record<string, number>;
   /** Stop a chat turn still waiting for its model after this many minutes (0 = never). */
   chat_wait_limit_minutes?: number;
   default_chat_mode?: ChatMode;

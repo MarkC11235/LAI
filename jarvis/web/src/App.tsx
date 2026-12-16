@@ -24,6 +24,8 @@ import { CommandPalette, type PaletteAction } from "./components/CommandPalette"
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { SettingsModal } from "./components/SettingsModal";
 import { addToHistory, type TurnPhase } from "./components/TurnActivity";
+import { OPEN_SETTINGS_EVENT, openSettings } from "./utils/openSettings";
+import { SETTINGS, SETTINGS_TABS } from "./utils/settingsRegistry";
 import type { CoordinatorTurn, LiveTurnSnapshot } from "./types";
 import { StudioView } from "./components/StudioView";
 import { SwapSystemsView } from "./components/SwapSystemsView";
@@ -89,6 +91,16 @@ export function App() {
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
   const [mobileThreadsOpen, setMobileThreadsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Which setting to open at (from a gear link or the palette); "" = the first tab.
+  const [settingsFocus, setSettingsFocus] = useState("");
+  useEffect(() => {
+    const onOpen = (e: Event) => {
+      setSettingsFocus(String((e as CustomEvent<string>).detail || ""));
+      setSettingsOpen(true);
+    };
+    window.addEventListener(OPEN_SETTINGS_EVENT, onOpen);
+    return () => window.removeEventListener(OPEN_SETTINGS_EVENT, onOpen);
+  }, []);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [voiceFocus, setVoiceFocus] = useState(false);
   const [focusedCodingSessionId, setFocusedCodingSessionId] = useState<string | null>(null);
@@ -1101,7 +1113,15 @@ export function App() {
             .catch((err) => notify(`Unload failed: ${err instanceof Error ? err.message : String(err)}`, "error"));
         },
       },
-      { id: "open-settings", label: "Open J.A.R.V.I.S. Settings", category: "System", run: () => setSettingsOpen(true) },
+      { id: "open-settings", label: "Open Settings", category: "System", run: () => openSettings() },
+      // One entry per setting: "Settings: Ask before acting" opens the window at it.
+      ...SETTINGS.map((s) => ({
+        id: `setting-${s.id}`,
+        label: `Settings: ${s.label}`,
+        category: "Settings",
+        hint: SETTINGS_TABS.find((t) => t.id === s.tab)?.label,
+        run: () => openSettings(s.id),
+      })),
     ];
     for (const m of models) {
       if (m.engine === "sd.cpp" || m.modality === "image" || m.modality === "video") {
@@ -1253,7 +1273,7 @@ export function App() {
           <button className="btn ghost sm desktop-only" onClick={() => setPaletteOpen(true)} title="Command Palette (Ctrl+K)">
             <Command size={13} /> <span style={{ fontFamily: "var(--font-mono)", fontSize: 10 }}>Ctrl+K</span>
           </button>
-          <button className="btn ghost sm" onClick={() => setSettingsOpen(true)} title="Settings">
+          <button className="btn ghost sm" onClick={() => openSettings()} title="Settings">
             <Settings size={14} />
           </button>
           <button
@@ -1581,6 +1601,8 @@ export function App() {
           models={models}
           onSave={handleSaveSettings}
           onClose={() => setSettingsOpen(false)}
+          focus={settingsFocus}
+          key={settingsFocus}
         />
       )}
 

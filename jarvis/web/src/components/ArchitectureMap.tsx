@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ExternalLink, Network, Play, RefreshCw, RotateCw, Square } from "lucide-react";
+import { ExternalLink, Network, Play, RefreshCw, RotateCw, Settings2, Square } from "lucide-react";
+import { openSettings } from "../utils/openSettings";
 import { api } from "../api";
 import type {
   CodingPermission,
@@ -759,6 +760,34 @@ function Inspector({
         }${c.power_w !== null ? ` · ${c.power_w} W` : ""}${c.jarvis ? " · J.A.R.V.I.S." : ""}`,
       ]);
     }
+    // Where this machine's models are assigned: one click to the right setting.
+    const targets = node.key === "local" ? node.cards.map((c) => c.id) : [node.key.toUpperCase()];
+    rows.push([
+      "Settings",
+      <span key="s" style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+        {targets.map((t) => (
+          <button
+            key={t}
+            type="button"
+            className="btn ghost sm"
+            onClick={() => openSettings(`agent_models_by_target:${t}`)}
+            title={`Choose the coding agent model and task size for ${t}`}
+          >
+            <Settings2 size={11} /> Agent model on {t}
+          </button>
+        ))}
+        {node.cards.some((c) => c.jarvis) && (
+          <button
+            type="button"
+            className="btn ghost sm"
+            onClick={() => openSettings("default_model")}
+            title="Choose the model J.A.R.V.I.S. himself uses"
+          >
+            <Settings2 size={11} /> J.A.R.V.I.S.&apos;s model
+          </button>
+        )}
+      </span>,
+    ]);
     rows.push([
       "Agents",
       agents.length === 0 ? (

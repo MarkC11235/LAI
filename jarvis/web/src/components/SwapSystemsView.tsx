@@ -1,5 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Activity, Cpu, Network, Pause, Play, Power, RefreshCw, Server, Terminal, Trash2 } from "lucide-react";
+import {
+  Activity,
+  Cpu,
+  Network,
+  Pause,
+  Play,
+  Power,
+  RefreshCw,
+  Server,
+  Settings2,
+  Terminal,
+  Trash2,
+} from "lucide-react";
+import { openSettings } from "../utils/openSettings";
 import { ArchitectureMap } from "./ArchitectureMap";
 import { api, openEventStream } from "../api";
 import { isTextModel, modelTargetId, resolveEffectiveTargetModels } from "../utils/targets";
@@ -410,6 +423,15 @@ export function SwapSystemsView({
           <span style={{ fontSize: 10, color: "var(--text-muted)" }}>
             JARVIS: <strong style={{ color: "var(--cyan)" }}>{settings.default_model}</strong> · AGENT:{" "}
             <strong style={{ color: "var(--amber)" }}>{settings.default_coding_model}</strong>
+            <button
+              type="button"
+              className="btn ghost sm"
+              style={{ marginLeft: 8, padding: "0 6px" }}
+              onClick={() => openSettings("agent_models_by_target")}
+              title="Assign models per machine, with what each one is for"
+            >
+              <Settings2 size={11} /> Model settings
+            </button>
           </span>
         </div>
         <div className="table-scroll systems-desktop-table">

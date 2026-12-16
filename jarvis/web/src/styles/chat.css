@@ -832,3 +832,42 @@
 @media (prefers-reduced-motion: reduce) {
   .turn-activity-icon.spin { animation: none; }
 }
+
+/* Settings window (SettingsModal) */
+.settings-panel { max-width: 680px; }
+.settings-search { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; color: var(--text-dim); }
+.settings-search .input { flex: 1; }
+.settings-body { display: flex; flex-direction: column; gap: 14px; min-height: 330px; }
+.setting-field { display: flex; flex-direction: column; gap: 4px; border-radius: 8px; padding: 2px 4px; transition: background 0.6s; }
+.setting-field.focused, .setting-machine-row.focused { background: rgba(56, 232, 255, 0.12); box-shadow: 0 0 0 1px rgba(56, 232, 255, 0.45); }
+.setting-label { margin-bottom: 0; }
+.setting-check { display: flex; align-items: center; gap: 7px; font-size: 12.5px; cursor: pointer; }
+.setting-help { font-size: 11px; color: var(--text-muted); line-height: 1.4; }
+.setting-empty { font-size: 11.5px; color: var(--text-dim); }
+.setting-machines, .setting-checks { display: flex; flex-direction: column; gap: 6px; }
+.setting-machine-row { display: grid; grid-template-columns: 110px 1fr 120px; gap: 6px; align-items: center; border-radius: 6px; padding: 2px; }
+.setting-check-row { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: start; }
+.setting-check-row:has(textarea) { grid-template-columns: 110px 1fr auto; }
+.setting-machine-name { font-family: var(--font-mono); font-size: 11px; color: var(--text-main); overflow-wrap: anywhere; }
+.setting-memories {
+  max-height: 280px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  margin-top: 6px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(0, 0, 0, 0.22);
+}
+.setting-memory-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.settings-search-group { display: flex; flex-direction: column; gap: 12px; }
+.settings-search-heading { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: 0.12em; color: var(--cyan); text-transform: uppercase; border-bottom: 1px solid var(--border-subtle); padding-bottom: 3px; }
+.settings-tabs { flex-wrap: wrap; }
+@media (max-width: 560px) {
+  .setting-machine-row { grid-template-columns: 1fr 1fr; }
+  .setting-machine-row .setting-machine-name { grid-column: 1 / -1; }
+  .setting-check-row:has(textarea) { grid-template-columns: 1fr auto; }
+  .setting-check-row:has(textarea) .setting-machine-name { grid-column: 1 / -1; }
+}
