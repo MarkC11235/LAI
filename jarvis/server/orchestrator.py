@@ -21,6 +21,7 @@ from jarvis.server.chat import resolve_reasoning_kwargs
 from jarvis.server.config import ServerConfig
 from jarvis.server.db import JarvisDB
 from jarvis.server.missions import MissionManager, extract_worker_question
+from jarvis.server.text_tool_calls import split_text_tool_calls
 from jarvis.server.tools import ToolRuntime
 from jarvis.server.traffic import LLM_INFLIGHT
 
@@ -61,6 +62,17 @@ _COORDINATOR_ALLOWED_TOOLS = frozenset({
     "run_worktree_checks",
     "review_mission_task",
 })
+
+
+def final_round_tools(coord_tools: list[dict[str, Any]], trigger: str) -> list[dict[str, Any]]:
+    """Tools offered on the coordinator's last round, after its tool budget is spent.
+
+    A review still needs its verdict: a thorough one can spend every round on
+    checks, and with no tools left the model wrote the call as text instead.
+    """
+    if trigger != "task_review":
+        return []
+    return [s for s in coord_tools if (s.get("function") or {}).get("name") == "review_mission_task"]
 
 
 def coordinator_request_options(model_id: str, trigger: str) -> dict[str, Any]:
@@ -657,15 +669,16 @@ class MissionOrchestrator:
                 base_url=self.config.swap_base_url, timeout=COORDINATOR_TIMEOUT,
             ) as client:
                 for round_idx in range(MAX_COORDINATOR_TOOL_ROUNDS + 1):
-                    allow_tools = round_idx < MAX_COORDINATOR_TOOL_ROUNDS
+                    final_round = round_idx == MAX_COORDINATOR_TOOL_ROUNDS
+                    round_tools = final_round_tools(coord_tools, trigger) if final_round else coord_tools
                     payload: dict[str, Any] = {
                         "model": model_id,
                         "messages": messages,
                         "stream": False,
                         **coordinator_request_options(model_id, trigger),
                     }
-                    if allow_tools and coord_tools:
-                        payload["tools"] = coord_tools
+                    if round_tools:
+                        payload["tools"] = round_tools
                         payload["tool_choice"] = "auto"
 
                     with LLM_INFLIGHT.track(model_id):
@@ -676,8 +689,19 @@ class MissionOrchestrator:
                     msg = ((data.get("choices") or [{}])[0]).get("message") or {}
                     content = str(msg.get("content") or "").strip()
                     tool_calls = msg.get("tool_calls") or []
+                    # A call written as text (seen when a review ran out of tool rounds)
+                    # still runs if its tool was offered; the markup never reaches the chat.
+                    text_calls, content = split_text_tool_calls(content)
+                    offered = {(s.get("function") or {}).get("name") for s in round_tools}
+                    if not tool_calls:
+                        tool_calls = text_calls
+                    if final_round or tool_calls is text_calls:
+                        tool_calls = [
+                            c for c in tool_calls
+                            if (c.get("function") or {}).get("name") in offered
+                        ]
 
-                    if not tool_calls or not allow_tools:
+                    if not tool_calls:
                         return content or None
 
                     messages.append({
@@ -704,6 +728,8 @@ class MissionOrchestrator:
                             "tool_call_id": str(tc.get("id") or f"coord_{round_idx}"),
                             "content": json.dumps(result, ensure_ascii=False)[:6000],
                         })
+                    if final_round:
+                        return content or None
         except (httpx.HTTPError, ValueError):
             return None
         return None

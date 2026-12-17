@@ -77,6 +77,13 @@ Done (2026-12-16), not yet verified live.
 - A review never stalls a mission: if the coordinator ends its turn without a
   verdict (model unset, unreachable, or it forgot), the task is approved with a
   log warning, as it would have been before reviews existed.
+- A thorough review can spend all `MAX_COORDINATOR_TOOL_ROUNDS` on checks. Its
+  last round then offers `review_mission_task` alone, so the verdict still has
+  a slot. Seen 2026-12-17: with no tools left, Flash-Next wrote the verdict as
+  Qwen XML in its reply, which was posted to the chat while the task was
+  approved by default and its feedback lost. A call written as text
+  (`jarvis/server/text_tool_calls.py`) now runs if its tool was offered that
+  round, and the markup is never posted.
 - Reviews and worker questions don't count against `coordinator_turns`; each
   is tied to one task event and bounded, and counting them would exhaust an
   8-turn budget halfway through a 10-task mission.

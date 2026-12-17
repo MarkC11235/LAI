@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -3489,6 +3490,118 @@ def test_review_flow_holds_dependents_and_never_stalls(tmp_path: Path, monkeypat
         "ses_balance", last_text="again", changed_files=[], tool_errors=["boom"],
     ))
     assert _task(db, mid, "balance")["status"] == "done"
+
+
+def test_split_text_tool_calls_reads_both_forms() -> None:
+    from jarvis.server.text_tool_calls import split_text_tool_calls
+
+    xml = (
+        "Done checking.\n<tool_call> <function=review_mission_task> <parameter=mission_id> msn_1 "
+        "</parameter> <parameter=verdict> approve </parameter> <parameter=feedback> Clean: "
+        "18 passed, `if (!actx) return true` holds. </parameter> </function> </tool_call>"
+    )
+    calls, rest = split_text_tool_calls(xml)
+    assert rest == "Done checking."
+    assert [c["function"]["name"] for c in calls] == ["review_mission_task"]
+    args = json.loads(calls[0]["function"]["arguments"])
+    assert args == {
+        "mission_id": "msn_1", "verdict": "approve",
+        "feedback": "Clean: 18 passed, `if (!actx) return true` holds.",
+    }
+
+    # Hermes JSON form, and the XML form without its <tool_call> wrapper.
+    calls, rest = split_text_tool_calls(
+        '<tool_call>{"name": "get_mission_status", "arguments": {"mission_id": "m"}}</tool_call>'
+    )
+    assert rest == "" and json.loads(calls[0]["function"]["arguments"]) == {"mission_id": "m"}
+    calls, _ = split_text_tool_calls("<function=merge_mission><parameter=cleanup>true</parameter></function>")
+    assert json.loads(calls[0]["function"]["arguments"]) == {"cleanup": True}
+
+    assert split_text_tool_calls("Sir, all clean.") == ([], "Sir, all clean.")
+
+
+def test_review_verdict_survives_a_spent_tool_budget(tmp_path: Path, monkeypatch) -> None:
+    """A review that spends every round on checks still records its verdict (seen 2026-12-17)."""
+    import asyncio
+    from types import SimpleNamespace
+
+    import httpx
+
+    from jarvis.server.orchestrator import MAX_COORDINATOR_TOOL_ROUNDS, MissionOrchestrator
+
+    db, mid, _ = _review_mission(tmp_path)
+    db.update_settings({"default_model": "qwen38-flash-next"})
+    schemas = [
+        {"type": "function", "function": {"name": n, "parameters": {}}}
+        for n in ("inspect_worktree_diff", "run_worktree_checks", "review_mission_task", "merge_mission")
+    ]
+    executed: list[tuple[str, dict]] = []
+
+    class Tools:
+        async def all_tool_schemas(self, include_mcpo: bool = True) -> list:
+            return schemas
+
+        async def execute(self, name: str, args: dict, thread_id=None) -> dict:
+            executed.append((name, args))
+            return {"ok": True}
+
+    payloads: list[dict] = []
+
+    class Resp:
+        status_code = 200
+
+        def __init__(self, msg: dict) -> None:
+            self._msg = msg
+
+        def json(self) -> dict:
+            return {"choices": [{"message": self._msg}]}
+
+    async def fake_post(self, url: str, json: dict | None = None, **kwargs):
+        payloads.append(json or {})
+        if len(payloads) <= MAX_COORDINATOR_TOOL_ROUNDS:
+            return Resp({"content": "", "tool_calls": [{
+                "id": f"c{len(payloads)}", "type": "function",
+                "function": {"name": "run_worktree_checks", "arguments": "{}"},
+            }]})
+        # Out of rounds: the verdict comes back as text, as it did live.
+        return Resp({"content": (
+            f"<tool_call><function=review_mission_task><parameter=mission_id>{mid}</parameter>"
+            "<parameter=role>monsters</parameter><parameter=verdict>revise</parameter>"
+            "<parameter=feedback>Commit game.js.</parameter></function></tool_call>"
+        )})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", fake_post)
+    config = SimpleNamespace(swap_base_url="http://swap.invalid")
+    orch = MissionOrchestrator(config=config, db=db, missions=None, tools=Tools())  # type: ignore[arg-type]
+    debrief = asyncio.run(orch._run_coordinator_llm(
+        mission_id=mid,
+        status_bundle={"mission": db.get_mission(mid), "worktrees": {}},
+        trigger="task_review",
+        trigger_role="monsters",
+        detail="Review task 'monsters'.",
+    ))
+
+    # The last round offers only the verdict tool, and the text call ran with its feedback.
+    final_tools = [t["function"]["name"] for t in payloads[-1]["tools"]]
+    assert final_tools == ["review_mission_task"]
+    assert executed[-1] == ("review_mission_task", {
+        "mission_id": mid, "role": "monsters", "verdict": "revise", "feedback": "Commit game.js.",
+    })
+    # No markup is posted as a debrief.
+    assert debrief is None
+
+    # Other wakeups still end with no tools, and a text call there is dropped, not run.
+    payloads.clear()
+    executed.clear()
+    debrief = asyncio.run(orch._run_coordinator_llm(
+        mission_id=mid,
+        status_bundle={"mission": db.get_mission(mid), "worktrees": {}},
+        trigger="all_tasks_finished",
+        trigger_role="monsters",
+    ))
+    assert "tools" not in payloads[-1]
+    assert [n for n, _ in executed] == ["run_worktree_checks"] * MAX_COORDINATOR_TOOL_ROUNDS
+    assert debrief is None
 
 
 def test_topology_covers_every_probed_service() -> None:
