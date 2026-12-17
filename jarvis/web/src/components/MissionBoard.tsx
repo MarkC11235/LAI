@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   ArrowRight,
   Cpu,
+  Eye,
+  EyeOff,
   GitBranch,
   GitMerge,
   Hourglass,
@@ -181,6 +183,22 @@ export function MissionBoard({
                 type="button"
                 className="btn ghost sm"
                 style={{ marginLeft: "auto", padding: "0 6px" }}
+                onClick={() =>
+                  void (currentMission.hidden_at ? api.unhideMission(currentMission.id) : api.hideMission(currentMission.id))
+                }
+                title={
+                  currentMission.hidden_at
+                    ? "Show this mission in the chat's agents strip again"
+                    : "Hide this mission from the chat. Nothing is stopped, merged or deleted."
+                }
+              >
+                {currentMission.hidden_at ? <Eye size={12} /> : <EyeOff size={12} />}{" "}
+                {currentMission.hidden_at ? "Unhide" : "Hide from chat"}
+              </button>
+              <button
+                type="button"
+                className="btn ghost sm"
+                style={{ padding: "0 6px" }}
                 onClick={() => openSettings("orchestrator_mode")}
                 title="Mission settings: merging, reviews, test commands, machines"
               >

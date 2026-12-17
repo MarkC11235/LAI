@@ -580,6 +580,8 @@ class ToolRuntime:
                 "tasks_done": sum(1 for t in tasks if t.get("status") == "done"),
                 "tasks_total": len(tasks),
                 "updated_at": m.get("updated_at"),
+                # The user cleared it from the chat; it is otherwise unchanged and can be merged.
+                "hidden": bool(m.get("hidden_at")),
             })
         return {"ok": True, "count": len(missions), "missions": missions}
 

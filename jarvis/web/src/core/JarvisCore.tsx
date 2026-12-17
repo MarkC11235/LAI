@@ -40,8 +40,9 @@ export function buildCoreSwarmNodes(
 ): CoreSwarmNode[] {
   const nodes: CoreSwarmNode[] = [];
   const permSessionIds = new Set(permissions.map((p) => p.sessionID));
-  const activeMissions = missions.filter((m) =>
-    ["running", "reviewing", "awaiting_user"].includes(m.status),
+  // Hidden from the chat by the user: not drawn either.
+  const activeMissions = missions.filter(
+    (m) => !m.hidden_at && ["running", "reviewing", "awaiting_user"].includes(m.status),
   );
   const missionSessionIds = new Set(
     activeMissions.flatMap((m) => m.tasks.map((t) => t.opencode_session_id).filter(Boolean)),
@@ -68,6 +69,7 @@ export function buildCoreSwarmNodes(
   }
 
   for (const s of sessions) {
+    if (s.hidden_at) continue;
     if (missionSessionIds.has(s.id)) continue;
     if (!s.status?.type || s.status.type === "idle") continue;
     const target = (findModelTarget(s.model_id, models) || "SYCL1").toUpperCase();

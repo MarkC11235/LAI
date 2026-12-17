@@ -41,6 +41,8 @@ from lai import paths, registry, stack
 from lai.proxy import Proxy
 
 AUTH_COOKIE = "jarvis_token"
+# Mission states where no work is running; "Hide all finished" clears these from the chat.
+FINISHED_MISSION_STATUSES = ("awaiting_user", "completed", "failed", "aborted")
 logger = logging.getLogger("jarvis.server")
 
 
@@ -1111,6 +1113,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                 "target": t.get("target") or "",
                 "mission_id": t.get("mission_id") or "",
                 "role": t.get("role") or "",
+                "hidden_at": t.get("hidden_at"),
                 "model_id": t["model_id"],
                 "thread_id": t["thread_id"],
                 "updated_at": t["updated_at"],
@@ -1398,6 +1401,73 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         for sid in res.get("aborted_sessions") or []:
             watcher.unwatch(str(sid))
         return res
+
+    # --- Hiding finished work from the chat (display only) --------------------
+    # Hiding never stops, merges or deletes anything; it only keeps the chat tidy.
+
+    def _set_mission_hidden(mission_id: str, hidden: bool) -> dict[str, Any]:
+        if not db.get_mission(mission_id):
+            raise HTTPException(status_code=404, detail="Mission not found")
+        mission = db.update_mission(mission_id, hidden_at=time.time() if hidden else None)
+        hub.publish("mission_updated", {"mission": mission})
+        return mission or {}
+
+    def _set_session_hidden(session_id: str, hidden: bool) -> dict[str, Any]:
+        rec = db.set_coding_session_hidden(session_id, hidden)
+        if not rec:
+            raise HTTPException(status_code=404, detail="Only sessions J.A.R.V.I.S. tracks can be hidden")
+        hub.publish("coding_session_updated", {"session_id": session_id, "hidden_at": rec.get("hidden_at")})
+        return rec
+
+    @app.post("/api/missions/{mission_id}/hide")
+    async def api_hide_mission(mission_id: str) -> dict[str, Any]:
+        return _set_mission_hidden(mission_id, True)
+
+    @app.post("/api/missions/{mission_id}/unhide")
+    async def api_unhide_mission(mission_id: str) -> dict[str, Any]:
+        return _set_mission_hidden(mission_id, False)
+
+    @app.post("/api/coding/sessions/{session_id}/hide")
+    async def api_hide_session(session_id: str) -> dict[str, Any]:
+        return _set_session_hidden(session_id, True)
+
+    @app.post("/api/coding/sessions/{session_id}/unhide")
+    async def api_unhide_session(session_id: str) -> dict[str, Any]:
+        return _set_session_hidden(session_id, False)
+
+    @app.post("/api/missions/hide-finished")
+    async def api_hide_finished() -> dict[str, Any]:
+        """Hide every finished mission, and every idle session that isn't part of live work."""
+        missions_hidden = 0
+        for m in db.list_missions(limit=100):
+            if m.get("hidden_at") or m.get("status") not in FINISHED_MISSION_STATUSES:
+                continue
+            if any(t.get("status") in ("waiting_permission", "waiting_input") for t in m.get("tasks") or []):
+                continue  # still needs the user
+            _set_mission_hidden(str(m["id"]), True)
+            missions_hidden += 1
+        live_missions = {
+            str(m["id"])
+            for m in db.list_missions(limit=100)
+            if m.get("status") not in FINISHED_MISSION_STATUSES
+        }
+        statuses: dict[str, Any] = {}
+        tracked = db.list_coding_sessions(limit=200)
+        if await opencode.healthy():
+            dirs = [str(r["project_dir"]) for r in tracked if r.get("project_dir")]
+            statuses = await opencode.get_all_statuses(dirs)
+        sessions_hidden = 0
+        for rec in tracked:
+            sid = str(rec["opencode_session_id"])
+            st = statuses.get(sid) or {"type": "idle"}
+            st_type = st.get("type") if isinstance(st, dict) else str(st)
+            if rec.get("hidden_at") or st_type not in (None, "idle"):
+                continue
+            if rec.get("mission_id") and str(rec["mission_id"]) in live_missions:
+                continue
+            _set_session_hidden(sid, True)
+            sessions_hidden += 1
+        return {"ok": True, "missions_hidden": missions_hidden, "sessions_hidden": sessions_hidden}
 
     @app.get("/api/coding/events")
     async def coding_events(directory: str | None = None) -> StreamingResponse:

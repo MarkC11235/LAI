@@ -123,6 +123,15 @@ class CodingSessionWatcher:
         self._notified_questions: set[str] = set()
         self._reconciled_startup: bool = False
         self._consecutive_errors: int = 0
+        # Sessions busy at the last poll (None until the first), to spot one starting again.
+        self._busy_last: set[str] | None = None
+
+    def _unhide_if_hidden(self, sid: str) -> None:
+        """A session the user hid from the chat is working again: show it again."""
+        rec = self.db.get_coding_session(sid)
+        if rec and rec.get("hidden_at"):
+            self.db.set_coding_session_hidden(sid, False)
+            self.publish("coding_session_updated", {"session_id": sid, "hidden_at": None})
 
     def mark_dispatched(
         self,
@@ -236,6 +245,7 @@ class CodingSessionWatcher:
         blocked_sids = set(perms_by_sid) | set(questions_by_sid)
 
         # 2. Register any running/busy sessions (including ones started outside chat)
+        busy_now: set[str] = set()
         for sid, raw_st in statuses.items():
             st_type = raw_st.get("type") if isinstance(raw_st, dict) else str(raw_st)
             if st_type not in (None, "idle"):
@@ -243,6 +253,9 @@ class CodingSessionWatcher:
                 # only a busy session with neither has actually resumed.
                 if self.orchestrator is not None and sid not in blocked_sids:
                     self.orchestrator.on_session_resumed(sid)
+                busy_now.add(sid)
+                if self._busy_last is not None and sid not in self._busy_last:
+                    self._unhide_if_hidden(sid)
                 if sid in self._active:
                     self._active[sid].saw_busy = True
                 else:
@@ -258,6 +271,8 @@ class CodingSessionWatcher:
                             baseline_msg_count=0,
                             saw_busy=True,
                         )
+
+        self._busy_last = busy_now
 
         # 2b. Reconcile any mission tasks that were left 'running' across a server restart
         if not self._reconciled_startup and self.orchestrator is not None:

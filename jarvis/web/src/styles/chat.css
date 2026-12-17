@@ -536,7 +536,7 @@
   border: none;
   outline: none;
   resize: none;
-  max-height: 160px;
+  /* Height follows the text (set in ChatView), capped at about a third of the screen. */
   min-height: 28px;
   line-height: 1.5;
   font-size: 15px;
@@ -870,4 +870,61 @@
   .setting-machine-row .setting-machine-name { grid-column: 1 / -1; }
   .setting-check-row:has(textarea) { grid-template-columns: 1fr auto; }
   .setting-check-row:has(textarea) .setting-machine-name { grid-column: 1 / -1; }
+}
+
+/* Agents strip: finished-mission chips, the hide button, and the phone summary line */
+.comms-finished-chip { padding: 0 2px 0 0; gap: 0; cursor: default; }
+.comms-finished-open {
+  display: inline-flex; align-items: center; gap: 5px;
+  background: none; border: none; color: inherit; font: inherit;
+  padding: 3px 4px 3px 8px; cursor: pointer;
+}
+.comms-chip-hide {
+  display: inline-flex; align-items: center; justify-content: center;
+  background: none; border: none; color: var(--text-dim);
+  width: 22px; height: 22px; border-radius: 999px; padding: 0; cursor: pointer;
+}
+.comms-chip-hide:hover { color: var(--text-main); background: rgba(255, 255, 255, 0.08); }
+.comms-swarm-group > .comms-chip-hide { align-self: center; }
+.comms-strip-summary { display: none; }
+@media (max-width: 900px) {
+  .comms-agents-strip.collapsible .comms-strip-summary {
+    display: flex; align-items: center; gap: 5px; width: 100%;
+    background: none; border: none; color: var(--text-muted);
+    font-family: var(--font-mono); font-size: 11px; padding: 4px 2px; cursor: pointer; text-align: left;
+  }
+  .comms-strip-summary span.urgent { color: var(--crimson); font-weight: 600; }
+  .comms-strip-summary.urgent { color: var(--amber); }
+  .comms-agents-strip.collapsed > :not(.comms-strip-summary) { display: none; }
+  .comms-chip-hide { width: 32px; height: 32px; }
+}
+
+/* Agents tab: hidden-from-chat items */
+.agents-hide-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+.agents-show-hidden { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--text-muted); cursor: pointer; }
+.coding-session-card.hidden-from-chat { opacity: 0.55; }
+.coding-session-card.hidden-from-chat:hover, .coding-session-card.hidden-from-chat.selected { opacity: 0.85; }
+
+/* Composer: options folded into one button on the phone */
+.composer-options { position: relative; }
+.composer-options-btn { font-family: var(--font-mono); font-size: 10.5px; gap: 4px; text-transform: none; }
+.composer-options-backdrop { position: fixed; inset: 0; z-index: 40; }
+.composer-options-sheet {
+  position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 41;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 10px;
+  padding: 10px 12px; min-width: 200px;
+  border-radius: 10px; border: 1px solid var(--border-bright);
+  background: rgba(6, 14, 22, 0.98); box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+}
+.other-approvals-toggle {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  background: none; border: none; color: inherit; font: inherit; padding: 0; cursor: pointer; text-align: left;
+}
+.other-approvals-toggle .flip { transform: rotate(180deg); }
+@media (max-width: 900px) {
+  .chat-header { padding: 5px 8px; }
+  .composer-row { padding: 6px 8px; gap: 6px; }
+  .composer-row > .btn { min-height: 40px; min-width: 40px; justify-content: center; }
+  .composer-input { line-height: 1.4; }
+  .turn-activity, .turn-stopped, .turn-timeline { flex-wrap: wrap; overflow-wrap: anywhere; min-width: 0; }
 }

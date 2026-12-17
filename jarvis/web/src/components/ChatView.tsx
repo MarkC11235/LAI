@@ -1,7 +1,9 @@
 import type { CoordinatorTurn, LiveTurnSnapshot } from "../types";
 import { TurnActivity, TurnTimelineToggle, type TurnPhase } from "./TurnActivity";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useMediaQuery } from "../hooks/useMediaQuery";
 import {
+  ChevronDown,
   Check,
   Code2,
   ImagePlus,
@@ -177,6 +179,25 @@ export function ChatView({
   const [images, setImages] = useState<string[]>([]);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  // Phone layout (narrow) and touch keyboards (coarse pointer) are separate questions:
+  // a narrow desktop window should still send on Enter.
+  const narrow = useMediaQuery("(max-width: 900px)");
+  const touchFirst = useMediaQuery("(pointer: coarse)");
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [otherApprovalsOpen, setOtherApprovalsOpen] = useState(false);
+
+  // Grow the message box with its text, up to about a third of the visible screen
+  // (the on-screen keyboard excluded), then scroll. Shrinks back when it empties.
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    const viewport = window.visualViewport?.height ?? window.innerHeight;
+    const cap = Math.max(80, viewport * (narrow ? 0.35 : 0.4));
+    el.style.height = `${Math.min(el.scrollHeight, cap)}px`;
+    el.style.overflowY = el.scrollHeight > cap ? "auto" : "hidden";
+  }, [input, narrow]);
 
   useEffect(() => {
     if (draftTranscript) {
@@ -401,7 +422,7 @@ export function ChatView({
             >
               {chatModels.map((m) => (
                 <option key={m.id} value={m.id}>
-                  [{m.device}] {m.id}
+                  {narrow ? m.id : `[${m.device}] ${m.id}`}
                 </option>
               ))}
             </select>
@@ -437,6 +458,7 @@ export function ChatView({
           permissions={codingPermissions}
           coordinatorTurns={coordinatorTurns}
           models={models}
+          collapsible
           onInspectSession={onInspectCodingSession}
           onOpenAgentsTab={onOpenAgentsTab}
         />
@@ -742,10 +764,24 @@ export function ChatView({
         {/* Approvals waiting in other sessions: never hidden by being in another thread */}
         {otherPending.length > 0 && (
           <div className="other-approvals">
-            <div className="other-approvals-head">
-              <ShieldCheck size={12} /> Waiting for your approval in other sessions
-            </div>
-            {otherPending.slice(0, 3).map((act) => (
+            {narrow ? (
+              // On a phone this folds to one line; tap to see and answer them.
+              <button
+                type="button"
+                className="other-approvals-head other-approvals-toggle"
+                aria-expanded={otherApprovalsOpen}
+                onClick={() => setOtherApprovalsOpen((v) => !v)}
+              >
+                <ShieldCheck size={12} /> {otherPending.length} approval{otherPending.length > 1 ? "s" : ""} in other
+                sessions
+                <ChevronDown size={12} className={otherApprovalsOpen ? "flip" : ""} />
+              </button>
+            ) : (
+              <div className="other-approvals-head">
+                <ShieldCheck size={12} /> Waiting for your approval in other sessions
+              </div>
+            )}
+            {(!narrow || otherApprovalsOpen) && otherPending.slice(0, 3).map((act) => (
               <div key={act.id} className="other-approvals-row">
                 <span className="other-approvals-what">
                   {act.summary}
@@ -765,7 +801,7 @@ export function ChatView({
                 </button>
               </div>
             ))}
-            {otherPending.length > 3 && (
+            {otherPending.length > 3 && (!narrow || otherApprovalsOpen) && (
               <div className="other-approvals-more">
                 +{otherPending.length - 3} more; the sessions list shows which ones.
               </div>
@@ -888,23 +924,30 @@ export function ChatView({
               </button>
 
               <textarea
+                ref={inputRef}
                 className="composer-input"
                 rows={1}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onPaste={(e) => handleFiles(e.clipboardData.files)}
+                // On a touch keyboard Enter makes a new line and the send button sends.
+                enterKeyHint={touchFirst ? "enter" : "send"}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
+                  if (e.key === "Enter" && !e.shiftKey && !touchFirst && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     handleSubmit();
                   }
                 }}
                 placeholder={
-                  chatMode === "plan"
-                    ? "Plan mode (read-only) — brainstorm, ask J.A.R.V.I.S. to inspect code and propose a plan..."
-                    : confirmBeforeAction
-                      ? "Act mode (Always Confirm ON) — address J.A.R.V.I.S. or discuss ideas..."
-                      : "Address J.A.R.V.I.S. — or ask to open an OpenCode session..."
+                  narrow
+                    ? chatMode === "plan"
+                      ? "Plan with J.A.R.V.I.S. (read-only)"
+                      : "Message J.A.R.V.I.S."
+                    : chatMode === "plan"
+                      ? "Plan mode (read-only) — brainstorm, ask J.A.R.V.I.S. to inspect code and propose a plan..."
+                      : confirmBeforeAction
+                        ? "Act mode (Always Confirm ON) — address J.A.R.V.I.S. or discuss ideas..."
+                        : "Address J.A.R.V.I.S. — or ask to open an OpenCode session..."
                 }
               />
 
@@ -938,7 +981,23 @@ export function ChatView({
             </div>
 
             <div className="composer-toolbar">
-              <div className="composer-toolbar-left">
+              {narrow ? (
+                <div className="composer-options">
+                  <button
+                    type="button"
+                    className="btn ghost sm composer-options-btn"
+                    aria-expanded={optionsOpen}
+                    onClick={() => setOptionsOpen((v) => !v)}
+                    title="Mode, confirmation and thinking"
+                  >
+                    {chatMode === "plan" ? "Plan" : "Act"} · {confirmBeforeAction ? "Confirm" : "Auto"}
+                    {supportsDynamicEffort ? ` · Think ${settings.reasoning_effort ?? "auto"}` : ""}
+                    <ChevronDown size={12} />
+                  </button>
+                  {optionsOpen && (
+                    <>
+                      <div className="composer-options-backdrop" onClick={() => setOptionsOpen(false)} />
+                      <div className="composer-options-sheet" role="dialog" aria-label="Chat options">
                 <div className="voice-mode-group" title="Interaction Mode (Alt+P): Plan (read-only) vs Act">
                   {(["plan", "act"] as ChatMode[]).map((m) => (
                     <button
@@ -979,7 +1038,54 @@ export function ChatView({
                     <option value="off">Think: Off</option>
                   </select>
                 )}
-              </div>
+                                    </div>
+                    </>
+                  )}
+                </div>
+              ) : (
+                <div className="composer-toolbar-left">
+                <div className="voice-mode-group" title="Interaction Mode (Alt+P): Plan (read-only) vs Act">
+                  {(["plan", "act"] as ChatMode[]).map((m) => (
+                    <button
+                      type="button"
+                      key={m}
+                      className={`voice-mode-btn ${chatMode === m ? "active" : ""}`}
+                      onClick={() => onChangeChatMode(m)}
+                    >
+                      {m === "plan" ? "PLAN" : "ACT"}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className={`btn sm ${confirmBeforeAction ? "amber" : "ghost"}`}
+                  onClick={onToggleConfirmBeforeAction}
+                  title={
+                    confirmBeforeAction
+                      ? "Always Confirm: ON — asks before executing actions"
+                      : "Always Confirm: OFF — executes actions directly in Act mode"
+                  }
+                >
+                  {confirmBeforeAction ? <ShieldCheck size={12} /> : <ShieldOff size={12} />}
+                  <span style={{ fontSize: 10 }}>{confirmBeforeAction ? "Confirm" : "Auto"}</span>
+                </button>
+                {supportsDynamicEffort && (
+                  <select
+                    className="composer-effort-select"
+                    value={settings.reasoning_effort ?? "auto"}
+                    onChange={(e) => onChangeReasoningEffort(e.target.value as ReasoningEffort)}
+                    title="Per-turn reasoning effort (zero model reload)"
+                  >
+                    <option value="auto">Think: Auto</option>
+                    <option value="xhigh">Think: XHigh</option>
+                    <option value="high">Think: High</option>
+                    <option value="medium">Think: Medium</option>
+                    <option value="low">Think: Low</option>
+                    <option value="off">Think: Off</option>
+                  </select>
+                )}
+                              </div>
+              )}
               <span className="composer-hint desktop-only">Alt+P mode · Ctrl+K commands</span>
             </div>
           </div>

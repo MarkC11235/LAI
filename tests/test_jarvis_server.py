@@ -4587,3 +4587,168 @@ def test_every_setting_has_a_described_control_in_the_hud() -> None:
     modal = (root / "components" / "SettingsModal.tsx").read_text()
     unrendered = sorted(k for k in entries if f'<Field id="{k}"' not in modal)
     assert not unrendered, f"registry entries with no control: {unrendered}"
+
+
+def _hide_test_cfg(tmp_path: Path) -> ServerConfig:
+    return ServerConfig(
+        host="127.0.0.1",
+        port=3100,
+        db_path=tmp_path / "jarvis.db",
+        secret_file=tmp_path / "jarvis.secret",
+        opencode_password_file=tmp_path / "opencode.password",
+        swap_base_url="http://127.0.0.1:1",
+        speaches_url="http://127.0.0.1:1",
+        jarvis_tts_url="http://127.0.0.1:1",
+        chatterbox_url="http://127.0.0.1:1",
+        mcpo_url="http://127.0.0.1:1",
+        searxng_url="http://127.0.0.1:1",
+        opencode_url="http://127.0.0.1:1",
+        ldr_url="http://127.0.0.1:1",
+        webui_url="http://127.0.0.1:1",
+        web_dist_dir=tmp_path / "dist",
+    )
+
+
+def test_hiding_finished_work_from_the_chat(tmp_path: Path, monkeypatch) -> None:
+    """A finished swarm stayed in the chat until merged. Hiding clears it from the chat
+    only: the mission and its session are untouched, and every device hears about it."""
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from jarvis.server.app import create_app
+
+    cfg = _hide_test_cfg(tmp_path)
+    app = create_app(cfg)
+    headers = {"Authorization": f"Bearer {cfg.secret_file.read_text().strip()}"}
+    client = TestClient(app)
+    db = app.state.db
+    oc = app.state.opencode
+    events: list[tuple[str, dict]] = []
+    monkeypatch.setattr(app.state.hub, "publish", lambda ev, data: events.append((ev, data)))
+
+    async def healthy() -> bool:
+        return True
+
+    async def statuses(_dirs) -> dict:
+        return {"ses_busy": {"type": "busy"}}
+
+    monkeypatch.setattr(oc, "healthy", healthy)
+    monkeypatch.setattr(oc, "get_all_statuses", statuses)
+
+    def mission(title: str, status: str, task_status: str = "done") -> dict:
+        m = db.create_mission(title=title, goal="g", project="LAI", repo_dir=str(tmp_path))
+        t = db.add_mission_task(mission_id=m["id"], role="worker", title="W", prompt="p")
+        db.update_mission_task(t["id"], status=task_status)
+        db.update_mission(m["id"], status=status)
+        return m
+
+    done = mission("Done swarm", "awaiting_user")
+    running = mission("Running swarm", "running", "running")
+    asking = mission("Asking swarm", "awaiting_user", "waiting_input")
+    for sid in ("ses_idle", "ses_busy"):
+        db.upsert_coding_session(
+            opencode_session_id=sid, title=sid, project_dir=str(tmp_path), model_id="m",
+        )
+
+    # Hide and unhide one mission and one session.
+    r = client.post(f"/api/missions/{done['id']}/hide", headers=headers)
+    assert r.status_code == 200 and r.json()["hidden_at"]
+    assert r.json()["status"] == "awaiting_user"  # nothing else changed
+    assert ("mission_updated", {"mission": r.json()}) in events
+    r = client.post(f"/api/missions/{done['id']}/unhide", headers=headers)
+    assert r.json()["hidden_at"] is None
+    r = client.post("/api/coding/sessions/ses_idle/hide", headers=headers)
+    assert r.status_code == 200 and db.get_coding_session("ses_idle")["hidden_at"]
+    assert any(ev == "coding_session_updated" and d["session_id"] == "ses_idle" for ev, d in events)
+    client.post("/api/coding/sessions/ses_idle/unhide", headers=headers)
+    assert db.get_coding_session("ses_idle")["hidden_at"] is None
+    assert client.post("/api/coding/sessions/ses_unknown/hide", headers=headers).status_code == 404
+
+    listed = client.get("/api/coding/sessions", headers=headers)
+    assert listed.status_code == 200
+
+    # "Hide all finished" leaves running work, a waiting question and a busy session alone.
+    r = client.post("/api/missions/hide-finished", headers=headers)
+    assert r.json() == {"ok": True, "missions_hidden": 1, "sessions_hidden": 1}
+    assert db.get_mission(done["id"])["hidden_at"]
+    assert not db.get_mission(running["id"])["hidden_at"]
+    assert not db.get_mission(asking["id"])["hidden_at"]
+    assert db.get_coding_session("ses_idle")["hidden_at"]
+    assert not db.get_coding_session("ses_busy")["hidden_at"]
+
+    # J.A.R.V.I.S. still sees a hidden mission, marked as such.
+    found = {m["mission_id"]: m for m in app.state.tools._tool_list_missions({})["missions"]}
+    assert found[done["id"]]["hidden"] is True
+    assert found[running["id"]]["hidden"] is False
+
+
+def test_hidden_mission_comes_back_only_when_work_restarts(tmp_path: Path) -> None:
+    db = JarvisDB(tmp_path / "j.db")
+    m = db.create_mission(title="T", goal="g", project="LAI", repo_dir=str(tmp_path))
+    db.update_mission(m["id"], status="awaiting_user")
+    db.update_mission(m["id"], hidden_at=123.0)
+    # Retrying a task in a finished, hidden mission shows it again...
+    assert db.update_mission(m["id"], status="running")["hidden_at"] is None
+    # ...but hiding a mission that is still running sticks.
+    db.update_mission(m["id"], hidden_at=456.0)
+    assert db.update_mission(m["id"], status="running")["hidden_at"] == 456.0
+    assert db.update_mission(m["id"], coordinator_turns=2)["hidden_at"] == 456.0
+    # Hiding is display only: the dispatcher and watcher still find it as running work.
+    assert [x["id"] for x in db.list_missions(status="running")] == [m["id"]]
+
+
+def test_hidden_session_comes_back_when_it_starts_working_again(tmp_path: Path) -> None:
+    import asyncio
+
+    from jarvis.server.watcher import CodingSessionWatcher
+
+    db = JarvisDB(tmp_path / "j.db")
+    db.upsert_coding_session(opencode_session_id="ses_a", title="A", project_dir=str(tmp_path), model_id="m")
+
+    class FakeOpenCode:
+        def __init__(self) -> None:
+            self.statuses: dict = {"ses_a": {"type": "busy"}}
+
+        async def healthy(self) -> bool:
+            return True
+
+        async def get_all_statuses(self, _dirs) -> dict:
+            return dict(self.statuses)
+
+        async def list_all_permissions(self, _dirs) -> list:
+            return []
+
+        async def list_all_questions(self, _dirs) -> list:
+            return []
+
+        async def get_session_detail(self, _sid, directory=None) -> dict:
+            return {"session": {"id": "ses_a"}, "status": {"type": "idle"}, "messages": [], "diffs": []}
+
+    class FakeTelemetry:
+        def snapshot(self, *, include_services: bool = False) -> dict:
+            return {"loaded_models": []}
+
+    events: list[tuple[str, dict]] = []
+    oc = FakeOpenCode()
+    watcher = CodingSessionWatcher(
+        config=_hide_test_cfg(tmp_path),
+        db=db,
+        opencode=oc,  # type: ignore[arg-type]
+        telemetry=FakeTelemetry(),  # type: ignore[arg-type]
+        publish=lambda ev, data: events.append((ev, data)),
+    )
+
+    async def scenario() -> None:
+        await watcher.poll_once()  # busy at the first look: nothing to compare with
+        db.set_coding_session_hidden("ses_a", True)
+        await watcher.poll_once()  # still busy: hiding a busy session sticks
+        assert db.get_coding_session("ses_a")["hidden_at"]
+        oc.statuses = {}
+        await watcher.poll_once()  # idle
+        assert db.get_coding_session("ses_a")["hidden_at"]
+        oc.statuses = {"ses_a": {"type": "busy"}}
+        await watcher.poll_once()  # working again: shown again
+        assert db.get_coding_session("ses_a")["hidden_at"] is None
+        assert ("coding_session_updated", {"session_id": "ses_a", "hidden_at": None}) in events
+
+    asyncio.run(scenario())

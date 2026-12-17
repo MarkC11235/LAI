@@ -266,6 +266,19 @@ export const api = {
     req<{ ok: boolean; mission: Mission }>(`/api/missions/${encodeURIComponent(id)}/abort`, {
       method: "POST",
     }),
+  // Hiding only clears an item from the chat; nothing is stopped, merged or deleted.
+  hideMission: (id: string) =>
+    req<Mission>(`/api/missions/${encodeURIComponent(id)}/hide`, { method: "POST" }),
+  unhideMission: (id: string) =>
+    req<Mission>(`/api/missions/${encodeURIComponent(id)}/unhide`, { method: "POST" }),
+  hideCodingSession: (id: string) =>
+    req<{ hidden_at: number | null }>(`/api/coding/sessions/${encodeURIComponent(id)}/hide`, { method: "POST" }),
+  unhideCodingSession: (id: string) =>
+    req<{ hidden_at: number | null }>(`/api/coding/sessions/${encodeURIComponent(id)}/unhide`, { method: "POST" }),
+  hideFinished: () =>
+    req<{ ok: boolean; missions_hidden: number; sessions_hidden: number }>("/api/missions/hide-finished", {
+      method: "POST",
+    }),
   deleteMission: (id: string) =>
     req<{ ok: boolean; id: string }>(`/api/missions/${encodeURIComponent(id)}`, {
       method: "DELETE",
@@ -481,6 +494,7 @@ const EVENT_NAMES = [
     "message_deleted",
     "mission_deleted",
     "coding_session_deleted",
+    "coding_session_updated",
     "coordinator_turns",
     "chat_turn_started",
     "chat_turn_live",

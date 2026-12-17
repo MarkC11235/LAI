@@ -6,6 +6,8 @@ import {
   ChevronRight,
   Clock,
   Cpu,
+  Eye,
+  EyeOff,
   FileCode2,
   FolderGit2,
   GitBranch,
@@ -387,14 +389,28 @@ export function CodingSessionPanel({
   );
 
   const activeSwarmCount = useMemo(
-    () => missions.filter((m) => ["running", "reviewing", "awaiting_user"].includes(m.status)).length,
+    () =>
+      missions.filter((m) => !m.hidden_at && ["running", "reviewing", "awaiting_user"].includes(m.status)).length,
     [missions],
   );
 
+  // Items hidden from the chat leave this list too, unless "Show hidden" is on.
+  // Work still running or waiting on an approval always shows here.
+  const [showHidden, setShowHidden] = useState(false);
+  const hiddenSessionCount = sessions.filter(
+    (s) => s.hidden_at && !(s.status?.type && s.status.type !== "idle") && !permsBySession.get(s.id),
+  ).length;
+  const hiddenMissionCount = missions.filter((m) => m.hidden_at && !["running", "reviewing"].includes(m.status)).length;
+
   const filteredSessions = useMemo(() => {
     const q = searchFilter.trim().toLowerCase();
-    if (!q) return sessions;
-    return sessions.filter((s) => {
+    const visible = showHidden
+      ? sessions
+      : sessions.filter(
+          (s) => !s.hidden_at || Boolean(s.status?.type && s.status.type !== "idle") || permsBySession.has(s.id),
+        );
+    if (!q) return visible;
+    return visible.filter((s) => {
       const sw = swarmInfoBySession.get(s.id);
       return (
         s.title.toLowerCase().includes(q) ||
@@ -404,7 +420,7 @@ export function CodingSessionPanel({
         (sw?.mission.title || "").toLowerCase().includes(q)
       );
     });
-  }, [sessions, searchFilter, swarmInfoBySession]);
+  }, [sessions, searchFilter, swarmInfoBySession, showHidden, permsBySession]);
 
   const { activeSessions, recentSessions } = useMemo(() => {
     const active: CodingSessionSummary[] = [];
@@ -420,14 +436,57 @@ export function CodingSessionPanel({
 
   const filteredMissions = useMemo(() => {
     const q = searchFilter.trim().toLowerCase();
-    if (!q) return missions;
-    return missions.filter(
+    const visible = showHidden
+      ? missions
+      : missions.filter((m) => !m.hidden_at || ["running", "reviewing"].includes(m.status));
+    if (!q) return visible;
+    return visible.filter(
       (m) =>
         m.title.toLowerCase().includes(q) ||
         m.goal.toLowerCase().includes(q) ||
         m.project.toLowerCase().includes(q),
     );
-  }, [missions, searchFilter]);
+  }, [missions, searchFilter, showHidden]);
+
+  const setHidden = async (kind: "mission" | "session", id: string, hidden: boolean) => {
+    try {
+      if (kind === "mission") await (hidden ? api.hideMission(id) : api.unhideMission(id));
+      else await (hidden ? api.hideCodingSession(id) : api.unhideCodingSession(id));
+      onNotify(hidden ? "Hidden from chat" : "Shown in chat again", "ok");
+      void refreshList();
+      void refreshMissions();
+    } catch (err) {
+      onNotify(`Couldn't change that: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  };
+
+  const handleHideFinished = async () => {
+    try {
+      const r = await api.hideFinished();
+      const n = r.missions_hidden + r.sessions_hidden;
+      onNotify(n ? `Hid ${n} finished item${n > 1 ? "s" : ""} from chat` : "Nothing finished to hide", "ok");
+      void refreshList();
+      void refreshMissions();
+    } catch (err) {
+      onNotify(`Couldn't hide finished work: ${err instanceof Error ? err.message : String(err)}`, "error");
+    }
+  };
+
+  const hideToggle = (kind: "mission" | "session", id: string, hidden: boolean, label: string) => (
+    <button
+      type="button"
+      className="btn ghost sm coding-card-del"
+      onClick={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void setHidden(kind, id, !hidden);
+      }}
+      title={hidden ? `Show ${label} in the chat again` : `Hide ${label} from the chat (nothing is stopped or deleted)`}
+      aria-label={hidden ? `Unhide ${label}` : `Hide ${label} from chat`}
+    >
+      {hidden ? <Eye size={12} /> : <EyeOff size={12} />}
+    </button>
+  );
 
   const selectedSummary = sessions.find((s) => s.id === selectedSessionId) ?? null;
   const selectedMission = missions.find((m) => m.id === selectedMissionId) ?? null;
@@ -610,7 +669,7 @@ export function CodingSessionPanel({
         role="button"
         tabIndex={0}
         key={s.id}
-        className={`coding-session-card ${isSelected ? "selected" : ""} ${stateClass}`}
+        className={`coding-session-card ${isSelected ? "selected" : ""} ${stateClass} ${s.hidden_at ? "hidden-from-chat" : ""}`}
         onClick={() => openSession(s.id, null)}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
@@ -629,6 +688,12 @@ export function CodingSessionPanel({
             >
               {permCount > 0 ? "APPROVAL" : busy ? s.status?.type || "busy" : "idle"}
             </span>
+            {s.hidden_at && (
+              <span className="pill muted" style={{ fontSize: 9, padding: "1px 6px" }} title="Hidden from the chat">
+                HIDDEN
+              </span>
+            )}
+            {s.tracked && hideToggle("session", s.id, Boolean(s.hidden_at), s.title)}
             <button
               type="button"
               className="btn ghost sm coding-card-del"
@@ -815,6 +880,23 @@ export function CodingSessionPanel({
             <div style={{ fontSize: 11, color: "var(--crimson)", fontFamily: "var(--font-mono)" }}>{error}</div>
           )}
 
+          <div className="agents-hide-bar">
+            <button
+              type="button"
+              className="btn ghost sm"
+              onClick={() => void handleHideFinished()}
+              title="Hide every finished swarm and idle session from the chat. Nothing is stopped, merged or deleted."
+            >
+              <EyeOff size={11} /> Hide all finished
+            </button>
+            {(sidebarTab === "sessions" ? hiddenSessionCount : hiddenMissionCount) > 0 && (
+              <label className="agents-show-hidden">
+                <input type="checkbox" checked={showHidden} onChange={(e) => setShowHidden(e.target.checked)} />
+                Show hidden ({sidebarTab === "sessions" ? hiddenSessionCount : hiddenMissionCount})
+              </label>
+            )}
+          </div>
+
           {sidebarTab === "sessions" ? (
             <div className="coding-session-list">
               {activeSessions.length > 0 && (
@@ -850,7 +932,9 @@ export function CodingSessionPanel({
                     role="button"
                     tabIndex={0}
                     key={m.id}
-                    className={`coding-session-card ${isSelected ? "selected" : ""} ${isRunning ? "busy" : "idle"}`}
+                    className={`coding-session-card ${isSelected ? "selected" : ""} ${isRunning ? "busy" : "idle"} ${
+                      m.hidden_at ? "hidden-from-chat" : ""
+                    }`}
                     onClick={() => openSwarm(m.id)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") {
@@ -868,6 +952,12 @@ export function CodingSessionPanel({
                         >
                           {m.status === "awaiting_user" ? "READY" : m.status.toUpperCase()}
                         </span>
+                        {m.hidden_at && (
+                          <span className="pill muted" style={{ fontSize: 9, padding: "1px 6px" }} title="Hidden from the chat">
+                            HIDDEN
+                          </span>
+                        )}
+                        {hideToggle("mission", m.id, Boolean(m.hidden_at), m.title)}
                         <button
                           type="button"
                           className="btn ghost sm coding-card-del"

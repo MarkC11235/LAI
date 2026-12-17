@@ -1,6 +1,21 @@
 # J.A.R.V.I.S. chat: hide finished work, and a usable phone composer
 
-Status: planned 2026-12-16, not started. Written as a brief for a coding agent.
+Status: built 2026-12-17; needs a hand check on the phone (see the end).
+Written as a brief for a coding agent.
+
+What differs from the brief:
+
+- Un-hiding happens only when work *restarts*: a finished mission going back to
+  running, or a session going from idle to busy. Hiding something that is still
+  running sticks; otherwise it would reappear at the next poll.
+- Untracked sessions (started outside J.A.R.V.I.S.) have no database row, so
+  they get no hide button.
+- A mission with a worker waiting on an approval or a question shows in the
+  strip even if it was hidden.
+- The migration pre-hides old *failed* missions, since the strip didn't show
+  those before and now does.
+- In the Agents tab, running work and approvals always show; "Show hidden"
+  only applies to finished items.
 
 Read `AGENTS.md` and `docs/development.md` first. Run `pytest && ruff check .`
 and a web type-check before finishing:

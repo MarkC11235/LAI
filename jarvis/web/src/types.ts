@@ -374,6 +374,8 @@ export interface CodingSessionSummary {
   target?: string;
   mission_id?: string;
   role?: string;
+  /** When the user hid it from the chat (display only); null = shown. Tracked sessions only. */
+  hidden_at?: number | null;
   model_id: string;
   thread_id: string | null;
   updated_at: number;
@@ -459,6 +461,8 @@ export interface Mission {
   created_at: number;
   updated_at: number;
   completed_at: number | null;
+  /** When the user hid it from the chat (display only); null = shown. */
+  hidden_at?: number | null;
 }
 
 export interface MissionStatusResponse {

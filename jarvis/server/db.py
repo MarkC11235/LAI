@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS coding_sessions (
     target TEXT NOT NULL DEFAULT '',
     mission_id TEXT NOT NULL DEFAULT '',
     role TEXT NOT NULL DEFAULT '',
+    hidden_at REAL,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL
 );
@@ -132,6 +133,7 @@ CREATE TABLE IF NOT EXISTS missions (
     coordinator_turns INTEGER NOT NULL DEFAULT 0,
     max_turns INTEGER NOT NULL DEFAULT 8,
     summary TEXT NOT NULL DEFAULT '',
+    hidden_at REAL,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
     completed_at REAL
@@ -252,6 +254,14 @@ class JarvisDB:
             for col in extra_cs_cols:
                 if col not in cs_cols:
                     conn.execute(f"ALTER TABLE coding_sessions ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            # When the user hid a mission or coding session from the chat (display only).
+            if "hidden_at" not in cs_cols:
+                conn.execute("ALTER TABLE coding_sessions ADD COLUMN hidden_at REAL")
+            m_cols = {row["name"] for row in conn.execute("PRAGMA table_info(missions)")}
+            if "hidden_at" not in m_cols:
+                conn.execute("ALTER TABLE missions ADD COLUMN hidden_at REAL")
+                # The chat strip never showed failed missions and now does: keep old ones out of it.
+                conn.execute("UPDATE missions SET hidden_at = updated_at WHERE status = 'failed'")
             mt_cols = {row["name"] for row in conn.execute("PRAGMA table_info(mission_tasks)")}
             if "review_rounds" not in mt_cols:
                 # Reviewer send-backs so far; bounds how often one task can be revised.
@@ -603,6 +613,15 @@ class JarvisDB:
                 (limit,),
             ).fetchall()
             return [dict(r) for r in rows]
+
+    def set_coding_session_hidden(self, opencode_session_id: str, hidden: bool) -> dict[str, Any] | None:
+        """Hide a session from the chat (display only), or show it again."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE coding_sessions SET hidden_at = ? WHERE opencode_session_id = ?",
+                (time.time() if hidden else None, opencode_session_id),
+            )
+        return self.get_coding_session(opencode_session_id)
 
     def get_coding_session(self, opencode_session_id: str) -> dict[str, Any] | None:
         with self._connect() as conn:
@@ -1057,7 +1076,10 @@ class JarvisDB:
         return result
 
     def update_mission(self, mission_id: str, **fields: Any) -> dict[str, Any] | None:
-        allowed = {"title", "mode", "status", "coordinator_turns", "max_turns", "summary", "completed_at"}
+        allowed = {
+            "title", "mode", "status", "coordinator_turns", "max_turns", "summary", "completed_at",
+            "hidden_at",
+        }
         updates: list[str] = []
         params: list[Any] = []
         for k, v in fields.items():
@@ -1065,6 +1087,12 @@ class JarvisDB:
                 continue
             updates.append(f"{k} = ?")
             params.append(v)
+        if fields.get("status") in ("running", "reviewing") and "hidden_at" not in fields:
+            # Work started again on a finished mission the user hid: show it again.
+            # (Hiding one that is still running sticks.)
+            current = self.get_mission(mission_id)
+            if current and current.get("status") not in ("running", "reviewing"):
+                updates.append("hidden_at = NULL")
         if not updates:
             return self.get_mission(mission_id)
         updates.append("updated_at = ?")

@@ -395,7 +395,8 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
             "name": "list_missions",
             "description": (
                 "List recent multi-agent missions with their status and task progress, newest first. "
-                "Use it to find mission IDs before calling get_mission_status."
+                "Use it to find mission IDs before calling get_mission_status. "
+                "hidden=true only means the user cleared it from the chat; it can still be merged."
             ),
             "parameters": {
                 "type": "object",
