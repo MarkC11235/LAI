@@ -111,8 +111,8 @@
   .composer-toolbar {
     padding-top: 4px;
     flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
+    /* No scrolling here: it would clip the options panel that opens above the button. */
+    overflow: visible;
   }
   .composer-toolbar::-webkit-scrollbar {
     display: none;
