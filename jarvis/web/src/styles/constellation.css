@@ -430,6 +430,9 @@
 .constellation-emblems .machine-plate,
 .constellation-emblems .constellation-jarvis-label {
   pointer-events: auto;
+  /* Positioned from the top-left corner, so they must counter-turn about it too;
+     about their centre the offset would swing round with the orbit. */
+  transform-origin: 0 0;
 }
 .machine-plate:hover .machine-plate-name {
   color: #fff;
