@@ -111,6 +111,10 @@ export function SwapSystemsView({
   const [logFilter, setLogFilter] = useState("");
   const [logPaused, setLogPaused] = useState(false);
   const [logsExpanded, setLogsExpanded] = useState(false);
+  const [diagBusy, setDiagBusy] = useState(false);
+  const [diagData, setDiagData] = useState<Awaited<ReturnType<typeof api.getDiagnostics>> | null>(null);
+  const [diagError, setDiagError] = useState<string | null>(null);
+  const [diagCopied, setDiagCopied] = useState(false);
   const logPausedRef = useRef(false);
   const refreshInFlightRef = useRef(false);
   const logPreRef = useRef<HTMLPreElement | null>(null);
@@ -729,6 +733,106 @@ export function SwapSystemsView({
             </tbody>
           </table>
         </div>
+      </div>
+
+      {/* AI Diagnostics snapshot card */}
+      <div className="hud-card" style={{ marginBottom: 14 }}>
+        <div className="hud-label">
+          <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <Activity size={13} /> DIAGNOSTICS
+          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <button
+              type="button"
+              className="btn ghost sm"
+              disabled={diagBusy}
+              onClick={() => {
+                setDiagBusy(true);
+                setDiagError(null);
+                void api
+                  .getDiagnostics({ since: "2h" })
+                  .then((d) => setDiagData(d))
+                  .catch((err) => setDiagError(err instanceof Error ? err.message : "Check failed"))
+                  .finally(() => setDiagBusy(false));
+              }}
+            >
+              {diagBusy ? "Checking..." : "Run Check"}
+            </button>
+            <button
+              type="button"
+              className="btn primary sm"
+              disabled={diagBusy}
+              onClick={() => {
+                setDiagBusy(true);
+                setDiagError(null);
+                void api
+                  .getDiagnosticsMarkdown({ since: "2h" })
+                  .then(async (res) => {
+                    await navigator.clipboard.writeText(res.markdown);
+                    setDiagCopied(true);
+                    window.setTimeout(() => setDiagCopied(false), 2000);
+                  })
+                  .catch((err) => setDiagError(err instanceof Error ? err.message : "Copy failed"))
+                  .finally(() => setDiagBusy(false));
+              }}
+            >
+              {diagCopied ? "Copied!" : "Copy AI Diag"}
+            </button>
+          </div>
+        </div>
+        {diagError && (
+          <div style={{ fontSize: 12, color: "var(--rose, #f87171)", marginTop: 6 }}>{diagError}</div>
+        )}
+        {diagData && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8, fontSize: 12 }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {diagData.services.map((s) => (
+                <span key={s.name} className={`pill ${s.up ? "emerald" : "rose"}`} style={{ fontSize: 10 }}>
+                  {s.name}: {s.up ? "OK" : "DOWN"}
+                </span>
+              ))}
+              {diagData.registry.stale_gen && (
+                <span className="pill amber" style={{ fontSize: 10 }}>
+                  stale gen/ (run lai gen &amp;&amp; lai restart)
+                </span>
+              )}
+              {diagData.registry.errors.length > 0 && (
+                <span className="pill rose" style={{ fontSize: 10 }}>
+                  {diagData.registry.errors.length} registry error(s)
+                </span>
+              )}
+            </div>
+            {Object.keys(diagData.memory_mib).length > 0 && (
+              <div style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-dim)" }}>
+                {Object.entries(diagData.memory_mib)
+                  .sort(([a], [b]) => a.localeCompare(b))
+                  .map(([k, v]) => `${k}: ${v} MiB`)
+                  .join(" · ")}
+              </div>
+            )}
+            {diagData.hints.length > 0 && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                {diagData.hints.map((h, idx) => (
+                  <div key={`${h.match}-${idx}`} style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
+                    <strong>{h.cause}</strong> ({h.match}) — {h.fix}
+                  </div>
+                ))}
+              </div>
+            )}
+            {diagData.events.filter((e) => !e.ok).length > 0 && (
+              <div style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-muted)" }}>
+                {diagData.events
+                  .filter((e) => !e.ok)
+                  .slice(-5)
+                  .map((e, i) => (
+                    <div key={`${e.at}-${i}`}>
+                      [{e.at}] FAIL {e.kind} {e.target}: {e.summary}
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Full-Width Live llama-swap Log Stream */}

@@ -101,6 +101,41 @@ export const api = {
     req<SwapActivityResponse>(
       `/api/swap/activity?limit=${limit}${model ? `&model=${encodeURIComponent(model)}` : ""}`,
     ),
+  getDiagnostics: (opts?: { since?: string; failures?: boolean; target?: string }) => {
+    const qs = new URLSearchParams();
+    if (opts?.since) qs.set("since", opts.since);
+    if (opts?.failures) qs.set("failures", "true");
+    if (opts?.target) qs.set("target", opts.target);
+    const q = qs.toString();
+    return req<{
+      generated_at: string;
+      services: Array<{ name: string; up: boolean; detail: string }>;
+      memory_mib: Record<string, number>;
+      registry: { errors: string[]; warnings: string[]; stale_gen: boolean; active_models: number };
+      hints: Array<{ match: string; cause: string; fix: string }>;
+      swap_log_tail: string[];
+      journal_tails: Record<string, string[]>;
+      events: Array<{
+        at: string;
+        kind: string;
+        target: string;
+        ok: boolean;
+        duration_s?: number;
+        summary?: string;
+        log_tail?: string[];
+      }>;
+    }>(`/api/diagnostics${q ? `?${q}` : ""}`);
+  },
+  getDiagnosticsMarkdown: (opts?: { since?: string; failures?: boolean; target?: string }) => {
+    const qs = new URLSearchParams();
+    if (opts?.since) qs.set("since", opts.since);
+    if (opts?.failures) qs.set("failures", "true");
+    if (opts?.target) qs.set("target", opts.target);
+    const q = qs.toString();
+    return req<{ generated_at: string; markdown: string }>(
+      `/api/diagnostics/markdown${q ? `?${q}` : ""}`,
+    );
+  },
   controlService: (name: string, action: "start" | "stop" | "restart") =>
     req<{ ok: boolean }>(`/api/stack/service/${encodeURIComponent(name)}/${action}`, { method: "POST" }),
 
