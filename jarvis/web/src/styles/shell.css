@@ -219,3 +219,31 @@
     width: 36px;
   }
 }
+
+/* --- Workspace tabs: kept mounted, faded in when shown -------------------- */
+
+.hud-tab {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  animation: hud-tab-in 0.18s ease-out;
+}
+.hud-tab[hidden] {
+  display: none;
+}
+/* Opacity only: a transform would re-anchor fixed overlays (voice HUD, drawers) mid-fade. */
+@keyframes hud-tab-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hud-tab {
+    animation: none;
+  }
+}

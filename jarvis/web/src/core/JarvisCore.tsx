@@ -480,7 +480,8 @@ export function JarvisCore({
 
     const draw = (tMs: number) => {
       raf = requestAnimationFrame(draw);
-      if (document.hidden) {
+      // Skip frames while the page or this canvas (e.g. in a hidden workspace tab) is not shown.
+      if (document.hidden || canvas.getClientRects().length === 0) {
         prevMs = tMs;
         return;
       }

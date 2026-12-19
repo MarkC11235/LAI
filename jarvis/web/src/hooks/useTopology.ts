@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import type { Topology, TopologyTraffic } from "../types";
+import { useTabActive } from "./useTabActive";
 
 const REFRESH_MIN_MS = 4000;
 const REFRESH_FALLBACK_MS = 15000;
@@ -15,6 +16,7 @@ export function useTopology(telemetryTs: number | undefined) {
   const [error, setError] = useState<string | null>(null);
   const lastFetch = useRef(0);
   const inFlight = useRef(false);
+  const active = useTabActive();
 
   const reload = useCallback(async (force = false) => {
     const now = Date.now();
@@ -32,21 +34,24 @@ export function useTopology(telemetryTs: number | undefined) {
   }, []);
 
   useEffect(() => {
-    void reload(false);
-  }, [reload, telemetryTs]);
+    if (active) void reload(false);
+  }, [reload, telemetryTs, active]);
   useEffect(() => {
+    if (!active) return;
     void reload(true);
     const t = window.setInterval(() => void reload(false), REFRESH_FALLBACK_MS);
     return () => clearInterval(t);
-  }, [reload]);
+  }, [reload, active]);
 
   return { topo, error, reload };
 }
 
-/** Live request traffic, polled every 2 s while mounted and the page is visible. */
+/** Live request traffic, polled every 2 s while its tab and the page are visible. */
 export function useTopologyTraffic(): TopologyTraffic | null {
   const [traffic, setTraffic] = useState<TopologyTraffic | null>(null);
+  const active = useTabActive();
   useEffect(() => {
+    if (!active) return;
     let stopped = false;
     let busy = false;
     const poll = async () => {
@@ -67,6 +72,6 @@ export function useTopologyTraffic(): TopologyTraffic | null {
       stopped = true;
       clearInterval(t);
     };
-  }, []);
+  }, [active]);
   return traffic;
 }

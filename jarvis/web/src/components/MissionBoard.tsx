@@ -18,8 +18,9 @@ import {
 } from "lucide-react";
 import { openSettings } from "../utils/openSettings";
 import { api } from "../api";
-import type { Mission, MissionStatusResponse } from "../types";
+import type { Mission, MissionStatusResponse, MissionTask } from "../types";
 import { missionWaitText, taskWaitText } from "../utils/missionWait";
+import { fmtAgo } from "../utils/agentStatus";
 
 interface MissionBoardProps {
   mission: Mission;
@@ -78,6 +79,29 @@ export function MissionBoard({
   }, [refreshDetail, syncVersion]);
 
   const currentMission = detail?.mission ?? mission;
+
+  // Workers in dependency order: step 1 has no dependencies, step n waits on earlier steps.
+  const steps = useMemo(() => {
+    const byRole = new Map(currentMission.tasks.map((t) => [t.role, t]));
+    const depth = new Map<string, number>();
+    const stepOf = (t: MissionTask, seen: Set<string>): number => {
+      const known = depth.get(t.role);
+      if (known !== undefined) return known;
+      if (seen.has(t.role)) return 0; // the server rejects cycles; never loop
+      seen.add(t.role);
+      const deps = t.depends_on.map((d) => byRole.get(d)).filter((d): d is MissionTask => Boolean(d));
+      const n = deps.length ? 1 + Math.max(...deps.map((d) => stepOf(d, seen))) : 0;
+      depth.set(t.role, n);
+      return n;
+    };
+    const out: MissionTask[][] = [];
+    for (const t of currentMission.tasks) {
+      const n = stepOf(t, new Set());
+      (out[n] ??= []).push(t);
+    }
+    return out.filter(Boolean);
+  }, [currentMission.tasks]);
+  const statusByRole = new Map(currentMission.tasks.map((t) => [t.role, t.status]));
   const doneCount = currentMission.tasks.filter((t) => t.status === "done").length;
   const pct = currentMission.tasks.length > 0 ? Math.round((doneCount / currentMission.tasks.length) * 100) : 0;
 
@@ -150,6 +174,125 @@ export function MissionBoard({
     } finally {
       setBusy(false);
     }
+  };
+
+  const renderWorker = (task: MissionTask) => {
+            const wt = detail?.worktrees?.[task.role];
+            const isSelected = Boolean(task.opencode_session_id && selectedSessionId === task.opencode_session_id);
+            const targetDisplay = task.resolved_target || task.target || "auto";
+            return (
+              <button
+                type="button"
+                key={task.id}
+                className={`mission-worker-card ${isSelected ? "selected" : ""}`}
+                onClick={() => task.opencode_session_id && onSelectSession(task.opencode_session_id, currentMission)}
+                disabled={!task.opencode_session_id}
+                title={
+                  task.opencode_session_id
+                    ? `Inspect ${task.role} OpenCode transcript`
+                    : "Waiting in queue for a free compute slot"
+                }
+              >
+                <div className="mission-worker-top">
+                  <span className="mission-worker-role">{task.role}</span>
+                  <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                    <span className="pill muted" style={{ fontSize: 8.5, padding: "1px 5px" }}>
+                      {task.complexity.toUpperCase()}
+                    </span>
+                    <span
+                      className={`pill ${missionStatusTone(task.status)}`}
+                      style={{ fontSize: 8.5, padding: "1px 5px" }}
+                    >
+                      {task.status === "waiting_permission"
+                        ? "APPROVAL"
+                        : task.status === "waiting_input"
+                          ? "QUESTION"
+                          : task.status === "in_review"
+                            ? "REVIEW"
+                            : task.status.toUpperCase()}
+                    </span>
+                  </div>
+                </div>
+
+                {task.title && task.title !== task.role && (
+                  <div style={{ fontSize: 11.5, color: "var(--text-main)", fontWeight: 500 }}>
+                    {task.title}
+                  </div>
+                )}
+
+                <div className="mission-worker-meta">
+                  <span className={`pill ${targetTone(targetDisplay)}`} style={{ fontSize: 9, padding: "1px 5px" }}>
+                    <Cpu size={9} /> {targetDisplay.toUpperCase()}
+                  </span>
+                  {task.model_id && (
+                    <span style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, color: "var(--text-dim)" }}>
+                      {task.model_id}
+                    </span>
+                  )}
+                </div>
+
+                {task.depends_on.length > 0 && (
+                  <div className="mission-deps">
+                    waits for
+                    {task.depends_on.map((d) => (
+                      <span key={d} className={statusByRole.get(d) === "done" ? "done" : ""}>
+                        {statusByRole.get(d) === "done" ? "✓ " : ""}
+                        {d}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {task.branch_name && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
+                    <span
+                      style={{
+                        fontFamily: "var(--font-mono)",
+                        fontSize: 9.5,
+                        color: "var(--emerald)",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 3,
+                      }}
+                    >
+                      <GitBranch size={9} /> {task.branch_name.replace(/^jarvis\//, "")}
+                    </span>
+                    {wt && (
+                      <span
+                        className={`pill ${wt.merge_check.clean ? "emerald" : "crimson"}`}
+                        style={{ fontSize: 8, padding: "1px 5px" }}
+                      >
+                        {wt.merge_check.clean
+                          ? "CLEAN"
+                          : `CONFLICTS (${wt.merge_check.conflicts.length})`}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {taskWaitText(task) && (
+                  <div className="mission-wait">
+                    <Hourglass size={10} /> {taskWaitText(task)}
+                  </div>
+                )}
+
+                {(task.error || task.result_summary) && (
+                  <div
+                    className="mission-worker-summary"
+                    style={{ color: task.error ? "var(--crimson)" : "var(--text-muted)" }}
+                  >
+                    {task.error || task.result_summary}
+                  </div>
+                )}
+
+                {task.opencode_session_id && (
+                  <div className="mission-worker-cta">
+                    <span>Open transcript</span>
+                    <ArrowRight size={11} />
+                  </div>
+                )}
+              </button>
+            );
   };
 
   return (
@@ -294,120 +437,22 @@ export function MissionBoard({
           <span>WORKERS ({currentMission.tasks.length}) — CLICK ANY WORKER TO OPEN TRANSCRIPT</span>
         </div>
 
-        <div className="mission-worker-grid spacious">
-          {currentMission.tasks.map((task) => {
-            const wt = detail?.worktrees?.[task.role];
-            const isSelected = Boolean(task.opencode_session_id && selectedSessionId === task.opencode_session_id);
-            const targetDisplay = task.resolved_target || task.target || "auto";
-            return (
-              <button
-                type="button"
-                key={task.id}
-                className={`mission-worker-card ${isSelected ? "selected" : ""}`}
-                onClick={() => task.opencode_session_id && onSelectSession(task.opencode_session_id, currentMission)}
-                disabled={!task.opencode_session_id}
-                title={
-                  task.opencode_session_id
-                    ? `Inspect ${task.role} OpenCode transcript`
-                    : "Waiting in queue for a free compute slot"
-                }
-              >
-                <div className="mission-worker-top">
-                  <span className="mission-worker-role">{task.role}</span>
-                  <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
-                    <span className="pill muted" style={{ fontSize: 8.5, padding: "1px 5px" }}>
-                      {task.complexity.toUpperCase()}
-                    </span>
-                    <span
-                      className={`pill ${missionStatusTone(task.status)}`}
-                      style={{ fontSize: 8.5, padding: "1px 5px" }}
-                    >
-                      {task.status === "waiting_permission"
-                        ? "APPROVAL"
-                        : task.status === "waiting_input"
-                          ? "QUESTION"
-                          : task.status === "in_review"
-                            ? "REVIEW"
-                            : task.status.toUpperCase()}
-                    </span>
-                  </div>
-                </div>
-
-                {task.title && task.title !== task.role && (
-                  <div style={{ fontSize: 11.5, color: "var(--text-main)", fontWeight: 500 }}>
-                    {task.title}
-                  </div>
-                )}
-
-                <div className="mission-worker-meta">
-                  <span className={`pill ${targetTone(targetDisplay)}`} style={{ fontSize: 9, padding: "1px 5px" }}>
-                    <Cpu size={9} /> {targetDisplay.toUpperCase()}
+        {steps.map((stepTasks, i) => (
+          <div key={i} className="mission-step">
+            {steps.length > 1 && (
+              <div className="mission-step-label">
+                Step {i + 1}
+                {i > 0 && (
+                  <span>
+                    {" "}
+                    · after {Array.from(new Set(stepTasks.flatMap((t) => t.depends_on))).join(", ")}
                   </span>
-                  {task.model_id && (
-                    <span style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, color: "var(--text-dim)" }}>
-                      {task.model_id}
-                    </span>
-                  )}
-                </div>
-
-                {task.depends_on.length > 0 && (
-                  <div style={{ fontFamily: "var(--font-mono)", fontSize: 9.5, color: "var(--text-dim)" }}>
-                    waits for: {task.depends_on.join(", ")}
-                  </div>
                 )}
-
-                {task.branch_name && (
-                  <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
-                    <span
-                      style={{
-                        fontFamily: "var(--font-mono)",
-                        fontSize: 9.5,
-                        color: "var(--emerald)",
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 3,
-                      }}
-                    >
-                      <GitBranch size={9} /> {task.branch_name.replace(/^jarvis\//, "")}
-                    </span>
-                    {wt && (
-                      <span
-                        className={`pill ${wt.merge_check.clean ? "emerald" : "crimson"}`}
-                        style={{ fontSize: 8, padding: "1px 5px" }}
-                      >
-                        {wt.merge_check.clean
-                          ? "CLEAN"
-                          : `CONFLICTS (${wt.merge_check.conflicts.length})`}
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {taskWaitText(task) && (
-                  <div className="mission-wait">
-                    <Hourglass size={10} /> {taskWaitText(task)}
-                  </div>
-                )}
-
-                {(task.error || task.result_summary) && (
-                  <div
-                    className="mission-worker-summary"
-                    style={{ color: task.error ? "var(--crimson)" : "var(--text-muted)" }}
-                  >
-                    {task.error || task.result_summary}
-                  </div>
-                )}
-
-                {task.opencode_session_id && (
-                  <div className="mission-worker-cta">
-                    <span>Open transcript</span>
-                    <ArrowRight size={11} />
-                  </div>
-                )}
-              </button>
-            );
-          })}
-        </div>
+              </div>
+            )}
+            <div className="mission-worker-grid spacious">{stepTasks.map(renderWorker)}</div>
+          </div>
+        ))}
 
         {/* Shared Mission Notes */}
         <div className="hud-card" style={{ marginTop: 12 }}>
@@ -417,21 +462,19 @@ export function MissionBoard({
             </span>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-            {currentMission.notes.map((n) => (
-              <div
-                key={n.id}
-                style={{
-                  fontSize: 11.5,
-                  fontFamily: "var(--font-mono)",
-                  color: "var(--text-muted)",
-                  background: "rgba(4, 10, 16, 0.55)",
-                  padding: "6px 9px",
-                  borderRadius: 6,
-                }}
-              >
-                <strong style={{ color: "var(--cyan)" }}>{n.author}:</strong> {n.content}
-              </div>
-            ))}
+            {currentMission.notes.length > 0 && (
+              <ol className="mission-notes">
+                {currentMission.notes.map((n) => (
+                  <li key={n.id}>
+                    <div className="mission-note-head">
+                      <strong>{n.author}</strong>
+                      <span>{fmtAgo(n.created_at)}</span>
+                    </div>
+                    <div className="mission-note-body">{n.content}</div>
+                  </li>
+                ))}
+              </ol>
+            )}
             {currentMission.notes.length === 0 && (
               <div style={{ fontSize: 11.5, color: "var(--text-dim)" }}>
                 No shared notes yet. Notes are injected into downstream swarm workers.

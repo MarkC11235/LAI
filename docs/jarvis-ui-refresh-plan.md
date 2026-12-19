@@ -1,6 +1,6 @@
 # J.A.R.V.I.S. UI refresh plan
 
-Status: Phases 1–3 done (2026-12-19); Phase 4 planned. Frontend only (`jarvis/web/`), on the
+Status: Phases 1–4 done (2026-12-19), apart from the broad visual pass (see Phase 4). Frontend only (`jarvis/web/`), on the
 `jarvis-web` worktree branch. No backend or API changes: every view below is
 built from endpoints that exist today.
 
@@ -124,6 +124,23 @@ old cards and tabs are removed in Phase 4.
   one pill scale and one label style, with fewer all-caps headings.
 - Visual pass: a quieter background, consistent spacing, and accent colour only
   where it signals state (busy, alert, J.A.R.V.I.S.).
+
+Done:
+- Tabs stay mounted after their first visit (`TabPane`), each in its own error
+  boundary. `useTabActive()` pauses the Agents poll, topology and traffic
+  polls, run stats and the log stream while their tab is hidden; the core's
+  canvas skips frames while not shown. "Inspect" from chat or Systems still
+  lands on that session when you return to Agents.
+- Tabs fade in (opacity only, so fixed overlays don't shift).
+- Placeholders while the Agents list and Machines load.
+- `WorkspaceNav` is the one nav list for the rail, the dock and Ctrl+1..6.
+- About 280 lines of CSS for removed UI deleted.
+- Swarm board: workers grouped into dependency steps, dependencies marked
+  done, notes as a timeline (Phase 3 leftover).
+
+Not done: the broad visual pass (inline styles to classes across older views,
+fewer all-caps headings elsewhere, background). It needs looking at the
+running UI rather than guessing.
 
 ## Constraints
 

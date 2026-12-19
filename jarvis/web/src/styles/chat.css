@@ -397,25 +397,6 @@
   font-size: 10px;
   color: var(--text-dim);
 }
-.rail-accordion-trigger {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  background: transparent;
-  border: none;
-  padding: 0;
-  cursor: pointer;
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-.rail-accordion-trigger:hover {
-  color: var(--cyan);
-}
 .settings-tabs {
   display: flex;
   gap: 4px;
@@ -668,7 +649,6 @@
   flex-wrap: wrap;
 }
 
-
 /* What the current turn is doing (TurnActivity). */
 .turn-activity {
   display: flex;
@@ -902,8 +882,6 @@
 /* Agents tab: hidden-from-chat items */
 .agents-hide-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
 .agents-show-hidden { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--text-muted); cursor: pointer; }
-.coding-session-card.hidden-from-chat { opacity: 0.55; }
-.coding-session-card.hidden-from-chat:hover, .coding-session-card.hidden-from-chat.selected { opacity: 0.85; }
 
 /* Composer: options folded into one button on the phone */
 .composer-options { position: relative; }

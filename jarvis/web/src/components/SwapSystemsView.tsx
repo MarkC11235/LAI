@@ -12,6 +12,7 @@ import {
 import { openSettings } from "../utils/openSettings";
 import { ArchitectureMap } from "./ArchitectureMap";
 import { type MachineFocus, MachinesView } from "./MachinesView";
+import { useTabActive } from "../hooks/useTabActive";
 import { api, openEventStream } from "../api";
 import { isTextModel, modelTargetId, resolveEffectiveTargetModels } from "../utils/targets";
 import type {
@@ -90,6 +91,7 @@ export function SwapSystemsView({
   const [machineFilter, setMachineFilter] = useState<string>("");
   const [busyModels, setBusyModels] = useState<Record<string, boolean>>({});
   const [busyServices, setBusyServices] = useState<Record<string, boolean>>({});
+  const tabActive = useTabActive();
   // A new key, so everyone lands on Machines once after it became the default.
   const [section, setSection] = useState<SystemsSection>(() => {
     const saved = localStorage.getItem("jarvis.systems.view");
@@ -131,14 +133,14 @@ export function SwapSystemsView({
 
   // Run stats are only shown in the "Models & runs" section.
   useEffect(() => {
-    if (section !== "stats") return;
+    if (section !== "stats" || !tabActive) return;
     void refresh(false);
     const timer = window.setInterval(() => void refresh(false), 6000);
     return () => clearInterval(timer);
-  }, [refresh, section]);
+  }, [refresh, section, tabActive]);
 
   useEffect(() => {
-    if (!logsExpanded) return;
+    if (!logsExpanded || !tabActive) return;
     const close = openEventStream("/api/logs/stream", (ev, data) => {
       if (logPausedRef.current) return;
       if (ev === "log" && data && typeof data === "object" && "line" in data) {
@@ -147,7 +149,7 @@ export function SwapSystemsView({
       }
     });
     return close;
-  }, [logsExpanded]);
+  }, [logsExpanded, tabActive]);
 
   useEffect(() => {
     if (!logPaused && logPreRef.current) {

@@ -1,19 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Activity,
-  Bot,
-  Calendar,
-  CheckSquare,
-  Code2,
-  MessageSquare,
-  Sparkles,
-} from "lucide-react";
 import { api, openEventStream, setAuthToken, streamChat, type StreamState } from "./api";
 import { CalendarView } from "./components/CalendarView";
 import { ChatView } from "./components/ChatView";
 import { CodingSessionPanel } from "./components/CodingSessionPanel";
 import { CommandPalette, type PaletteAction } from "./components/CommandPalette";
-import { ErrorBoundary } from "./components/ErrorBoundary";
 import { SettingsModal } from "./components/SettingsModal";
 import { addToHistory, type TurnPhase } from "./components/TurnActivity";
 import { OPEN_SETTINGS_EVENT, openSettings } from "./utils/openSettings";
@@ -21,7 +11,9 @@ import { SETTINGS, SETTINGS_TABS } from "./utils/settingsRegistry";
 import type { CoordinatorTurn, LiveTurnSnapshot } from "./types";
 import { StudioView } from "./components/StudioView";
 import { SwapSystemsView } from "./components/SwapSystemsView";
+import { TabPane } from "./components/TabPane";
 import { TitleBar } from "./components/TitleBar";
+import { WORKSPACE_NAV, WorkspaceNav } from "./components/WorkspaceNav";
 import type { MachineFocus } from "./components/MachinesView";
 import { TodoView } from "./components/TodoView";
 import { useToast } from "./hooks/useToast";
@@ -79,6 +71,12 @@ export function App() {
 
   // Navigation & chrome
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("jarvis");
+  // Tabs stay mounted after their first visit, so switching back is instant.
+  const [visitedTabs, setVisitedTabs] = useState<Set<WorkspaceTab>>(() => new Set(["jarvis"]));
+  useEffect(() => {
+    setVisitedTabs((prev) => (prev.has(activeTab) ? prev : new Set(prev).add(activeTab)));
+  }, [activeTab]);
+  const isMounted = (tab: WorkspaceTab) => tab === activeTab || visitedTabs.has(tab);
   // Which machine Systems → Machines should scroll to (title-bar dots).
   const [systemsFocus, setSystemsFocus] = useState<MachineFocus | null>(null);
   const [threadsOpen, setThreadsOpen] = useState(true);
@@ -664,8 +662,7 @@ export function App() {
         setVoiceFocus(false);
       } else if (e.ctrlKey && ["1", "2", "3", "4", "5", "6"].includes(e.key)) {
         e.preventDefault();
-        const order: WorkspaceTab[] = ["jarvis", "coding", "studio", "calendar", "todos", "systems"];
-        const target = order[Number(e.key) - 1];
+        const target = WORKSPACE_NAV[Number(e.key) - 1]?.id;
         if (target) switchTab(target);
       }
     };
@@ -1246,39 +1243,17 @@ export function App() {
 
       {/* HUD body: workspace nav + stage */}
       <div className="hud-body">
-        {/* Left Slim Workspace Rail — 5 Native J.A.R.V.I.S. Workspaces */}
-        <nav className="hud-nav">
-          <button type="button" className={`nav-btn ${activeTab === "jarvis" ? "active" : ""}`} onClick={() => switchTab("jarvis")} title="J.A.R.V.I.S. Comms (Ctrl+1)">
-            <Bot size={18} />
-            <span>Comms</span>
-          </button>
-          <button type="button" className={`nav-btn ${activeTab === "coding" ? "active" : ""}`} onClick={() => switchTab("coding")} title="Coding Agents Command Center (Ctrl+2)">
-            <Code2 size={18} />
-            <span>Agents</span>
-            {focusedCodingSessionId && <span className="nav-badge" />}
-          </button>
-          <button type="button" className={`nav-btn ${activeTab === "studio" ? "active" : ""}`} onClick={() => switchTab("studio")} title="Media Studio · Image & Video (Ctrl+3)">
-            <Sparkles size={18} />
-            <span>Studio</span>
-          </button>
-          <button type="button" className={`nav-btn ${activeTab === "calendar" ? "active" : ""}`} onClick={() => switchTab("calendar")} title="Calendar & Schedule (Ctrl+4)">
-            <Calendar size={18} />
-            <span>Cal</span>
-          </button>
-          <button type="button" className={`nav-btn ${activeTab === "todos" ? "active" : ""}`} onClick={() => switchTab("todos")} title="Tasks & J.A.R.V.I.S. TODO Queue (Ctrl+5)">
-            <CheckSquare size={18} />
-            <span>Tasks</span>
-          </button>
-          <button type="button" className={`nav-btn ${activeTab === "systems" ? "active" : ""}`} onClick={() => switchTab("systems")} title="Systems · llama-swap Run History & Token Stats (Ctrl+6)">
-            <Activity size={18} />
-            <span>Systems</span>
-          </button>
-        </nav>
+        <WorkspaceNav
+          variant="rail"
+          active={activeTab}
+          badges={{ coding: Boolean(focusedCodingSessionId) }}
+          onSelect={switchTab}
+        />
 
         {/* Center Canvas */}
         <main className="hud-stage">
-          <ErrorBoundary key={activeTab} label={`${activeTab} workspace`}>
-          {activeTab === "jarvis" && (
+          {isMounted("jarvis") && (
+            <TabPane id="jarvis" active={activeTab === "jarvis"}>
             <ChatView
               threads={threads}
               activeThreadId={activeThreadId}
@@ -1395,9 +1370,11 @@ export function App() {
               onOpenStudio={() => switchTab("studio")}
               onCloseMobileThreads={() => setMobileThreadsOpen(false)}
             />
+            </TabPane>
           )}
 
-          {activeTab === "coding" && (
+          {isMounted("coding") && (
+            <TabPane id="coding" active={activeTab === "coding"}>
             <CodingSessionPanel
               settings={settings}
               models={models.filter((m) => m.engine !== "sd.cpp" && m.modality !== "image" && m.modality !== "video")}
@@ -1405,22 +1382,28 @@ export function App() {
               missionSyncVersion={missionSyncVersion}
               onNotify={notify}
             />
+            </TabPane>
           )}
 
-          {activeTab === "studio" && (
+          {isMounted("studio") && (
+            <TabPane id="studio" active={activeTab === "studio"}>
             <StudioView
               syncVersion={mediaSyncVersion}
               settings={settings}
               models={models}
               onNotify={notify}
             />
+            </TabPane>
           )}
 
-          {activeTab === "calendar" && (
+          {isMounted("calendar") && (
+            <TabPane id="calendar" active={activeTab === "calendar"}>
             <CalendarView syncVersion={plannerSyncVersion} onNotify={notify} />
+            </TabPane>
           )}
 
-          {activeTab === "todos" && (
+          {isMounted("todos") && (
+            <TabPane id="todos" active={activeTab === "todos"}>
             <TodoView
               syncVersion={plannerSyncVersion}
               settings={settings}
@@ -1430,9 +1413,11 @@ export function App() {
                 switchTab("coding");
               }}
             />
+            </TabPane>
           )}
 
-          {activeTab === "systems" && (
+          {isMounted("systems") && (
+            <TabPane id="systems" active={activeTab === "systems"}>
             <SwapSystemsView
               telemetry={telemetry}
               models={models}
@@ -1450,8 +1435,8 @@ export function App() {
               }}
               focusMachine={systemsFocus}
             />
+            </TabPane>
           )}
-          </ErrorBoundary>
         </main>
 
       </div>
@@ -1459,33 +1444,7 @@ export function App() {
       {/* Mobile Drawer Backdrop */}
       {mobileThreadsOpen && <div className="mobile-backdrop" onClick={() => setMobileThreadsOpen(false)} />}
 
-      {/* Mobile Bottom Dock (Phone PWA) */}
-      <nav className="mobile-dock">
-        <button type="button" className={`nav-btn ${activeTab === "jarvis" ? "active" : ""}`} onClick={() => switchTab("jarvis")}>
-          <MessageSquare size={18} />
-          <span>Comms</span>
-        </button>
-        <button type="button" className={`nav-btn ${activeTab === "coding" ? "active" : ""}`} onClick={() => switchTab("coding")}>
-          <Code2 size={18} />
-          <span>Agents</span>
-        </button>
-        <button type="button" className={`nav-btn ${activeTab === "studio" ? "active" : ""}`} onClick={() => switchTab("studio")}>
-          <Sparkles size={18} />
-          <span>Studio</span>
-        </button>
-        <button type="button" className={`nav-btn ${activeTab === "calendar" ? "active" : ""}`} onClick={() => switchTab("calendar")}>
-          <Calendar size={18} />
-          <span>Cal</span>
-        </button>
-        <button type="button" className={`nav-btn ${activeTab === "todos" ? "active" : ""}`} onClick={() => switchTab("todos")}>
-          <CheckSquare size={18} />
-          <span>Tasks</span>
-        </button>
-        <button type="button" className={`nav-btn ${activeTab === "systems" ? "active" : ""}`} onClick={() => switchTab("systems")}>
-          <Activity size={18} />
-          <span>Sys</span>
-        </button>
-      </nav>
+      <WorkspaceNav variant="dock" active={activeTab} onSelect={switchTab} />
 
       {toast && (
         <div key={toast.id} className={`hud-toast ${toast.kind}`} role="status">

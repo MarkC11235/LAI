@@ -44,12 +44,6 @@
   color: var(--text-dim);
 }
 
-.systems-gpu-row {
-  display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
 .systems-services-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
@@ -196,7 +190,6 @@
   background: rgba(2, 6, 10, 0.65);
   backdrop-filter: blur(3px);
 }
-
 
 /* --- Architecture map ------------------------------------------------------ */
 

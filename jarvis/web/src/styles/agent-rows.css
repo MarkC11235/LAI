@@ -500,3 +500,101 @@
     grid-column: 2;
   }
 }
+
+.agent-row-skeleton {
+  height: 62px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: linear-gradient(90deg, rgba(13, 27, 42, 0.6) 0%, rgba(26, 48, 68, 0.6) 50%, rgba(13, 27, 42, 0.6) 100%);
+  background-size: 200% 100%;
+  animation: machine-shimmer 1.4s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .agent-row-skeleton {
+    animation: none;
+  }
+}
+
+/* --- Swarm board: dependency steps and the notes timeline ----------------- */
+
+.mission-step + .mission-step {
+  margin-top: 14px;
+}
+.mission-step-label {
+  margin-bottom: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--cyan-dim);
+}
+.mission-step-label span {
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text-dim);
+}
+.mission-deps {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-dim);
+}
+.mission-deps span {
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+.mission-deps span.done {
+  border-color: rgba(46, 229, 157, 0.35);
+  color: var(--emerald);
+}
+
+.mission-notes {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 14px;
+  border-left: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mission-notes li {
+  position: relative;
+}
+.mission-notes li::before {
+  content: "";
+  position: absolute;
+  left: -18px;
+  top: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--cyan);
+  box-shadow: 0 0 6px var(--cyan);
+}
+.mission-note-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11px;
+}
+.mission-note-head strong {
+  color: var(--cyan);
+  font-weight: 600;
+}
+.mission-note-head span {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-dim);
+}
+.mission-note-body {
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  white-space: pre-wrap;
+}

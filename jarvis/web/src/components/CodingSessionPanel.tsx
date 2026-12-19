@@ -24,6 +24,7 @@ import { api } from "../api";
 import { renderSafeMarkdown } from "../utils/markdown";
 import { LaunchAgentModal } from "./LaunchAgentModal";
 import { MissionBoard } from "./MissionBoard";
+import { useTabActive } from "../hooks/useTabActive";
 import { AgentRow, SwarmGroup } from "./AgentRows";
 import { AgentsOverview, type OverviewItem } from "./AgentsOverview";
 import {
@@ -215,6 +216,7 @@ export function CodingSessionPanel({
   missionSyncVersion = 0,
   onNotify,
 }: CodingSessionPanelProps) {
+  const tabActive = useTabActive();
   const [watcherHealth, setWatcherHealth] = useState("Checking watcher…");
   const [opencodeUp, setOpencodeUp] = useState(false);
   const [sessions, setSessions] = useState<CodingSessionSummary[]>([]);
@@ -222,6 +224,8 @@ export function CodingSessionPanel({
   const [permissions, setPermissions] = useState<CodingPermission[]>([]);
   const [projects, setProjects] = useState<ProjectEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
+  // False until the first list load: show placeholders instead of "No agents yet".
+  const [listLoaded, setListLoaded] = useState(false);
 
   // Navigation: one grouped list + the right pane (session, swarm, or the overview when nothing is open)
   const [viewKind, setViewKind] = useState<"session" | "swarm">("session");
@@ -256,14 +260,16 @@ export function CodingSessionPanel({
   const lastScrolledSessionRef = useRef<string | null>(null);
   selectedIdRef.current = selectedSessionId;
 
+  // Also on each return to the tab: this panel stays mounted now, and "inspect" from
+  // the chat or Systems should still land on that session.
   useEffect(() => {
-    if (initialSessionId) {
+    if (initialSessionId && tabActive) {
       setSelectedSessionId(initialSessionId);
       setViewKind("session");
       setReturnToMission(null);
       setMobilePane("detail");
     }
-  }, [initialSessionId]);
+  }, [initialSessionId, tabActive]);
 
   const scrollTranscriptToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
     const el = transcriptRef.current;
@@ -303,6 +309,7 @@ export function CodingSessionPanel({
       setSessions(liveSessions);
       setPermissions(sessRes.permissions);
       setProjects(projRes.projects);
+      setListLoaded(true);
       setSelectedSessionId((prev) => (prev && liveSessions.some((s) => s.id === prev) ? prev : null));
       setError(null);
     } catch (err) {
@@ -327,15 +334,18 @@ export function CodingSessionPanel({
     }
   }, []);
 
+  // Poll only while this tab is on screen; coming back refreshes at once.
   useEffect(() => {
+    if (!tabActive) return;
     void refreshList();
     void refreshMissions();
+    if (selectedIdRef.current) void refreshDetail(selectedIdRef.current);
     const timer = window.setInterval(() => {
       void refreshList();
       if (selectedIdRef.current) void refreshDetail(selectedIdRef.current);
     }, 4000);
     return () => clearInterval(timer);
-  }, [refreshList, refreshMissions, refreshDetail]);
+  }, [refreshList, refreshMissions, refreshDetail, tabActive]);
 
   useEffect(() => {
     void refreshMissions();
@@ -977,7 +987,8 @@ export function CodingSessionPanel({
                 </section>
               );
             })}
-            {entries.length === 0 && (
+            {!listLoaded && !error && [0, 1, 2].map((i) => <div key={i} className="agent-row-skeleton" />)}
+            {listLoaded && entries.length === 0 && (
               <div style={{ fontSize: 12, color: "var(--text-dim)", textAlign: "center", padding: 18 }}>
                 {sessions.length === 0 && missions.length === 0
                   ? "No agents yet. Ask J.A.R.V.I.S. or click + New."
