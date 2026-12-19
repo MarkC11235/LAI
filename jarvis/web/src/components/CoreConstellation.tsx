@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { JarvisCore } from "../core/JarvisCore";
+import { useTabActive } from "../hooks/useTabActive";
 import { useTopology, useTopologyTraffic } from "../hooks/useTopology";
 import { type AgentBadge, agentsByNode, BADGE_STATE_LABEL } from "../utils/topologyAgents";
 import type {
@@ -76,15 +77,46 @@ interface Placed {
   c: Pt;
 }
 
+/** Seconds for the machines to orbit the core once. */
+const ORBIT_SECONDS = 300;
+
+/** n machines evenly round the core, the whole ring turned by spin degrees. */
+function anglesFor(n: number, spin: number): number[] {
+  return Array.from({ length: n }, (_, i) => spin + (360 * i) / n);
+}
+
 /**
- * Spread n machines over an arc centred on the top, leaving the bottom free for
- * the status line: 1 on top, 2 left and right, more fanned up to ±135°.
+ * CSS translate that hangs a box off its anchor on the side u points to, sliding
+ * smoothly round as u turns (no jump where it passes a diagonal).
  */
-function anglesFor(n: number): number[] {
-  if (n <= 0) return [];
-  if (n === 1) return [0];
-  const span = n === 2 ? 90 : Math.min(135, 45 * (n - 1));
-  return Array.from({ length: n }, (_, i) => -span + (2 * span * i) / (n - 1));
+function hangFrom(u: Pt): string {
+  const m = Math.max(Math.abs(u.x), Math.abs(u.y)) || 1;
+  return `translate(${f(-50 + (50 * u.x) / m)}%, ${f(-50 + (50 * u.y) / m)}%)`;
+}
+
+/** The orbit angle in degrees, advancing slowly; frozen when hidden or when motion is reduced. */
+function useOrbit(paused: boolean): number {
+  const [spin, setSpin] = useState(0);
+  useEffect(() => {
+    if (paused) return;
+    let raf = 0;
+    let last = performance.now();
+    let acc = 0;
+    const step = (now: number) => {
+      raf = requestAnimationFrame(step);
+      const dt = Math.min(0.2, (now - last) / 1000);
+      last = now;
+      if (document.hidden) return;
+      acc += dt;
+      // About 20 updates a second is smooth at this speed and keeps re-renders cheap.
+      if (acc < 0.05) return;
+      setSpin((v) => (v + (360 * acc) / ORBIT_SECONDS) % 360);
+      acc = 0;
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [paused]);
+  return spin;
 }
 
 function shortModel(id: string | null | undefined): string {
@@ -184,6 +216,8 @@ export function CoreConstellation({
   const { topo } = useTopology(telemetryTs);
   const traffic = useTopologyTraffic();
   const reduced = useReducedMotion();
+  const tabActive = useTabActive();
+  const spin = useOrbit(reduced || !tabActive);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
   // Re-render each second while background turns run, so their elapsed time moves.
@@ -210,41 +244,32 @@ export function CoreConstellation({
   );
 
   const narrow = box.w > 0 && box.w < 640;
-  // Emblem radius by RAM + VRAM, on a square-root scale (area follows memory).
-  const emMin = narrow ? 15 : 22;
-  const emMax = narrow ? 30 : 46;
+  // Emblem radius in proportion to RAM + VRAM, so big machines look big.
+  const emMin = narrow ? 11 : 14;
+  const emMax = narrow ? 34 : 52;
   const em = emMax; // the largest, for keeping everything on stage
   const plateW = narrow ? 112 : 152;
-  const plateH = narrow ? 52 : 74;
+  const plateH = narrow ? 44 : 56; // without chips; chips may overhang
   const nodes = topo?.nodes ?? [];
-  const coreSize = Math.round(Math.max(140, Math.min(260, box.w * 0.28, box.h * 0.4)));
-  const coreR = coreSize * 0.41; // the core's bezel: JarvisCore draws its sphere at 0.4 × size
-  // With 3 machines or fewer none sit below the core, so it moves down to give the
-  // conduits above it room; with more, some fan below and it stays near the middle.
-  const anyBelow = nodes.length > 3;
-  const cx = box.w / 2;
-  const cy = box.h * (anyBelow ? 0.5 : 0.62);
-  // Far enough out to clear the core, close enough to keep each plate on stage.
-  const clamp = (lo: number, v: number, hi: number) => Math.max(lo, Math.min(v, hi));
-  // On a narrow stage plates hang under (or over) their emblem instead of beside it,
-  // so the machines can spread wider.
-  const rx = clamp(
-    coreR + em + 60,
-    coreSize * 1.5,
-    narrow ? box.w / 2 - Math.max(em, plateW / 2) - 8 : box.w / 2 - em - plateW - 14,
+  // Small enough that a machine above or below it, plate and all, still fits.
+  const coreSize = Math.round(
+    Math.max(120, Math.min(260, box.w * 0.28, box.h * 0.4, (box.h / 2 - 2 * em - 40 - 14 - plateH) / 0.41)),
   );
-  // The top machine's plate sits above its emblem, so leave its whole height free;
-  // machines below the core (at most ±135°) reach 0.71 × ry down.
-  const topRoom = cy - em - 8 - plateH - 6;
-  const bottomRoom = anyBelow ? (box.h - cy - em - plateH / 2 - 8) / 0.71 : Infinity;
-  const ry = clamp(coreR + em + 50, coreSize * 1.25, Math.min(topRoom, bottomRoom));
+  const coreR = coreSize * 0.41; // the core's bezel: JarvisCore draws its sphere at 0.4 × size
+  const cx = box.w / 2;
+  const cy = box.h / 2;
+  // Machines orbit the whole way round, so leave room for a plate beside the
+  // emblem at the sides and above or below it at the top and bottom.
+  const clamp = (lo: number, v: number, hi: number) => Math.max(lo, Math.min(v, hi));
+  const rx = clamp(coreR + em + 50, coreSize * 1.5, box.w / 2 - em - 8 - plateW - 6);
+  const ry = clamp(coreR + em + 40, coreSize * 1.25, box.h / 2 - em - 8 - plateH - 6);
 
   const placed: Placed[] = useMemo(() => {
-    const angles = anglesFor(nodes.length);
+    const angles = anglesFor(nodes.length, spin);
     const maxMem = Math.max(0, ...nodes.map(machineMemory));
     return nodes.map((node, i) => {
       const mem = machineMemory(node);
-      const r = maxMem > 0 ? emMin + (emMax - emMin) * Math.sqrt(mem / maxMem) : (emMin + emMax) / 2;
+      const r = maxMem > 0 ? emMin + (emMax - emMin) * (mem / maxMem) : (emMin + emMax) / 2;
       const a = (angles[i] * Math.PI) / 180;
       const p = { x: cx + rx * Math.sin(a), y: cy - ry * Math.cos(a) };
       const len = Math.hypot(p.x - cx, p.y - cy) || 1;
@@ -260,7 +285,7 @@ export function CoreConstellation({
       const c = { x: (rim.x + end.x) / 2 + n.x * bow, y: (rim.y + end.y) / 2 + n.y * bow };
       return { node, r, mem, p, u, n, deep, rim, end, c };
     });
-  }, [nodes, cx, cy, rx, ry, coreSize, coreR, emMin, emMax]);
+  }, [nodes, spin, cx, cy, rx, ry, coreSize, coreR, emMin, emMax]);
 
   const coreColor = STATE_COLOR[coreState];
   const jarvisBusy =
@@ -408,10 +433,7 @@ export function CoreConstellation({
         // Beside his conduit, a little nearer the core than the emblem, off the line along its normal.
         const pt = qAt(rim, c, end, 0.45);
         const gap = 16;
-        const side = Math.abs(n.x) >= Math.abs(n.y);
-        const transform = side
-          ? `translate(${n.x >= 0 ? "0" : "-100%"}, -50%)`
-          : `translate(-50%, ${n.y >= 0 ? "0" : "-100%"})`;
+        const transform = hangFrom(n);
         const tps = traffic?.nodes[node.id]?.recent?.last_tps;
         return (
           <div
@@ -443,14 +465,8 @@ export function CoreConstellation({
         const live = machineLive(node, traffic);
         const state = !node.up ? "down" : live ? "live" : list.length || jarvisCard ? "busy" : "idle";
         // The plate goes on the far side of the emblem from the core, so it never covers a conduit.
-        const horiz = !narrow && Math.abs(u.x) >= Math.abs(u.y);
-        const plateTransform = horiz
-          ? `translate(${u.x >= 0 ? "0" : "-100%"}, -50%)`
-          : `translate(-50%, ${u.y >= -0.3 ? "0" : "-100%"})`;
-        // Vertical plates start just past the emblem's edge, straight above or below it.
-        const plateAt = horiz
-          ? { x: p.x + u.x * (r + 8), y: p.y + u.y * (r + 8) }
-          : { x: p.x, y: p.y + (u.y >= -0.3 ? r + 6 : -(r + 6)) };
+        const plateTransform = hangFrom(u);
+        const plateAt = { x: p.x + u.x * (r + 8), y: p.y + u.y * (r + 8) };
         const open = () => onOpenMachine?.(node.key);
         return (
           <div key={node.id} className="machine-node">
