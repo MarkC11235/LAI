@@ -789,24 +789,45 @@ export function SwapSystemsView({
               className="btn primary sm"
               disabled={snapBusy}
               onClick={() => {
+                const copyText = async (text: string) => {
+                  try {
+                    if (navigator.clipboard?.writeText) {
+                      await navigator.clipboard.writeText(text);
+                      return;
+                    }
+                  } catch {
+                    // Fall through to execCommand when clipboard permission is denied
+                    // (e.g. after an async fetch drops user activation).
+                  }
+                  const ta = document.createElement("textarea");
+                  ta.value = text;
+                  ta.style.position = "fixed";
+                  ta.style.opacity = "0";
+                  document.body.appendChild(ta);
+                  ta.select();
+                  const ok = document.execCommand("copy");
+                  ta.remove();
+                  if (!ok) {
+                    throw new Error("Copy blocked by browser — logs are shown below to select manually.");
+                  }
+                };
+                if (snapText !== null) {
+                  setSnapError(null);
+                  void copyText(snapText)
+                    .then(() => {
+                      setSnapCopied(true);
+                      window.setTimeout(() => setSnapCopied(false), 2000);
+                    })
+                    .catch((err) => setSnapError(err instanceof Error ? err.message : "Copy failed"));
+                  return;
+                }
                 setSnapBusy(true);
                 setSnapError(null);
                 void api
                   .getLogsSnapshot(logSource, 160)
                   .then(async (res) => {
                     setSnapText(res.text);
-                    if (navigator.clipboard?.writeText) {
-                      await navigator.clipboard.writeText(res.text);
-                    } else {
-                      const ta = document.createElement("textarea");
-                      ta.value = res.text;
-                      ta.style.position = "fixed";
-                      ta.style.opacity = "0";
-                      document.body.appendChild(ta);
-                      ta.select();
-                      document.execCommand("copy");
-                      ta.remove();
-                    }
+                    await copyText(res.text);
                     setSnapCopied(true);
                     window.setTimeout(() => setSnapCopied(false), 2000);
                   })
