@@ -263,27 +263,31 @@ export function CoreConstellation({
 
   const narrow = box.w > 0 && box.w < 640;
   // Emblem radius in proportion to RAM + VRAM, so big machines look big.
-  const emMin = narrow ? 11 : 14;
-  const emMax = narrow ? 34 : 52;
+  const emMin = narrow ? 9 : 14;
+  // On a phone the biggest emblem shrinks until the smallest core, the ring and
+  // the names under it fit the stage.
+  const emMax = narrow
+    ? Math.round(Math.max(14, Math.min(28, (box.h / 2 - 105) / 2, box.w / 2 - 119)))
+    : 52;
   const em = emMax; // the largest, for keeping everything on stage
-  const plateW = narrow ? 112 : 152;
-  const plateH = narrow ? 44 : 56; // without chips; chips may overhang
+  // Wide: name, models and chips hang off the emblem away from the core. Narrow
+  // (phones): just the name and one line, always under the emblem.
+  const plateW = narrow ? 96 : 152;
+  const plateH = narrow ? 30 : 56; // without chips; chips may overhang
+  const gap = narrow ? 24 : 40; // core rim to the nearest emblem
   const nodes = topo?.nodes ?? [];
-  // Small enough that a machine above or below it, plate and all, still fits.
-  const coreSize = Math.round(
-    Math.max(120, Math.min(260, box.w * 0.28, box.h * 0.4, (box.h / 2 - 2 * em - 40 - 14 - plateH) / 0.41)),
-  );
-  const coreR = coreSize * 0.41; // the core's bezel: JarvisCore draws its sphere at 0.4 × size
   const cx = box.w / 2;
   const cy = box.h / 2;
-  // A circular orbit, so the whole ring turns as one layer. Leave room for a
-  // plate beside the emblem at the sides and above or below it at the top and bottom.
+  // A circular orbit, so the whole ring turns as one layer. Its widest radius
+  // keeps every emblem and plate on stage wherever it is on the ring.
+  const maxR = narrow
+    ? Math.min(box.w / 2 - Math.max(em, plateW / 2) - 6, box.h / 2 - em - 4 - plateH - 6)
+    : Math.min(box.w / 2 - em - 8 - plateW - 6, box.h / 2 - em - 8 - plateH - 6);
+  // The core shrinks if it must, so the ring still clears it.
+  const coreSize = Math.round(Math.max(100, Math.min(260, box.w * 0.28, box.h * 0.4, (maxR - em - gap) / 0.41)));
+  const coreR = coreSize * 0.41; // the core's bezel: JarvisCore draws its sphere at 0.4 × size
   const clamp = (lo: number, v: number, hi: number) => Math.max(lo, Math.min(v, hi));
-  const orbitR = clamp(
-    coreR + em + 40,
-    coreSize * 1.35,
-    Math.min(box.w / 2 - em - 8 - plateW - 6, box.h / 2 - em - 8 - plateH - 6),
-  );
+  const orbitR = clamp(coreR + em + gap, coreSize * 1.35, maxR);
 
   const placed: Placed[] = useMemo(() => {
     const angles = anglesFor(nodes.length);
@@ -327,7 +331,10 @@ export function CoreConstellation({
     const off = `translate(${(sx * gap).toFixed(2)}px, ${(sy * gap).toFixed(2)}px)`;
     return `${at(anchor.x, anchor.y)} rotate(${(-deg).toFixed(3)}deg) ${off} ${hangFrom({ x: sx, y: sy })}`;
   };
-  const plateTransform = (pl: Placed, deg: number) => upright(pl.p, pl.u, pl.r + 8, deg);
+  const plateTransform = (pl: Placed, deg: number) =>
+    narrow
+      ? `${at(pl.p.x, pl.p.y)} rotate(${(-deg).toFixed(3)}deg) translate(-50%, ${(pl.r + 4).toFixed(1)}px)`
+      : upright(pl.p, pl.u, pl.r + 8, deg);
   const labelTransform = (pl: Placed, deg: number) => upright(qAt(pl.rim, pl.c, pl.end, 0.45), pl.n, 16, deg);
   const angle = useOrbit(reduced || !tabActive, (deg) => {
     const ring = `rotate(${deg.toFixed(3)}deg)`;
@@ -354,7 +361,11 @@ export function CoreConstellation({
   const hasJarvisLink = placed.some(({ node }) => node.cards.some((card) => card.jarvis));
 
   return (
-    <div className="constellation" ref={stageRef} style={{ ["--core-color" as string]: coreColor }}>
+    <div
+      className={`constellation ${narrow ? "narrow" : ""}`}
+      ref={stageRef}
+      style={{ ["--core-color" as string]: coreColor, ["--cx" as string]: `${cx}px`, ["--cy" as string]: `${cy}px` }}
+    >
       <div className="constellation-core" style={{ left: cx, top: cy }}>
         {box.w > 0 && (
           <JarvisCore
@@ -372,6 +383,8 @@ export function CoreConstellation({
       {/* Above the core and blended as light, so the conduits show running into it. */}
       {box.w > 0 && (
         <svg
+          // Remounted once machines arrive, so the draw-in plays with them.
+          key={placed.length ? "ready" : "empty"}
           className="constellation-links"
           ref={linksRef}
           style={ringStyle}
@@ -541,7 +554,12 @@ export function CoreConstellation({
                 else emblemEls.current.delete(node.id);
               }}
               className={`machine-emblem state-${state} ${jarvisCard ? "jarvis" : ""}`}
-              style={{ width: r * 2, height: r * 2, transform: emblemTransform(pl, deg) }}
+              style={{
+                width: r * 2,
+                height: r * 2,
+                transform: emblemTransform(pl, deg),
+                ["--i" as string]: placed.indexOf(pl),
+              }}
               onClick={() => onOpenMachine?.(node.key)}
               title={`${node.label} · ${node.role}\n${mem ? `${Math.round(mem)} GB RAM + VRAM\n` : ""}Open in Systems`}
               aria-label={`${node.label}: open in Systems`}
@@ -566,7 +584,7 @@ export function CoreConstellation({
                   else plateEls.current.delete(node.id);
                 }}
                 className={`machine-plate ${node.up ? "" : "offline"} ${jarvisCard ? "jarvis" : ""}`}
-                style={{ maxWidth: plateW, transform: plateTransform(pl, deg) }}
+                style={{ maxWidth: plateW, transform: plateTransform(pl, deg), ["--i" as string]: placed.indexOf(pl) }}
                 onClick={open}
               >
                 <div className="machine-plate-head">
@@ -580,12 +598,14 @@ export function CoreConstellation({
                 <div className="machine-plate-sub">
                   {!node.up
                     ? "offline"
-                    : node.cards
+                    : narrow && list.length > 0
+                      ? `${list.length} agent${list.length === 1 ? "" : "s"}`
+                      : node.cards
                         .filter((card) => card.model_id)
                         .map((card) => shortModel(card.model_id))
                         .join(" · ") || (live ? "generating" : "idle")}
                 </div>
-                {list.length > 0 && (
+                {!narrow && list.length > 0 && (
                   <div className="machine-plate-chips">
                     {list.slice(0, MAX_CHIPS).map((a) => (
                       <button

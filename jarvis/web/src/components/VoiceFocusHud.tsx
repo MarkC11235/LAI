@@ -1,6 +1,6 @@
 import type { CoordinatorTurn } from "../types";
 import { useEffect, useMemo, useRef, useState, type PointerEventHandler } from "react";
-import { Check, MessageSquare, Mic, MicOff, PanelRightClose, Plus, ShieldCheck, ShieldOff, X } from "lucide-react";
+import { Check, ChevronDown, MessageSquare, Mic, MicOff, PanelRightClose, Plus, ShieldCheck, ShieldOff, X } from "lucide-react";
 import { CoreConstellation } from "./CoreConstellation";
 import { renderSafeMarkdown } from "../utils/markdown";
 import { ToolHoloCard } from "./ToolCards";
@@ -237,7 +237,9 @@ export function VoiceFocusHud({
             title="Hide the conversation"
             aria-label="Hide the conversation"
           >
-            <PanelRightClose size={13} />
+            {/* A side panel on wide screens, a bottom sheet on phones. */}
+            <PanelRightClose size={13} className="feed-close-side" />
+            <ChevronDown size={15} className="feed-close-sheet" />
           </button>
           {recentVoiceMessages.length === 0 && !isStreaming && (
             <div style={{ color: "var(--text-dim)", fontSize: 13, margin: "auto", padding: 16 }}>

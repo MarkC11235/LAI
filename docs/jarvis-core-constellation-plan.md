@@ -1,6 +1,6 @@
 # J.A.R.V.I.S. core constellation plan
 
-Status: Phases 1–2 done (2026-12-19); Phase 3 planned. Conversation panel opens by default (decided). Frontend only (`jarvis/web/`), on
+Status: Phases 1–3 done (2026-12-19). Conversation panel opens by default (decided). Frontend only (`jarvis/web/`), on
 the `jarvis-core` worktree branch. Follows
 [jarvis-ui-refresh-plan.md](jarvis-ui-refresh-plan.md).
 
@@ -94,6 +94,11 @@ show the agents. The beacons stay in the small core on the empty chat screen.
    sheet. Links draw in when the HUD opens. `prefers-reduced-motion` turns
    pulses and particles into static colour, and animation pauses when the page
    is hidden.
+
+As built, after review: links are conduits that run into the core (his to its
+heart); machines are emblems sized by RAM + VRAM, evenly spaced on a circular
+orbit that turns slowly (the layers are rotated, not re-rendered); names hang
+off the emblem away from the core, or sit under it on phones.
 
 Each phase is one commit; `tsc -b` and `vite build` pass; looked at on desktop
 and phone widths.
