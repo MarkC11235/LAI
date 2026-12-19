@@ -1,0 +1,160 @@
+# Plan: dedicated roles for mark-HP and mark-Victus
+
+Status: **plan only, nothing implemented** (written 2026-12-19). Both peers
+showed `down` in `lai ls` from aibox-lai when this was written. The container
+can't reach the tailnet, so that doesn't prove the machines were off.
+
+## Why change what the peers do
+
+Today the peers are overflow coding workers. The mission scheduler tries
+SYCL1, then VICTUS, then HP (`jarvis/server/missions.py`). When a dual-card
+model is loaded, it sends automatic agents to the peers first
+(`avoid_local_gpu`). As swarm workers they add little:
+
+| | Decode per stream | Prefill, long agent prompt |
+|---|---|---|
+| Mistral 5 Nano, dual B70, 16 sessions | ~30 t/s (~490 t/s total) | B70 class |
+| Qwen4-35B on one B70 (`qwen4-35b-c1`) | 78 t/s | ~2,000 t/s at 32K |
+| `victus/qwen4-35b` | 30 t/s | 556 t/s at 20K |
+| `hp/qwen4-35b` (2-bit) | 38 t/s | 787 t/s at 20K |
+
+(docs/findings.md: "Remote CUDA peer nodes" and "First proxied chat
+benchmarks"; the Nano row is its registry description, not a findings row.)
+
+Two peers add about 12% to the swarm's total decode. On a 30K-token agent
+turn they wait 40–55 s for the first token. They're more useful taking work
+off the desktop that competes with the swarm:
+
+- **SYCL0 holds a 29 GB model just for session titles:**
+  `small_model="qwen4-35b-c0"` in `models.py`.
+- **The desktop CPU does voice:** Speaches (Whisper + Kokoro, 8 threads) and
+  Chatterbox TTS run on it.
+- **Desktop RAM is tight:** GLM was deferred on 2026-12-18 with swap full.
+  Agents' tests and builds compete for the same CPU and RAM.
+
+## Target roles
+
+| Node | Role | Why this node |
+|---|---|---|
+| **mark-HP** (RTX 2060S 8 GB, 14 GiB RAM, 5700G, desktop) | Always-loaded helper LLM. Optionally STT too, if the VRAM budget allows | Always on and wired. 8 GB holds a 9B (5.2 GB) with room left over |
+| **mark-Victus** (RTX 4050 6 GB, 30 GiB RAM, 6 cores, laptop) | Voice (STT + TTS on CUDA), then the test and build runner | 30 GiB RAM suits builds and Playwright. Voice models fit in 6 GB; a 9B helper and voice together don't (5.2 + ~1.5 GB > 5.6 GB usable) |
+
+This swaps the first suggestion in chat (helper on Victus). Victus can't hold
+the helper and voice together, and HP's RAM is too small for test runs.
+
+Both nodes leave the automatic worker pool except as a last resort (Phase 4).
+
+## Phase 0: preconditions
+
+1. Both peers up, and `lai smoke` passing on each node itself (compute-nodes
+   plan, Part A).
+2. Find out whether Victus is on Wi-Fi or wired. That affects voice latency
+   and the cost of moving worktrees around.
+3. Baseline on the desktop, recorded in `docs/findings.md`:
+   - How long a session-title request takes on `qwen4-35b-c0`, and how often
+     SYCL0 swaps between `qwen4-35b-c0` and `nanbeige43-3b-c0`.
+   - Speaches STT latency at `distil-medium.en` int8 (config claims ~0.4 s)
+     and Chatterbox time to first audio.
+   - CPU and RAM peak while a mission's review checks run
+     (`worktree_check_commands`). This decides whether Phase 3 is worth it.
+
+## Phase 1: helper LLM on HP
+
+**Goal:** short, latency-sensitive calls go to a model that is always loaded
+and never competes with the swarm.
+
+1. **Registry (`hosts/mark-HP.py`).** Add a helper entry that shares
+   `qwen35-9b`'s weights, with thinking off, e.g. id `qwen35-9b-fast`:
+   - `request_params={"chat_template_kwargs": {"enable_thinking": False}}`.
+     Check the template key against the GGUF's chat template first.
+   - Keep it loaded with a long `ttl`. A ttl means never-unload only if
+     llama-swap accepts that value: check before relying on it.
+   - Keep the existing `qwen35-9b` routing key unchanged. The new id is an
+     addition.
+2. **Measure on HP:** first token and total time for a title-sized and a
+   debrief-sized prompt, direct and through the main proxy. Record them in
+   findings.
+3. **opencode `small_model`.** Choose one of:
+   - **a)** `small_model="hp/qwen35-9b-fast"`. `lai check` already warns
+     (`client_defaults_enabled`): if HP is off, opencode can't start a session.
+   - **b)** A local small model instead: `nanbeige43-3b-c0` (9 GB on SYCL0).
+     This frees most of SYCL0 without depending on HP. It shares SYCL0's
+     co-residency set with `qwen4-35b-c0`, so check what else expects c0 to be
+     loaded.
+   - Recommendation: try **b** first, since it needs no peer. Use **a** only if
+     the 3B's titles are poor.
+4. **J.A.R.V.I.S. helper setting.** Add a `helper_model` user setting
+   (default empty = today's behaviour) in `jarvis/server/config.py`. In
+   `watcher._summarize_with_warm_model`, use the helper when its peer is
+   online, else keep the current warm-default-model path. Then check other
+   short calls (thread titles in `chat.py`, mission triage) and move the ones
+   that fit.
+5. **Tests:** unit tests for the fallback order (helper online, helper
+   offline, neither). Finish with `pytest && ruff check .`
+
+## Phase 2: voice on Victus
+
+**Goal:** faster STT/TTS, a bigger Whisper if it's free, and 8 CPU threads back
+on the desktop.
+
+1. On Victus, run Speaches' CUDA image bound to `127.0.0.1`. Publish it with
+   `tailscale serve` on its own HTTPS port (never `funnel`, same rule as
+   llama-swap). Preload the same models first, to compare like with like.
+2. Measure STT latency and TTS time to first audio against the Phase 0
+   baseline, then try `large-v3-turbo` or a larger English Whisper. Record
+   VRAM.
+3. J.A.R.V.I.S. already reads `LAI_SPEACHES_URL` and `LAI_CHATTERBOX_URL`
+   (`config.py`). Pointing them at Victus works, but loses voice whenever the
+   laptop sleeps. Add a health probe with fallback to the local container.
+   Keep the local Speaches container as the fallback; don't remove it.
+4. Chatterbox: the current image is ONNX CPU. Moving it needs a CUDA build.
+   Do it only if Phase 2.2 shows TTS is the slow part.
+5. Docs: `docs/remote-access.md` ports table, `docs/operations.md` voice
+   section.
+
+## Phase 3: test and build runner on Victus (design spike first)
+
+**Goal:** move agents' review checks off the desktop. Do this only if Phase 0
+shows the checks compete with the swarm.
+
+- **Shape:** the reviewer ships the worktree (rsync or `git bundle` over
+  Tailscale SSH) to Victus. It runs the project's check commands in a
+  throwaway container and returns the exit codes and output. The existing
+  `worktree_check_commands` keep defining what runs.
+- **Security:** agents write code that this would execute on Victus. Use a
+  container with no network by default and no host secrets, as a dedicated
+  user. Decide this before writing code.
+- **Fallback:** run the check locally as today when Victus is unreachable.
+- **Deliverable of the spike:** a short design note plus a measured
+  round-trip overhead for one real project, then a go/no-go.
+
+## Phase 4: scheduler changes
+
+1. Add a setting that removes a target from automatic scheduling, e.g.
+   `agent_targets_mode: {"HP": "off", "VICTUS": "overflow"}`. Here
+   "overflow" means only `low` complexity tasks, and only when no local
+   target is idle. `target_tiers` already exists for tier overrides; this is
+   separate.
+2. **Watch out:** with a dual-card model loaded (Flash-Next, Mistral 5 Nano),
+   `avoid_local_gpu` currently makes the peers the *only* automatic workers
+   besides J.A.R.V.I.S.'s own model. Turning them off means those tasks queue
+   instead. Decide whether that's acceptable, or whether the dual-card swarm
+   engine should take them (its 16 sessions are the better worker anyway).
+3. Tests for `select_target_for_task` with each mode, with and without
+   `avoid_local_gpu`.
+
+## Deferred
+
+- **Embeddings / reranker** on a peer for Local Deep Research and future code
+  search or swarm memory. Little uses this yet.
+- **Reviewer from a different model family** on a peer.
+- **Faster coding-worker engines** (Strata CUDA, larger `-ub`) only matter if
+  the peers stay coding workers. See the chat notes in `TODO.md`.
+
+## Done when
+
+- Each phase's measurements are in `docs/findings.md`, with before and after.
+- SYCL0 is free for swarm sessions most of the time (Phase 1).
+- Voice and debriefs keep working when a peer is off (fallbacks tested).
+- `pytest && ruff check .` pass. Schema fields are documented in
+  `lai/schema.py`, and commands in `docs/operations.md`.
