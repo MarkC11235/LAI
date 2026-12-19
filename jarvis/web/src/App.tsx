@@ -620,17 +620,17 @@ export function App() {
     });
   }, []);
 
+  // No state setters inside another setter's updater: StrictMode runs updaters twice,
+  // which toggled the HUD open and shut again on the Comms tab.
   const toggleVoiceHud = useCallback(() => {
     setMobileThreadsOpen(false);
-    setActiveTab((tab) => {
-      if (tab !== "jarvis") {
-        setVoiceFocus(true);
-        return "jarvis";
-      }
+    if (activeTab !== "jarvis") {
+      setActiveTab("jarvis");
+      setVoiceFocus(true);
+    } else {
       setVoiceFocus((v) => !v);
-      return tab;
-    });
-  }, []);
+    }
+  }, [activeTab]);
 
   // Global keyboard shortcuts (Ctrl+K, Alt+V, Alt+P, Esc, Ctrl+1..6)
   useEffect(() => {
