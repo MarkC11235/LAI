@@ -60,7 +60,19 @@
   z-index: 1;
   line-height: 0;
 }
+/* The emblems turn with the conduits as one layer (see the orbit in CoreConstellation). */
+.constellation-emblems {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  will-change: transform;
+}
+.constellation-emblems .machine-emblem {
+  pointer-events: auto;
+}
 .constellation-links {
+  will-change: transform;
   position: absolute;
   inset: 0;
   z-index: 2;
@@ -407,18 +419,18 @@
     0 0 10px rgba(2, 6, 10, 0.85);
 }
 /* Text leans toward its emblem: right-aligned on the left of it, centred above or below. */
-.machine-plate.align-end {
+.machine-plate[data-align="end"] {
   align-items: flex-end;
   text-align: right;
 }
-.machine-plate.align-center {
+.machine-plate[data-align="center"] {
   align-items: center;
   text-align: center;
 }
-.machine-plate.align-end .machine-plate-chips {
+.machine-plate[data-align="end"] .machine-plate-chips {
   justify-content: flex-end;
 }
-.machine-plate.align-center .machine-plate-chips {
+.machine-plate[data-align="center"] .machine-plate-chips {
   justify-content: center;
 }
 .machine-plate:hover .machine-plate-name {

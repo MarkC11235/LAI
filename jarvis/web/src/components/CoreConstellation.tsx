@@ -80,9 +80,19 @@ interface Placed {
 /** Seconds for the machines to orbit the core once. */
 const ORBIT_SECONDS = 150;
 
-/** n machines evenly round the core, the whole ring turned by spin degrees. */
-function anglesFor(n: number, spin: number): number[] {
-  return Array.from({ length: n }, (_, i) => spin + (360 * i) / n);
+/** n machines evenly round the core, the first at the top. */
+function anglesFor(n: number): number[] {
+  return Array.from({ length: n }, (_, i) => (360 * i) / n);
+}
+
+/** p turned deg degrees clockwise about c. */
+function turn(p: Pt, c: Pt, deg: number): Pt {
+  const a = (deg * Math.PI) / 180;
+  const cos = Math.cos(a);
+  const sin = Math.sin(a);
+  const dx = p.x - c.x;
+  const dy = p.y - c.y;
+  return { x: c.x + dx * cos - dy * sin, y: c.y + dx * sin + dy * cos };
 }
 
 /**
@@ -102,25 +112,30 @@ function at(x: number, y: number): string {
   return `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`;
 }
 
-/** The orbit angle in degrees, advancing slowly; frozen when hidden or when motion is reduced. */
-function useOrbit(paused: boolean): number {
-  const [spin, setSpin] = useState(0);
+/**
+ * Runs the orbit outside React: each frame advances the angle and calls apply,
+ * which only writes transforms, so nothing re-renders or repaints the conduits.
+ */
+function useOrbit(paused: boolean, apply: (deg: number) => void): React.MutableRefObject<number> {
+  const angle = useRef(0);
+  const applyRef = useRef(apply);
+  applyRef.current = apply;
   useEffect(() => {
     if (paused) return;
     let raf = 0;
     let last = performance.now();
     const step = (now: number) => {
       raf = requestAnimationFrame(step);
-      const dt = Math.min(0.2, (now - last) / 1000);
+      const dt = Math.min(0.1, (now - last) / 1000);
       last = now;
       if (document.hidden) return;
-      // Every frame: at this speed anything less shows as stepping.
-      setSpin((v) => (v + (360 * dt) / ORBIT_SECONDS) % 360);
+      angle.current = (angle.current + (360 * dt) / ORBIT_SECONDS) % 360;
+      applyRef.current(angle.current);
     };
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
   }, [paused]);
-  return spin;
+  return angle;
 }
 
 function shortModel(id: string | null | undefined): string {
@@ -221,7 +236,6 @@ export function CoreConstellation({
   const traffic = useTopologyTraffic();
   const reduced = useReducedMotion();
   const tabActive = useTabActive();
-  const spin = useOrbit(reduced || !tabActive);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [box, setBox] = useState({ w: 0, h: 0 });
   // Re-render each second while background turns run, so their elapsed time moves.
@@ -262,20 +276,23 @@ export function CoreConstellation({
   const coreR = coreSize * 0.41; // the core's bezel: JarvisCore draws its sphere at 0.4 × size
   const cx = box.w / 2;
   const cy = box.h / 2;
-  // Machines orbit the whole way round, so leave room for a plate beside the
-  // emblem at the sides and above or below it at the top and bottom.
+  // A circular orbit, so the whole ring turns as one layer. Leave room for a
+  // plate beside the emblem at the sides and above or below it at the top and bottom.
   const clamp = (lo: number, v: number, hi: number) => Math.max(lo, Math.min(v, hi));
-  const rx = clamp(coreR + em + 50, coreSize * 1.5, box.w / 2 - em - 8 - plateW - 6);
-  const ry = clamp(coreR + em + 40, coreSize * 1.25, box.h / 2 - em - 8 - plateH - 6);
+  const orbitR = clamp(
+    coreR + em + 40,
+    coreSize * 1.35,
+    Math.min(box.w / 2 - em - 8 - plateW - 6, box.h / 2 - em - 8 - plateH - 6),
+  );
 
   const placed: Placed[] = useMemo(() => {
-    const angles = anglesFor(nodes.length, spin);
+    const angles = anglesFor(nodes.length);
     const maxMem = Math.max(0, ...nodes.map(machineMemory));
     return nodes.map((node, i) => {
       const mem = machineMemory(node);
       const r = maxMem > 0 ? emMin + (emMax - emMin) * (mem / maxMem) : (emMin + emMax) / 2;
       const a = (angles[i] * Math.PI) / 180;
-      const p = { x: cx + rx * Math.sin(a), y: cy - ry * Math.cos(a) };
+      const p = { x: cx + orbitR * Math.sin(a), y: cy - orbitR * Math.cos(a) };
       const len = Math.hypot(p.x - cx, p.y - cy) || 1;
       const u = { x: (p.x - cx) / len, y: (p.y - cy) / len };
       const n = { x: -u.y, y: u.x };
@@ -289,7 +306,54 @@ export function CoreConstellation({
       const c = { x: (rim.x + end.x) / 2 + n.x * bow, y: (rim.y + end.y) / 2 + n.y * bow };
       return { node, r, mem, p, u, n, deep, rim, end, c };
     });
-  }, [nodes, spin, cx, cy, rx, ry, coreSize, coreR, emMin, emMax]);
+  }, [nodes, cx, cy, orbitR, coreSize, coreR, emMin, emMax]);
+
+  // The orbit turns the conduit layer and the emblem layer about the core, and
+  // moves the upright text (names, his label) to follow; React lays out angle 0.
+  const linksRef = useRef<SVGSVGElement | null>(null);
+  const emblemsRef = useRef<HTMLDivElement | null>(null);
+  const emblemEls = useRef(new Map<string, HTMLElement>());
+  const plateEls = useRef(new Map<string, HTMLElement>());
+  const labelEl = useRef<HTMLDivElement | null>(null);
+  const centre = { x: cx, y: cy };
+  const emblemTransform = (pl: Placed, deg: number) => `${at(pl.p.x, pl.p.y)} translate(-50%, -50%) rotate(${(-deg).toFixed(3)}deg)`;
+  const plateStyle = (pl: Placed, deg: number) => {
+    const p = turn(pl.p, centre, deg);
+    const u = turn({ x: cx + pl.u.x, y: cy + pl.u.y }, centre, deg);
+    const ux = u.x - cx;
+    const uy = u.y - cy;
+    return {
+      transform: `${at(p.x + ux * (pl.r + 8), p.y + uy * (pl.r + 8))} ${hangFrom({ x: ux, y: uy })}`,
+      align: ux < -0.4 ? "end" : ux > 0.4 ? "start" : "center",
+    };
+  };
+  const labelTransform = (pl: Placed, deg: number) => {
+    const gap = 16;
+    const q = qAt(pl.rim, pl.c, pl.end, 0.45);
+    const pt = turn({ x: q.x + pl.n.x * gap, y: q.y + pl.n.y * gap }, centre, deg);
+    const n = turn({ x: cx + pl.n.x, y: cy + pl.n.y }, centre, deg);
+    return `${at(pt.x, pt.y)} ${hangFrom({ x: n.x - cx, y: n.y - cy })}`;
+  };
+  const angle = useOrbit(reduced || !tabActive, (deg) => {
+    const ring = `rotate(${deg.toFixed(3)}deg)`;
+    if (linksRef.current) linksRef.current.style.transform = ring;
+    if (emblemsRef.current) emblemsRef.current.style.transform = ring;
+    for (const pl of placed) {
+      const em = emblemEls.current.get(pl.node.id);
+      if (em) em.style.transform = emblemTransform(pl, deg);
+      const plate = plateEls.current.get(pl.node.id);
+      if (plate) {
+        const st = plateStyle(pl, deg);
+        plate.style.transform = st.transform;
+        if (plate.dataset.align !== st.align) plate.dataset.align = st.align;
+      }
+      if (labelEl.current && pl.node.cards.some((card) => card.jarvis)) {
+        labelEl.current.style.transform = labelTransform(pl, deg);
+      }
+    }
+  });
+  const deg = angle.current;
+  const ringStyle = { transform: `rotate(${deg.toFixed(3)}deg)`, transformOrigin: `${cx}px ${cy}px` };
 
   const coreColor = STATE_COLOR[coreState];
   const jarvisBusy =
@@ -316,7 +380,14 @@ export function CoreConstellation({
 
       {/* Above the core and blended as light, so the conduits show running into it. */}
       {box.w > 0 && (
-        <svg className="constellation-links" width={box.w} height={box.h} aria-hidden="true">
+        <svg
+          className="constellation-links"
+          ref={linksRef}
+          style={ringStyle}
+          width={box.w}
+          height={box.h}
+          aria-hidden="true"
+        >
           <defs>
             {/* Inside the core, conduits dim toward the centre, as if seen through the sphere. */}
             <radialGradient id="cc-fade" cx={cx} cy={cy} r={coreR * 1.05} gradientUnits="userSpaceOnUse">
@@ -432,18 +503,17 @@ export function CoreConstellation({
         </svg>
       )}
 
-      {placed.map(({ node, rim, c, end, n }) => {
+      {placed.map((pl) => {
+        const { node } = pl;
         if (!node.cards.some((card) => card.jarvis)) return null;
         // Beside his conduit, a little nearer the core than the emblem, off the line along its normal.
-        const pt = qAt(rim, c, end, 0.45);
-        const gap = 16;
-        const transform = hangFrom(n);
         const tps = traffic?.nodes[node.id]?.recent?.last_tps;
         return (
           <div
             key={`label:${node.id}`}
             className="constellation-jarvis-label"
-            style={{ transform: `${at(pt.x + n.x * gap, pt.y + n.y * gap)} ${transform}` }}
+            ref={labelEl}
+            style={{ transform: labelTransform(pl, deg) }}
           >
             <div className="constellation-jarvis-label-main">
               J.A.R.V.I.S. · {shortModel(jarvisModel)}
@@ -463,32 +533,51 @@ export function CoreConstellation({
         );
       })}
 
-      {placed.map(({ node, p, u, r, mem }) => {
-        const jarvisCard = node.cards.find((card) => card.jarvis);
-        const list = agents.get(node.id) ?? [];
-        const live = machineLive(node, traffic);
-        const state = !node.up ? "down" : live ? "live" : list.length || jarvisCard ? "busy" : "idle";
-        // The plate goes on the far side of the emblem from the core, so it never covers a conduit.
-        const plateTransform = hangFrom(u);
-        const plateAt = { x: p.x + u.x * (r + 8), y: p.y + u.y * (r + 8) };
-        const open = () => onOpenMachine?.(node.key);
-        return (
-          <div key={node.id} className="machine-node">
+      <div className="constellation-emblems" ref={emblemsRef} style={ringStyle}>
+        {placed.map((pl) => {
+          const { node, r, mem } = pl;
+          const jarvisCard = node.cards.find((card) => card.jarvis);
+          const list = agents.get(node.id) ?? [];
+          const live = machineLive(node, traffic);
+          const state = !node.up ? "down" : live ? "live" : list.length || jarvisCard ? "busy" : "idle";
+          return (
             <button
               type="button"
+              key={node.id}
+              ref={(el) => {
+                if (el) emblemEls.current.set(node.id, el);
+                else emblemEls.current.delete(node.id);
+              }}
               className={`machine-emblem state-${state} ${jarvisCard ? "jarvis" : ""}`}
-              style={{ width: r * 2, height: r * 2, transform: `${at(p.x, p.y)} translate(-50%, -50%)` }}
-              onClick={open}
+              style={{ width: r * 2, height: r * 2, transform: emblemTransform(pl, deg) }}
+              onClick={() => onOpenMachine?.(node.key)}
               title={`${node.label} · ${node.role}\n${mem ? `${Math.round(mem)} GB RAM + VRAM\n` : ""}Open in Systems`}
               aria-label={`${node.label}: open in Systems`}
             >
               <MachineEmblem cards={node.cards} up={node.up} />
             </button>
+          );
+        })}
+      </div>
+
+      {placed.map((pl) => {
+        const { node } = pl;
+        const jarvisCard = node.cards.find((card) => card.jarvis);
+        const list = agents.get(node.id) ?? [];
+        const live = machineLive(node, traffic);
+        // The plate goes on the far side of the emblem from the core, so it never covers a conduit.
+        const st = plateStyle(pl, deg);
+        const open = () => onOpenMachine?.(node.key);
+        return (
+          <div key={node.id} className="machine-node">
             <div
-              className={`machine-plate ${node.up ? "" : "offline"} ${jarvisCard ? "jarvis" : ""} ${
-                u.x < -0.4 ? "align-end" : u.x > 0.4 ? "" : "align-center"
-              }`}
-              style={{ width: plateW, transform: `${at(plateAt.x, plateAt.y)} ${plateTransform}` }}
+              ref={(el) => {
+                if (el) plateEls.current.set(node.id, el);
+                else plateEls.current.delete(node.id);
+              }}
+              className={`machine-plate ${node.up ? "" : "offline"} ${jarvisCard ? "jarvis" : ""}`}
+              data-align={st.align}
+              style={{ width: plateW, transform: st.transform }}
               onClick={open}
             >
               <div className="machine-plate-head">
