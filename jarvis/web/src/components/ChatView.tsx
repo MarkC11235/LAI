@@ -1,4 +1,4 @@
-import type { CoordinatorTurn, LiveTurnSnapshot } from "../types";
+import type { ChatMetrics, CoordinatorTurn, LiveTurnSnapshot } from "../types";
 import { TurnActivity, TurnTimelineToggle, type TurnPhase } from "./TurnActivity";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "../hooks/useMediaQuery";
@@ -57,6 +57,8 @@ interface ChatViewProps {
   isStreaming: boolean;
   coreState: CoreState;
   statusLine: string;
+  /** The last turn's context use and speed, shown under the composer. */
+  lastMetrics?: Partial<ChatMetrics> | null;
   /** What the current turn is doing (queued, loading, reading, thinking, tool...). */
   turnPhase?: TurnPhase | null;
   settings: JarvisSettings;
@@ -117,6 +119,7 @@ interface ChatViewProps {
 
 export function ChatView({
   threads,
+  lastMetrics = null,
   activeThreadId,
   messages,
   streamingReasoning,
@@ -1086,7 +1089,11 @@ export function ChatView({
                 )}
                               </div>
               )}
-              <span className="composer-hint desktop-only">Alt+P mode · Ctrl+K commands</span>
+              {lastMetrics && (lastMetrics.prompt_tokens || lastMetrics.tokens_per_sec) ? (
+                <ContextMeter metrics={lastMetrics} />
+              ) : (
+                <span className="composer-hint desktop-only">Alt+P mode · Ctrl+K commands</span>
+              )}
             </div>
           </div>
         </div>
@@ -1133,5 +1140,37 @@ export function ChatView({
         />
       )}
     </div>
+  );
+}
+
+function fmtTokens(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n);
+}
+
+/** Context used by the last turn, and its decode speed. */
+function ContextMeter({ metrics }: { metrics: Partial<ChatMetrics> }) {
+  const pct = Math.min(100, Math.max(0, metrics.context_pct ?? 0));
+  const used = metrics.prompt_tokens ?? 0;
+  const total = metrics.slot_context ?? 0;
+  const level = pct >= 85 ? "high" : pct >= 60 ? "mid" : "";
+  return (
+    <span
+      className={`context-meter ${level}`}
+      title={`Last turn: ${used.toLocaleString()} of ${total.toLocaleString()} context tokens (${pct}%)${
+        metrics.tokens_per_sec ? ` · ${metrics.tokens_per_sec} tokens/s` : ""
+      }`}
+    >
+      {total > 0 && (
+        <>
+          <span className="context-meter-bar">
+            <span style={{ width: `${pct}%` }} />
+          </span>
+          <span>
+            {fmtTokens(used)} / {fmtTokens(total)}
+          </span>
+        </>
+      )}
+      {metrics.tokens_per_sec ? <span className="context-meter-tps">{metrics.tokens_per_sec} t/s</span> : null}
+    </span>
   );
 }

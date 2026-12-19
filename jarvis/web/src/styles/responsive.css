@@ -38,11 +38,9 @@
     height: calc(42px + env(safe-area-inset-top, 0px));
     padding: env(safe-area-inset-top, 0px) 8px 0;
   }
-  .hud-rail,
   .thread-sidebar {
     display: none;
   }
-  .hud-rail.mobile-open,
   .thread-sidebar.mobile-open {
     display: flex;
     position: fixed;
@@ -51,9 +49,6 @@
     z-index: 30;
     width: min(330px, 88vw);
     box-shadow: 0 0 40px rgba(0, 0, 0, 0.85);
-  }
-  .hud-rail.mobile-open {
-    right: 0;
   }
   .thread-sidebar.mobile-open {
     left: 0;

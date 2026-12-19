@@ -5,16 +5,8 @@ import {
   Calendar,
   CheckSquare,
   Code2,
-  Command,
-  Cpu,
-  Menu,
   MessageSquare,
-  Minus,
-  PanelRight,
-  Settings,
   Sparkles,
-  Square,
-  X,
 } from "lucide-react";
 import { api, openEventStream, setAuthToken, streamChat, type StreamState } from "./api";
 import { CalendarView } from "./components/CalendarView";
@@ -29,7 +21,7 @@ import { SETTINGS, SETTINGS_TABS } from "./utils/settingsRegistry";
 import type { CoordinatorTurn, LiveTurnSnapshot } from "./types";
 import { StudioView } from "./components/StudioView";
 import { SwapSystemsView } from "./components/SwapSystemsView";
-import { TelemetryRail } from "./components/TelemetryRail";
+import { TitleBar } from "./components/TitleBar";
 import { TodoView } from "./components/TodoView";
 import { useToast } from "./hooks/useToast";
 import type {
@@ -87,8 +79,6 @@ export function App() {
   // Navigation & chrome
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("jarvis");
   const [threadsOpen, setThreadsOpen] = useState(true);
-  const [rightRailOpen, setRightRailOpen] = useState(true);
-  const [mobileRailOpen, setMobileRailOpen] = useState(false);
   const [mobileThreadsOpen, setMobileThreadsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   // Which setting to open at (from a gear link or the palette); "" = the first tab.
@@ -147,7 +137,6 @@ export function App() {
   const [liveTurns, setLiveTurns] = useState<Record<string, LiveTurnSnapshot>>({});
   const voiceRef = useRef<VoiceEngine | null>(null);
   const activeThreadIdRef = useRef<string | null>(null);
-  const rightRailOpenRef = useRef<boolean>(true);
   const settingsRef = useRef<JarvisSettings>(DEFAULT_SETTINGS);
   const isStreamingRef = useRef<boolean>(false);
   // A voice transcript that arrived while a reply was still streaming; sent when it ends.
@@ -160,7 +149,6 @@ export function App() {
   activeThreadIdRef.current = activeThreadId;
   const threadsRef = useRef<Thread[]>([]);
   threadsRef.current = threads;
-  rightRailOpenRef.current = rightRailOpen;
   settingsRef.current = settings;
   isStreamingRef.current = isStreaming;
 
@@ -633,7 +621,6 @@ export function App() {
   }, []);
 
   const toggleVoiceHud = useCallback(() => {
-    setMobileRailOpen(false);
     setMobileThreadsOpen(false);
     setActiveTab((tab) => {
       if (tab !== "jarvis") {
@@ -645,15 +632,12 @@ export function App() {
     });
   }, []);
 
-  // Global keyboard shortcuts (Ctrl+K, Ctrl+B, Alt+V, Esc, Ctrl+1..3)
+  // Global keyboard shortcuts (Ctrl+K, Alt+V, Alt+P, Esc, Ctrl+1..6)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
-        e.preventDefault();
-        setRightRailOpen((prev) => !prev);
       } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.key.toLowerCase() === "v") {
         e.preventDefault();
         toggleVoiceHud();
@@ -1238,83 +1222,23 @@ export function App() {
 
   return (
     <div className="hud-root">
-      {/* Top Stark Titlebar */}
-      <header className="hud-titlebar">
-        <div className="hud-titlebar-left">
-          <button
-            type="button"
-            className="btn ghost sm"
-            style={{ display: "inline-flex" }}
-            onClick={() => {
-              if (window.innerWidth <= 900) setMobileThreadsOpen((v) => !v);
-              else setThreadsOpen((v) => !v);
-            }}
-            title="Toggle Sessions Sidebar"
-          >
-            <Menu size={14} />
-          </button>
-          <div className="hud-brand">
-            <span className={`hud-dot ${coreState === "alert" ? "crimson" : coreState === "thinking" ? "amber" : ""}`} />
-            J.A.R.V.I.S.
-            {sseState === "reconnecting" && (
-              <span className="pill amber" style={{ marginLeft: 8, fontSize: 10 }}>
-                RECONNECTING…
-              </span>
-            )}
-          </div>
-        </div>
+      <TitleBar
+        coreState={coreState}
+        statusLine={statusLine}
+        sseState={sseState}
+        telemetry={telemetry}
+        isDesktop={isDesktop}
+        onToggleThreads={() => {
+          if (window.innerWidth <= 900) setMobileThreadsOpen((v) => !v);
+          else setThreadsOpen((v) => !v);
+        }}
+        onOpenPalette={() => setPaletteOpen(true)}
+        onOpenSettings={() => openSettings()}
+        onOpenVoiceFocus={toggleVoiceHud}
+        onOpenSystems={() => switchTab("systems")}
+      />
 
-        <div className="hud-drag-spacer" />
-
-        <div className="hud-titlebar-center desktop-only">
-          {(telemetry?.gpus ?? []).map((g) => (
-            <span key={g.id} className={`pill ${g.model_id ? (g.id === "SYCL0" ? "" : "amber") : "muted"}`}>
-              {g.id}: {g.model_id ? g.model_id.replace("-mtp", "") : "idle"}
-              {g.pkg_temp_c !== null ? ` · ${g.pkg_temp_c}°C` : ""}
-            </span>
-          ))}
-        </div>
-
-        <div className="hud-drag-spacer" />
-
-        <div className="hud-titlebar-right">
-          <button className="btn ghost sm desktop-only" onClick={() => setPaletteOpen(true)} title="Command Palette (Ctrl+K)">
-            <Command size={13} /> <span style={{ fontFamily: "var(--font-mono)", fontSize: 10 }}>Ctrl+K</span>
-          </button>
-          <button className="btn ghost sm" onClick={() => openSettings()} title="Settings">
-            <Settings size={14} />
-          </button>
-          <button
-            type="button"
-            className="btn ghost sm"
-            onClick={() => {
-              if (window.innerWidth <= 900) {
-                setMobileRailOpen((v) => !v);
-              } else {
-                setRightRailOpen((prev) => !prev);
-              }
-            }}
-            title="Toggle Telemetry Rail (Ctrl+B)"
-          >
-            <PanelRight size={14} />
-          </button>
-          {isDesktop && (
-            <div style={{ display: "flex", gap: 2, marginLeft: 4 }}>
-              <button className="btn ghost sm" onClick={() => void window.jarvisDesktop?.windowAction("minimize")}>
-                <Minus size={13} />
-              </button>
-              <button className="btn ghost sm" onClick={() => void window.jarvisDesktop?.windowAction("maximize")}>
-                <Square size={11} />
-              </button>
-              <button className="btn ghost sm" onClick={() => void window.jarvisDesktop?.windowAction("close")}>
-                <X size={13} />
-              </button>
-            </div>
-          )}
-        </div>
-      </header>
-
-      {/* Main 3-Zone HUD Body */}
+      {/* HUD body: workspace nav + stage */}
       <div className="hud-body">
         {/* Left Slim Workspace Rail — 5 Native J.A.R.V.I.S. Workspaces */}
         <nav className="hud-nav">
@@ -1359,6 +1283,7 @@ export function App() {
               isStreaming={isStreaming}
               coreState={coreState}
               statusLine={statusLine}
+              lastMetrics={lastMetrics}
               turnPhase={turnPhase}
               settings={settings}
               models={models}
@@ -1384,7 +1309,6 @@ export function App() {
               getAudioLevel={getAudioLevel}
               getSpectrum={getSpectrum}
               onOpenVoiceFocus={() => {
-                setMobileRailOpen(false);
                 setMobileThreadsOpen(false);
                 setVoiceFocus(true);
               }}
@@ -1523,47 +1447,10 @@ export function App() {
           </ErrorBoundary>
         </main>
 
-        {/* Right Telemetry Rail */}
-        {(rightRailOpen || mobileRailOpen) && (
-          <ErrorBoundary label="Telemetry rail">
-          <TelemetryRail
-            className={mobileRailOpen ? "mobile-open" : ""}
-            coreState={coreState}
-            statusLine={statusLine}
-            telemetry={telemetry}
-            models={models}
-            missions={liveMissions}
-            codingSessions={liveCodingSessions}
-            codingPermissions={liveCodingPerms}
-            voiceMode={settings.voice_mode}
-            lastMetrics={lastMetrics}
-            getAudioLevel={getAudioLevel}
-            getSpectrum={getSpectrum}
-            onStartMic={() => void voiceRef.current?.startListening()}
-            onStopMic={() => void voiceRef.current?.stopRecordingAndTranscribe()}
-            onToggleMic={() => void voiceRef.current?.toggleListening()}
-            onOpenVoiceFocus={() => {
-              setMobileRailOpen(false);
-              setMobileThreadsOpen(false);
-              setActiveTab("jarvis");
-              setVoiceFocus(true);
-            }}
-            onNotify={notify}
-          />
-          </ErrorBoundary>
-        )}
       </div>
 
       {/* Mobile Drawer Backdrop */}
-      {(mobileRailOpen || mobileThreadsOpen) && (
-        <div
-          className="mobile-backdrop"
-          onClick={() => {
-            setMobileRailOpen(false);
-            setMobileThreadsOpen(false);
-          }}
-        />
-      )}
+      {mobileThreadsOpen && <div className="mobile-backdrop" onClick={() => setMobileThreadsOpen(false)} />}
 
       {/* Mobile Bottom Dock (Phone PWA) */}
       <nav className="mobile-dock">
@@ -1590,10 +1477,6 @@ export function App() {
         <button type="button" className={`nav-btn ${activeTab === "systems" ? "active" : ""}`} onClick={() => switchTab("systems")}>
           <Activity size={18} />
           <span>Sys</span>
-        </button>
-        <button type="button" className={`nav-btn ${mobileRailOpen ? "active" : ""}`} onClick={() => setMobileRailOpen((v) => !v)}>
-          <Cpu size={18} />
-          <span>GPUs</span>
         </button>
       </nav>
 

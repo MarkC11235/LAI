@@ -1,36 +1,12 @@
-import { useMemo, useState } from "react";
-import { Activity, Cpu, Maximize2, Server, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { Activity, Cpu, Server, Trash2 } from "lucide-react";
 import { api } from "../api";
-import { buildCoreSwarmNodes, JarvisCore } from "../core/JarvisCore";
-import type {
-  ChatMetrics,
-  CodingPermission,
-  CodingSessionSummary,
-  CoreState,
-  Mission,
-  RegistryModel,
-  TelemetrySnapshot,
-  VoiceMode,
-} from "../types";
+import type { TelemetrySnapshot } from "../types";
 
-interface TelemetryRailProps {
-  coreState: CoreState;
-  statusLine: string;
+/** This host's GPU cards, remote peers, and host CPU/RAM (moved out of the old right rail). */
+interface HardwarePanelProps {
   telemetry: TelemetrySnapshot | null;
-  models: RegistryModel[];
-  missions?: Mission[];
-  codingSessions?: CodingSessionSummary[];
-  codingPermissions?: CodingPermission[];
-  voiceMode: VoiceMode;
-  lastMetrics: Partial<ChatMetrics> | null;
-  getAudioLevel: () => number;
-  getSpectrum: () => Uint8Array | null;
-  onStartMic: () => void;
-  onStopMic: () => void;
-  onToggleMic: () => void;
-  onOpenVoiceFocus: () => void;
   onNotify: (text: string, kind?: "info" | "ok" | "error") => void;
-  className?: string;
 }
 
 const CARD_ROLES: Record<string, string> = {
@@ -38,36 +14,13 @@ const CARD_ROLES: Record<string, string> = {
   SYCL1: "Compute · Coding Agents",
 };
 
-export function TelemetryRail({
-  coreState,
-  statusLine,
-  telemetry,
-  models,
-  missions = [],
-  codingSessions = [],
-  codingPermissions = [],
-  voiceMode,
-  lastMetrics,
-  getAudioLevel,
-  getSpectrum,
-  onStartMic,
-  onStopMic,
-  onToggleMic,
-  onOpenVoiceFocus,
-  onNotify,
-  className = "",
-}: TelemetryRailProps) {
+export function HardwarePanel({ telemetry, onNotify }: HardwarePanelProps) {
   const [busyModels, setBusyModels] = useState<Record<string, boolean>>({});
   const [sensorsExpanded, setSensorsExpanded] = useState(false);
 
   const gpus = telemetry?.gpus ?? [];
   const peers = telemetry?.peers ?? [];
   const loaded = new Set(telemetry?.loaded_models ?? []);
-  const swarmNodes = useMemo(
-    () => buildCoreSwarmNodes(missions, codingSessions, peers, models, codingPermissions),
-    [missions, codingSessions, peers, models, codingPermissions],
-  );
-
   const setModelBusy = (key: string, val: boolean) => {
     setBusyModels((prev) => {
       const next = { ...prev };
@@ -91,84 +44,8 @@ export function TelemetryRail({
     }
   };
 
-  const coreHandlers =
-    voiceMode === "ptt"
-      ? {
-          onPointerDown: (e: React.PointerEvent<HTMLCanvasElement>) => {
-            e.preventDefault();
-            try {
-              e.currentTarget.setPointerCapture(e.pointerId);
-            } catch {
-              /* ignore */
-            }
-            onStartMic();
-          },
-          onPointerUp: (e: React.PointerEvent<HTMLCanvasElement>) => {
-            try {
-              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-                e.currentTarget.releasePointerCapture(e.pointerId);
-              }
-            } catch {
-              /* ignore */
-            }
-            onStopMic();
-          },
-          onPointerCancel: () => onStopMic(),
-        }
-      : {
-          onClick: onToggleMic,
-        };
-
-  const statePillClass =
-    coreState === "thinking" || coreState === "loading"
-      ? "amber"
-      : coreState === "alert"
-        ? "crimson"
-        : coreState === "listening"
-          ? "emerald"
-          : "";
-
   return (
-    <aside className={`hud-rail ${className}`}>
-      {/* JARVIS Core */}
-      <div className="hud-card" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
-        <div className="hud-label" style={{ width: "100%", marginBottom: 0 }}>
-          <span>J.A.R.V.I.S. CORE</span>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <span className={`pill ${statePillClass}`}>{coreState}</span>
-            <button
-              type="button"
-              className="btn ghost sm"
-              style={{ padding: "2px 6px" }}
-              onClick={onOpenVoiceFocus}
-              title="Expand full-screen Voice HUD (Alt+V)"
-            >
-              <Maximize2 size={12} />
-            </button>
-          </div>
-        </div>
-        <JarvisCore
-          state={coreState}
-          getAudioLevel={getAudioLevel}
-          getSpectrum={getSpectrum}
-          gpus={gpus}
-          swarmNodes={swarmNodes}
-          size={156}
-          {...coreHandlers}
-        />
-        <div
-          style={{
-            fontFamily: "var(--font-mono)",
-            fontSize: 10,
-            color: "var(--text-muted)",
-            textAlign: "center",
-            minHeight: 14,
-          }}
-        >
-          {statusLine || (telemetry?.swap_up ? "DUAL ARC B70 MATRIX NOMINAL" : "WAITING FOR TELEMETRY...")}
-        </div>
-      </div>
-
+    <div className="hardware-panel">
       {/* Dual Intel Arc Pro B70 Telemetry */}
       <div className="hud-card">
         <div className="hud-label">
@@ -468,28 +345,6 @@ export function TelemetryRail({
         </div>
       )}
 
-      {/* Context & Throughput Meter */}
-      {lastMetrics && (lastMetrics.prompt_tokens || lastMetrics.tokens_per_sec) && (
-        <div className="hud-card">
-          <div className="hud-label">
-            <span>ACTIVE CONTEXT &amp; SPEED</span>
-            {lastMetrics.tokens_per_sec && <span className="pill emerald">{lastMetrics.tokens_per_sec} t/s</span>}
-          </div>
-          <div className="gpu-bar" style={{ marginBottom: 6 }}>
-            <div
-              className="gpu-bar-fill"
-              style={{ width: `${Math.min(100, lastMetrics.context_pct ?? 0)}%` }}
-            />
-          </div>
-          <div className="gpu-stats" style={{ justifyContent: "space-between" }}>
-            <span>
-              {(lastMetrics.prompt_tokens ?? 0).toLocaleString()} / {(lastMetrics.slot_context ?? 0).toLocaleString()} tok
-            </span>
-            <span>{lastMetrics.context_pct ?? 0}% used</span>
-          </div>
-        </div>
-      )}
-
-    </aside>
+    </div>
   );
 }

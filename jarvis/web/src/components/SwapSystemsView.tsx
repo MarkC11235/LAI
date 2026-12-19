@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { openSettings } from "../utils/openSettings";
 import { ArchitectureMap } from "./ArchitectureMap";
+import { HardwarePanel } from "./HardwarePanel";
 import { api, openEventStream } from "../api";
 import { isTextModel, modelTargetId, resolveEffectiveTargetModels } from "../utils/targets";
 import type {
@@ -25,6 +26,8 @@ import type {
   SwapActivityResponse,
   TelemetrySnapshot,
 } from "../types";
+
+type SystemsSection = "machines" | "map" | "stats";
 
 const SERVICE_META: Record<string, { label: string; port: string }> = {
   "llama-swap": { label: "Inference Proxy", port: ":9090" },
@@ -83,11 +86,13 @@ export function SwapSystemsView({
   const [busyModels, setBusyModels] = useState<Record<string, boolean>>({});
   const [busyServices, setBusyServices] = useState<Record<string, boolean>>({});
   const [refreshing, setRefreshing] = useState(false);
-  const [section, setSection] = useState<"map" | "stats">(() =>
-    localStorage.getItem("jarvis.systems.section") === "stats" ? "stats" : "map",
-  );
+  // A new key, so everyone lands on Machines once after it became the default.
+  const [section, setSection] = useState<SystemsSection>(() => {
+    const saved = localStorage.getItem("jarvis.systems.view");
+    return saved === "map" || saved === "stats" ? saved : "machines";
+  });
   useEffect(() => {
-    localStorage.setItem("jarvis.systems.section", section);
+    localStorage.setItem("jarvis.systems.view", section);
   }, [section]);
 
   // Full-width live log console (collapsed by default so Systems doesn't consume
@@ -228,6 +233,15 @@ export function SwapSystemsView({
         <button
           type="button"
           role="tab"
+          aria-selected={section === "machines"}
+          className={`btn sm ${section === "machines" ? "" : "ghost"}`}
+          onClick={() => setSection("machines")}
+        >
+          <Server size={12} /> Machines
+        </button>
+        <button
+          type="button"
+          role="tab"
           aria-selected={section === "map"}
           className={`btn sm ${section === "map" ? "" : "ghost"}`}
           onClick={() => setSection("map")}
@@ -244,6 +258,8 @@ export function SwapSystemsView({
           <Activity size={12} /> Models &amp; Run Stats
         </button>
       </div>
+
+      {section === "machines" && <HardwarePanel telemetry={telemetry} onNotify={onNotify} />}
 
       {section === "map" && (
         <ArchitectureMap

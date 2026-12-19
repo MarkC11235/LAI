@@ -1,0 +1,233 @@
+/* --- Title bar: mini core, live status, machine dots ---------------------- */
+
+.title-core {
+  --core: var(--cyan);
+  --spin: 9s;
+  position: relative;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(56, 232, 255, 0.08), transparent 70%);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  -webkit-app-region: no-drag;
+}
+.title-core:focus-visible {
+  outline: 1px solid var(--core);
+  outline-offset: 2px;
+}
+.title-core.state-thinking,
+.title-core.state-loading {
+  --core: var(--amber);
+  --spin: 1.6s;
+}
+.title-core.state-listening {
+  --core: var(--emerald);
+  --spin: 3s;
+}
+.title-core.state-speaking {
+  --spin: 2.4s;
+}
+.title-core.state-alert {
+  --core: var(--crimson);
+  --spin: 0s;
+}
+
+.title-core-ring {
+  position: absolute;
+  inset: 3px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  border-top-color: var(--core);
+  border-right-color: color-mix(in srgb, var(--core) 45%, transparent);
+  animation: title-core-spin var(--spin) linear infinite;
+}
+.title-core-ring.outer {
+  inset: 0;
+  border-width: 1px;
+  border-top-color: transparent;
+  border-bottom-color: color-mix(in srgb, var(--core) 60%, transparent);
+  animation-direction: reverse;
+  animation-duration: calc(var(--spin) * 1.6);
+}
+.title-core-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--core);
+  box-shadow: 0 0 10px var(--core), 0 0 3px var(--core);
+  animation: title-core-breathe 3.2s ease-in-out infinite;
+}
+.title-core.state-thinking .title-core-dot,
+.title-core.state-loading .title-core-dot,
+.title-core.state-speaking .title-core-dot {
+  animation-duration: 1.1s;
+}
+.title-core.state-alert .title-core-ring {
+  animation: none;
+  border-color: color-mix(in srgb, var(--core) 60%, transparent);
+}
+
+@keyframes title-core-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes title-core-breathe {
+  0%,
+  100% {
+    transform: scale(0.85);
+    opacity: 0.8;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 1;
+  }
+}
+
+.title-status {
+  max-width: 340px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  padding-left: 10px;
+  border-left: 1px solid var(--border-subtle);
+}
+.title-status.state-thinking,
+.title-status.state-loading {
+  color: var(--amber);
+}
+.title-status.state-listening {
+  color: var(--emerald);
+}
+.title-status.state-alert {
+  color: var(--crimson);
+}
+
+.title-pill {
+  margin-left: 8px;
+  font-size: 10px;
+}
+.title-kbd {
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+.title-window-controls {
+  display: flex;
+  gap: 2px;
+  margin-left: 4px;
+}
+
+.title-machines {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 1;
+  min-width: 0;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: border-color 0.15s, background 0.15s;
+}
+.title-machines:hover {
+  border-color: var(--border-subtle);
+  background: rgba(56, 232, 255, 0.04);
+}
+.title-machine {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+.title-machine-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--emerald);
+  box-shadow: 0 0 6px var(--emerald);
+}
+.title-machine-dot.busy {
+  background: var(--amber);
+  box-shadow: 0 0 6px var(--amber);
+}
+.title-machine-dot.down {
+  background: var(--crimson);
+  box-shadow: 0 0 6px var(--crimson);
+}
+
+/* --- Systems → Machines --------------------------------------------------- */
+
+.hardware-panel {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+
+/* --- Composer context meter ----------------------------------------------- */
+
+.context-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.context-meter-bar {
+  width: 56px;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(56, 232, 255, 0.12);
+  overflow: hidden;
+}
+.context-meter-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--cyan-dim);
+  transition: width 0.4s ease;
+}
+.context-meter.mid .context-meter-bar > span {
+  background: var(--amber);
+}
+.context-meter.high .context-meter-bar > span {
+  background: var(--crimson);
+}
+.context-meter-tps {
+  color: var(--emerald);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .title-core-ring,
+  .title-core-dot {
+    animation: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .title-machines {
+    gap: 6px;
+    padding: 4px 6px;
+  }
+  .hardware-panel {
+    grid-template-columns: 1fr;
+  }
+  .context-meter-bar {
+    width: 36px;
+  }
+}
