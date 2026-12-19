@@ -688,12 +688,13 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                 if not paths.COMPOSE_FILE.exists():
                     return [f"[compose file missing: {paths.COMPOSE_FILE}]"]
                 try:
+                    env = stack.compose_env(paths.OPEN_WEBUI_SECRET_FILE)
                     proc = subprocess.run(
                         [
                             "docker", "compose", "-f", str(paths.COMPOSE_FILE),
                             "logs", "--no-color", "--tail", str(limit), name,
                         ],
-                        capture_output=True, text=True, timeout=8, check=False,
+                        env=env, capture_output=True, text=True, timeout=8, check=False,
                     )
                     text = proc.stdout or proc.stderr
                     if text.strip():
