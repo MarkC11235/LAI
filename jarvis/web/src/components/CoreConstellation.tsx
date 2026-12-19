@@ -78,7 +78,7 @@ interface Placed {
 }
 
 /** Seconds for the machines to orbit the core once. */
-const ORBIT_SECONDS = 300;
+const ORBIT_SECONDS = 150;
 
 /** n machines evenly round the core, the whole ring turned by spin degrees. */
 function anglesFor(n: number, spin: number): number[] {
@@ -481,7 +481,9 @@ export function CoreConstellation({
               <MachineEmblem cards={node.cards} up={node.up} />
             </button>
             <div
-              className={`machine-plate ${node.up ? "" : "offline"} ${jarvisCard ? "jarvis" : ""}`}
+              className={`machine-plate ${node.up ? "" : "offline"} ${jarvisCard ? "jarvis" : ""} ${
+                u.x < -0.4 ? "align-end" : u.x > 0.4 ? "" : "align-center"
+              }`}
               style={{ left: plateAt.x, top: plateAt.y, width: plateW, transform: plateTransform }}
               onClick={open}
             >

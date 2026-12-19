@@ -393,24 +393,33 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  padding: 6px 9px 7px;
-  border-radius: 8px;
-  border: 1px solid var(--border-subtle);
-  background:
-    linear-gradient(90deg, color-mix(in srgb, var(--cyan) 10%, transparent), transparent 40%),
-    rgba(4, 10, 16, 0.88);
-  backdrop-filter: blur(4px);
+  padding: 2px 0;
   cursor: pointer;
-  transition: border-color 0.3s;
+  /* No box: a dark halo keeps the text readable over the conduits. */
+  text-shadow:
+    0 0 4px rgba(2, 6, 10, 0.95),
+    0 0 10px rgba(2, 6, 10, 0.85);
 }
-.machine-plate:hover {
-  border-color: var(--border-bright);
+/* Text leans toward its emblem: right-aligned on the left of it, centred above or below. */
+.machine-plate.align-end {
+  align-items: flex-end;
+  text-align: right;
 }
-.machine-plate.jarvis {
-  border-color: color-mix(in srgb, var(--core-color) 55%, transparent);
-  background:
-    linear-gradient(90deg, color-mix(in srgb, var(--core-color) 18%, transparent), transparent 55%),
-    rgba(4, 10, 16, 0.9);
+.machine-plate.align-center {
+  align-items: center;
+  text-align: center;
+}
+.machine-plate.align-end .machine-plate-chips {
+  justify-content: flex-end;
+}
+.machine-plate.align-center .machine-plate-chips {
+  justify-content: center;
+}
+.machine-plate:hover .machine-plate-name {
+  color: #fff;
+}
+.machine-plate.jarvis .machine-plate-name {
+  color: var(--core-color);
 }
 .machine-plate.offline {
   opacity: 0.5;
@@ -422,7 +431,6 @@
   min-width: 0;
 }
 .machine-plate-name {
-  flex: 1;
   min-width: 0;
   font-size: 12.5px;
   font-weight: 600;
