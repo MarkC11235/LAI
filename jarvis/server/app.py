@@ -441,8 +441,16 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     # --- Auth & Health --------------------------------------------------------
 
     @app.get("/api/health")
-    async def health() -> dict[str, Any]:
-        return {"ok": True, "service": "jarvis", "ts": time.time()}
+    async def health(registry: bool = False) -> dict[str, Any]:
+        result = {"ok": True, "service": "jarvis", "ts": time.time()}
+        if registry:
+            try:
+                _, models = await asyncio.to_thread(telemetry.load_registry_models)
+                result["registry_ok"] = bool(models)
+            except Exception:
+                # Public health response must never expose local paths or configuration.
+                result["registry_ok"] = False
+        return result
 
     @app.get("/api/auth/status")
     async def auth_status(request: Request) -> dict[str, Any]:

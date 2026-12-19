@@ -292,6 +292,7 @@ export function App() {
   useEffect(() => {
     if (!authenticated) return;
     void syncAgentActivity();
+    let cancelled = false;
     void (async () => {
       // Never block initial chat/models/threads paint on remote peer telemetry probes.
       void api
@@ -304,27 +305,42 @@ export function App() {
         .activeChats()
         .then((r) => setRunningThreads(r.thread_ids))
         .catch(() => undefined);
-      const [s, m, t] = await Promise.all([
+      // A registry failure must not prevent loading settings or conversation history.
+      void api.getModels().then((m) => {
+        if (!cancelled) setModels(m.models);
+      }).catch(() => {
+        if (!cancelled) notify("Models unavailable. Check the JARVIS registry and reload.", "error");
+      });
+      const [settingsResult, threadsResult] = await Promise.allSettled([
         api.getSettings(),
-        api.getModels(),
         api.listThreads(),
       ]);
-      setSettings(s);
-      setModels(m.models);
-      setActiveModelId(s.default_model || m.models[0]?.id || "qwen38-flash-next");
+      if (cancelled) return;
+      const s = settingsResult.status === "fulfilled" ? settingsResult.value : DEFAULT_SETTINGS;
+      if (settingsResult.status === "fulfilled") setSettings(s);
+      else notify("Settings unavailable", "error");
+      if (threadsResult.status === "rejected") {
+        notify("Conversation history unavailable", "error");
+        return;
+      }
+      const t = threadsResult.value;
+      setActiveModelId(s.default_model || "qwen38-flash-next");
       setChatMode(s.default_chat_mode ?? "act");
       if (t.length > 0) {
         setThreads(t);
         setActiveThreadId(t[0].id);
         setActiveModelId(t[0].model_id || s.default_model);
         setChatMode(t[0].mode ?? s.default_chat_mode ?? "act");
-      } else {
+      } else if (settingsResult.status === "fulfilled") {
         const created = await api.createThread("New Session", s.default_model, s.default_chat_mode ?? "act");
+        if (cancelled) return;
         setThreads([created]);
         setActiveThreadId(created.id);
         setChatMode(created.mode ?? s.default_chat_mode ?? "act");
       }
-    })();
+    })().catch(() => {
+      if (!cancelled) notify("Could not initialize the session", "error");
+    });
 
     // Single shared SSE connection for telemetry + settings + cross-device thread sync
     // (keeps Chromium's 6-connection HTTP/1.1 pool free for instant button actions).
@@ -575,6 +591,7 @@ export function App() {
     document.addEventListener("visibilitychange", onWake);
 
     return () => {
+      cancelled = true;
       closeEvents();
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onWake);

@@ -87,7 +87,7 @@ def test_voice_sanitizer_strips_code_and_think_blocks():
     assert sanitize_for_speech(punct) == expected
 
 
-def test_fastapi_auth_and_settings_endpoints(tmp_path: Path):
+def test_fastapi_auth_and_settings_endpoints(tmp_path: Path, monkeypatch):
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
 
@@ -115,6 +115,16 @@ def test_fastapi_auth_and_settings_endpoints(tmp_path: Path):
     client = TestClient(app)
 
     assert client.get("/api/health").status_code == 200
+    assert client.get("/api/health?registry=true").json()["registry_ok"] is True
+
+    def broken_registry():
+        raise TypeError("unexpected keyword xe_root")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app.state.telemetry, "load_registry_models", broken_registry)
+        response = client.get("/api/health?registry=true")
+        assert response.json()["registry_ok"] is False
+        assert "xe_root" not in response.text
     assert client.get("/api/settings").status_code == 401
 
     # The secret is never accepted in the URL: it would land in history and logs.

@@ -360,6 +360,30 @@ Search and research failures are covered in
 ~/bin/llama-swap, ~/bin/lai          binaries on PATH
 ```
 
+## Desktop health and recovery
+
+Run these on the desktop. AI Box can have different loopback listeners.
+
+- `bin/lai-health` reports local services and exits nonzero for a failed proxy,
+  JARVIS API, registry loading, HUD page or linked JS/CSS check. The optional
+  `/api/health?registry=true` probe returns a boolean without listing models.
+  It cannot verify the browser login or JavaScript execution.
+- `bin/lai-recover --jarvis --apply` restarts only the HUD server even when
+  HTTP checks pass. Use after updating Python schema fields so the running
+  process can load the updated registry. Refresh the browser afterward.
+- `bin/lai-recover` previews a JARVIS restart if a HUD check fails.
+  Add `--apply` to restart `lai-jarvis.service` and recheck. The proxy stays up.
+- `bin/lai-recover --full` previews a managed stack restart. Add `--apply`
+  to cycle llama-swap, restart and bring up default Compose services, restart
+  locally installed lai-mcpo and lai-opencode units and restart lai-jarvis.
+  This can interrupt sessions. If a model is loaded or proxy state is unknown,
+  the command stops unless you explicitly add `--allow-interruption`.
+  Recovery checks readiness for approximately two minutes. The desktop OS,
+  Electron window, optional Compose profiles and standalone LDR are outside its scope.
+
+If checks pass, open http://127.0.0.1:3100/ or run `bin/lai jarvis --desktop`.
+Inspect the user unit with `systemctl --user status lai-jarvis --no-pager`.
+
 ### Investigate stalled missions
 
 Run `bin/lai-agent-report` on the desktop under the JARVIS user. Set
