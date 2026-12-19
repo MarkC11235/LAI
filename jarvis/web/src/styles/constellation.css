@@ -46,7 +46,7 @@
   z-index: 3;
 }
 
-/* The stage: links (SVG) under the core and machine cards (HTML). */
+/* The stage: core canvas, then conduits (SVG, above it, blended as light), then machines. */
 .constellation {
   --core-color: var(--cyan);
   position: relative;
@@ -54,134 +54,356 @@
   width: 100%;
   min-height: 300px;
 }
-.constellation-links {
-  position: absolute;
-  inset: 0;
-  overflow: visible;
-  pointer-events: none;
-}
 .constellation-core {
   position: absolute;
   transform: translate(-50%, -50%);
   z-index: 1;
   line-height: 0;
 }
+.constellation-links {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: visible;
+  pointer-events: none;
+  mix-blend-mode: screen;
+}
 
-.constellation-link path {
+/* --- Conduits -------------------------------------------------------------- */
+
+.conduit {
+  --wire: rgba(56, 232, 255, 0.75);
+}
+.conduit.live {
+  --wire: #ffc163;
+}
+.conduit.jarvis {
+  --wire: var(--core-color);
+}
+.conduit.down {
+  --wire: rgba(132, 160, 181, 0.55);
+}
+.conduit path {
   fill: none;
   stroke-linecap: round;
-  transition: stroke 0.4s, stroke-width 0.4s, opacity 0.4s;
+  stroke-linejoin: round;
+  transition: stroke 0.5s, opacity 0.5s;
 }
-.constellation-link .link-line {
-  stroke: rgba(56, 232, 255, 0.35);
-  stroke-width: 1.4;
+.conduit-sheath {
+  stroke: var(--wire);
+  stroke-width: 9;
+  opacity: 0.07;
 }
-.constellation-link.down .link-line {
-  stroke: rgba(132, 160, 181, 0.3);
-  stroke-dasharray: 4 6;
+.conduit.busy .conduit-sheath {
+  opacity: 0.12;
 }
-.constellation-link.live .link-line {
-  stroke: rgba(245, 166, 35, 0.75);
-  stroke-width: 1.8;
-}
-
-/* His own link: wide glow, a bright core line, both in the core's colour. */
-.constellation-link.jarvis .link-glow {
-  stroke: var(--core-color);
-  stroke-width: 10;
+.conduit.jarvis .conduit-sheath {
+  stroke-width: 16;
   opacity: 0.16;
-  filter: blur(3px);
+  filter: blur(2px);
 }
-.constellation-link.jarvis .link-line {
-  stroke: var(--core-color);
-  stroke-width: 4;
-  opacity: 0.45;
+.conduit-ticks {
+  stroke: var(--wire);
+  stroke-width: 6;
+  stroke-dasharray: 1 7;
+  opacity: 0.22;
 }
-.constellation-link.jarvis .link-core {
-  stroke: var(--core-color);
-  stroke-width: 1.6;
+.conduit.busy .conduit-ticks {
+  animation: conduit-crawl 3s linear infinite;
+}
+.conduit.down .conduit-ticks {
+  display: none;
+}
+.conduit-filament {
+  stroke: var(--wire);
+  stroke-width: 1;
+  opacity: 0.7;
+}
+.conduit.jarvis .conduit-filament {
+  stroke-width: 1.4;
   opacity: 0.95;
+  filter: drop-shadow(0 0 2px var(--core-color));
 }
-
-/* Machine cards */
-/* The wrap is centred on the machine's point; chips hang off it without moving the card. */
-.constellation-machine-wrap {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  z-index: 2;
+.conduit-spine {
+  stroke: var(--wire);
+  stroke-width: 0.8;
+  opacity: 0.35;
+  stroke-dasharray: 10 6 2 6;
 }
-.constellation-machine {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  border: 1px solid var(--border-subtle);
-  background: rgba(6, 14, 22, 0.92);
-  backdrop-filter: blur(4px);
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: border-color 0.3s, box-shadow 0.3s, opacity 0.3s;
+.conduit.busy .conduit-spine {
+  animation: conduit-run 1.4s linear infinite;
+  opacity: 0.6;
 }
-.constellation-machine:hover {
-  border-color: var(--border-bright);
+.conduit.jarvis .conduit-spine {
+  stroke-width: 1.6;
+  stroke-dasharray: none;
+  opacity: 0.9;
 }
-.constellation-machine.live {
-  border-color: rgba(245, 166, 35, 0.5);
-}
-.constellation-machine.jarvis {
-  border-color: color-mix(in srgb, var(--core-color) 70%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--core-color) 25%, transparent),
-    0 0 22px color-mix(in srgb, var(--core-color) 30%, transparent);
-}
-.constellation-machine.offline {
+.conduit.down .conduit-spine {
+  stroke-dasharray: 3 7;
   opacity: 0.5;
 }
-.constellation-machine-head {
+@keyframes conduit-crawl {
+  to {
+    stroke-dashoffset: -16;
+  }
+}
+@keyframes conduit-run {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+.conduit-packet {
+  fill: #fff;
+  filter: drop-shadow(0 0 3px var(--wire)) drop-shadow(0 0 6px var(--wire));
+}
+
+/* His synapse at the heart of the core. */
+.core-synapse .dot {
+  fill: var(--core-color);
+  filter: drop-shadow(0 0 6px var(--core-color));
+  opacity: 0.85;
+}
+.core-synapse .ring {
+  fill: none;
+  stroke: var(--core-color);
+  stroke-width: 1;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.core-synapse.busy .ring {
+  animation: synapse-ping 1.3s ease-out infinite;
+}
+@keyframes synapse-ping {
+  from {
+    transform: scale(0.4);
+    opacity: 0.9;
+  }
+  to {
+    transform: scale(1.8);
+    opacity: 0;
+  }
+}
+
+/* Agent strands: one per active agent, coloured by state, also running into the core. */
+.strand {
+  --strand: var(--amber);
+}
+.strand.state-review {
+  --strand: var(--cyan);
+}
+.strand.state-approval,
+.strand.state-question {
+  --strand: var(--crimson);
+}
+.strand .strand-line {
+  fill: none;
+  stroke: var(--strand);
+  stroke-width: 0.9;
+  stroke-dasharray: 2 3;
+  opacity: 0.6;
+}
+.strand.state-approval .strand-line,
+.strand.state-question .strand-line {
+  stroke-dasharray: none;
+  animation: strand-blink 1.6s ease-in-out infinite;
+}
+.strand-packet {
+  fill: var(--strand);
+  filter: drop-shadow(0 0 4px var(--strand));
+}
+@keyframes strand-blink {
+  0%,
+  100% {
+    opacity: 0.2;
+  }
+  50% {
+    opacity: 0.95;
+  }
+}
+
+/* --- Machines: an emblem on the orbit, a plate on its far side -------------- */
+
+.machine-emblem {
+  --tone: var(--cyan);
+  --spin: 30s;
+  position: absolute;
+  transform: translate(-50%, -50%);
+  z-index: 3;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(6, 16, 26, 0.95) 55%, rgba(6, 16, 26, 0) 72%);
+  cursor: pointer;
+  transition: filter 0.3s;
+}
+.machine-emblem:hover,
+.machine-emblem:focus-visible {
+  filter: brightness(1.35);
+  outline: none;
+}
+.machine-emblem.state-busy {
+  --spin: 12s;
+}
+.machine-emblem.state-live {
+  --tone: #ffc163;
+  --spin: 4s;
+}
+.machine-emblem.state-down {
+  --tone: rgba(132, 160, 181, 0.6);
+  --spin: 0s;
+}
+.machine-emblem.jarvis {
+  --tone: var(--core-color);
+  filter: drop-shadow(0 0 10px color-mix(in srgb, var(--core-color) 55%, transparent));
+}
+.emblem-svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.emblem-ticks {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  animation: emblem-spin var(--spin) linear infinite;
+}
+.state-down .emblem-ticks {
+  animation: none;
+}
+.emblem-ticks line {
+  stroke: var(--tone);
+  stroke-width: 1.4;
+  opacity: 0.45;
+}
+.emblem-ticks line.major {
+  stroke-width: 2.4;
+  opacity: 0.95;
+}
+.emblem-bezel {
+  fill: none;
+  stroke: var(--tone);
+  stroke-width: 1;
+  opacity: 0.4;
+}
+.emblem-sweep {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  opacity: 0;
+}
+.emblem-sweep path {
+  fill: var(--tone);
+}
+.state-live .emblem-sweep,
+.jarvis.state-busy .emblem-sweep {
+  opacity: 0.18;
+  animation: emblem-spin 1.8s linear infinite;
+}
+.emblem-gpu .track {
+  fill: none;
+  stroke: var(--tone);
+  stroke-width: 3.5;
+  opacity: 0.12;
+}
+.emblem-gpu .fill {
+  fill: none;
+  stroke: rgba(56, 232, 255, 0.85);
+  stroke-width: 3.5;
+  stroke-linecap: round;
+  transition: stroke-dasharray 0.8s ease;
+}
+.state-live .emblem-gpu.loaded .fill {
+  stroke: #ffc163;
+}
+.emblem-gpu.jarvis .fill {
+  stroke: var(--core-color);
+  filter: drop-shadow(0 0 2px var(--core-color));
+}
+.state-down .emblem-gpu .fill {
+  stroke: rgba(132, 160, 181, 0.5);
+}
+.emblem-heart {
+  fill: var(--tone);
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: emblem-beat 2.6s ease-in-out infinite;
+}
+.state-live .emblem-heart {
+  animation-duration: 0.9s;
+}
+.state-down .emblem-heart {
+  animation: none;
+  opacity: 0.4;
+}
+.emblem-heart-ring {
+  fill: none;
+  stroke: var(--tone);
+  stroke-width: 0.8;
+  opacity: 0.5;
+}
+@keyframes emblem-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes emblem-beat {
+  0%,
+  100% {
+    transform: scale(0.8);
+    opacity: 0.75;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 1;
+  }
+}
+
+.machine-plate {
+  position: absolute;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 9px 7px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--cyan) 10%, transparent), transparent 40%),
+    rgba(4, 10, 16, 0.88);
+  backdrop-filter: blur(4px);
+  cursor: pointer;
+  transition: border-color 0.3s;
+}
+.machine-plate:hover {
+  border-color: var(--border-bright);
+}
+.machine-plate.jarvis {
+  border-color: color-mix(in srgb, var(--core-color) 55%, transparent);
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--core-color) 18%, transparent), transparent 55%),
+    rgba(4, 10, 16, 0.9);
+}
+.machine-plate.offline {
+  opacity: 0.5;
+}
+.machine-plate-head {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
 }
-.constellation-machine-name {
+.machine-plate-name {
   flex: 1;
   min-width: 0;
   font-size: 12.5px;
   font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--text-main);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.constellation-star {
-  color: var(--core-color);
-  font-size: 12px;
-  text-shadow: 0 0 8px var(--core-color);
-}
-.constellation-gpu {
-  display: grid;
-  grid-template-columns: 34px 1fr;
-  align-items: center;
-  gap: 6px;
-}
-.constellation-gpu-bar {
-  height: 3px;
-  border-radius: 2px;
-  background: rgba(56, 232, 255, 0.12);
-  overflow: hidden;
-}
-.constellation-gpu-bar > span {
-  display: block;
-  height: 100%;
-  background: var(--cyan-dim);
-}
-.constellation-gpu.jarvis .constellation-gpu-bar > span {
-  background: var(--core-color);
-}
-.constellation-gpu-model {
-  min-width: 0;
+.machine-plate-sub {
   font-family: var(--font-mono);
   font-size: 9.5px;
   color: var(--text-muted);
@@ -189,85 +411,16 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.constellation-gpu.jarvis .constellation-gpu-model {
-  color: var(--text-main);
+.machine-plate-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 2px;
 }
-.constellation-machine-sub {
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  color: var(--text-dim);
-}
-
-/* Traffic: dashes moving core -> machine while it generates; speed from its t/s. */
-.constellation-link .link-flow {
-  stroke: #ffd27a;
-  stroke-width: 2;
-  stroke-dasharray: 2 12;
-  opacity: 0.9;
-  animation: constellation-flow var(--flow, 1.6s) linear infinite;
-}
-.constellation-link.jarvis .link-flow {
-  stroke: var(--core-color);
-  stroke-width: 2.4;
-}
-@keyframes constellation-flow {
-  to {
-    stroke-dashoffset: -14;
-  }
-}
-
-/* Agent strands: one per active agent, coloured by state. */
-.constellation-strand {
-  --strand: var(--amber);
-}
-.constellation-strand.state-review {
-  --strand: var(--cyan);
-}
-.constellation-strand.state-approval,
-.constellation-strand.state-question {
-  --strand: var(--crimson);
-}
-.constellation-strand path {
-  fill: none;
-  stroke-linecap: round;
-}
-.constellation-strand .strand-line {
-  stroke: var(--strand);
-  stroke-width: 1.2;
-  opacity: 0.45;
-}
-.constellation-strand .strand-flow {
-  stroke: var(--strand);
-  stroke-width: 1.6;
-  stroke-dasharray: 1 16;
-  opacity: 0.95;
-  animation: constellation-flow-strand 2.2s linear infinite;
-}
-.constellation-strand.state-approval .strand-flow,
-.constellation-strand.state-question .strand-flow {
-  /* Waiting on you: a slow blink instead of flow. */
-  stroke-dasharray: none;
-  animation: constellation-blink 1.6s ease-in-out infinite;
-}
-@keyframes constellation-flow-strand {
-  to {
-    stroke-dashoffset: -17;
-  }
-}
-@keyframes constellation-blink {
-  0%,
-  100% {
-    opacity: 0.25;
-  }
-  50% {
-    opacity: 0.9;
-  }
-}
-
-/* His particles: answers flowing back to the core. */
-.jarvis-particles circle {
-  fill: var(--core-color);
-  filter: drop-shadow(0 0 4px var(--core-color));
+.constellation-star {
+  color: var(--core-color);
+  font-size: 12px;
+  text-shadow: 0 0 8px var(--core-color);
 }
 
 /* Label riding his link. */
@@ -302,24 +455,6 @@
   color: var(--text-dim);
 }
 
-/* Agent chips, on the side of the card away from the core. */
-.constellation-chips {
-  position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 4px;
-  width: max-content;
-  max-width: 240px;
-}
-.chips-below .constellation-chips {
-  top: calc(100% + 5px);
-}
-.chips-above .constellation-chips {
-  bottom: calc(100% + 5px);
-}
 .constellation-chip {
   --strand: var(--amber);
   display: inline-flex;
@@ -372,12 +507,14 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .constellation-link .link-flow,
-  .constellation-strand .strand-flow {
-    animation: none;
-  }
-  .jarvis-particles {
-    display: none;
+  .conduit-ticks,
+  .conduit-spine,
+  .strand-line,
+  .core-synapse .ring,
+  .emblem-ticks,
+  .emblem-sweep,
+  .emblem-heart {
+    animation: none !important;
   }
 }
 
@@ -393,7 +530,7 @@
   .constellation {
     min-height: 240px;
   }
-  .constellation-machine {
-    padding: 6px 8px;
+  .machine-plate {
+    padding: 4px 7px;
   }
 }
