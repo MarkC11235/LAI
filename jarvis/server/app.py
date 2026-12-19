@@ -631,6 +631,102 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         bundle = await asyncio.to_thread(_collect_diagnostics, since, limit, failures, target)
         return {"generated_at": bundle["generated_at"], "markdown": diag.format_markdown(bundle)}
 
+    @app.get("/api/logs/snapshot")
+    async def get_logs_snapshot(source: str = "all", lines: int = 120) -> dict[str, Any]:
+        bounded = max(10, min(lines, 500))
+        systemd_sources = {
+            "jarvis": "lai-jarvis",
+            "opencode": "lai-opencode",
+            "mcpo": "lai-mcpo",
+        }
+        compose_sources = {"searxng", "open-webui", "speaches", "jarvis-tts"}
+        valid_sources = {"all", "events", "llama-swap", *systemd_sources, *compose_sources}
+        if source not in valid_sources:
+            raise HTTPException(
+                status_code=400,
+                detail=f"unknown log source {source!r}; valid: {', '.join(sorted(valid_sources))}",
+            )
+
+        def _fetch_one(name: str, limit: int) -> list[str]:
+            if name == "events":
+                evs = diag.read_events(limit=limit)
+                if not evs:
+                    return ["(no events recorded yet in ~/.local/state/lai/events.jsonl)"]
+                out = []
+                for ev in evs:
+                    st = "ok" if ev.get("ok", True) else "FAIL"
+                    dur = f" ({ev['duration_s']}s)" if ev.get("duration_s") is not None else ""
+                    summary = f" — {ev['summary']}" if ev.get("summary") else ""
+                    out.append(
+                        f"[{ev.get('at', '')}] [{st}] {ev.get('kind')} {ev.get('target')}{dur}{summary}"
+                    )
+                return out
+            if name == "llama-swap":
+                try:
+                    snap = Proxy(cfg.swap_base_url).request("/logs", timeout=5)
+                    if snap.ok and snap.text:
+                        return [diag.scrub_text(ln) for ln in snap.text.splitlines()[-limit:] if ln.strip()]
+                    return [f"[llama-swap /logs returned HTTP {snap.status}]"]
+                except Exception as exc:
+                    return [f"[llama-swap offline: {diag.scrub_text(str(exc))}]"]
+            if name in systemd_sources:
+                unit = systemd_sources[name]
+                try:
+                    proc = subprocess.run(
+                        [
+                            "journalctl", "--user", "-u", unit,
+                            "-n", str(limit), "--no-pager", "-o", "short-iso",
+                        ],
+                        capture_output=True, text=True, timeout=5, check=False,
+                    )
+                    if proc.returncode == 0 and proc.stdout.strip():
+                        return [diag.scrub_text(ln) for ln in proc.stdout.splitlines()[-limit:]]
+                    return [f"[{unit}: {(proc.stderr or 'no log lines').strip()}]"]
+                except (OSError, subprocess.SubprocessError) as exc:
+                    return [f"[{unit} unavailable: {diag.scrub_text(str(exc))}]"]
+            if name in compose_sources:
+                if not paths.COMPOSE_FILE.exists():
+                    return [f"[compose file missing: {paths.COMPOSE_FILE}]"]
+                try:
+                    proc = subprocess.run(
+                        [
+                            "docker", "compose", "-f", str(paths.COMPOSE_FILE),
+                            "logs", "--no-color", "--tail", str(limit), name,
+                        ],
+                        capture_output=True, text=True, timeout=8, check=False,
+                    )
+                    text = proc.stdout or proc.stderr
+                    if text.strip():
+                        return [diag.scrub_text(ln) for ln in text.splitlines()[-limit:]]
+                    return [f"[{name}: no log lines]"]
+                except (OSError, subprocess.SubprocessError) as exc:
+                    return [f"[{name} unavailable: {diag.scrub_text(str(exc))}]"]
+            return []
+
+        def _collect() -> dict[str, Any]:
+            from datetime import UTC, datetime
+
+            if source == "all":
+                per = max(15, min(60, bounded // 2))
+                order = ["events", "llama-swap", "jarvis", "opencode", "mcpo", *sorted(compose_sources)]
+                sections: list[str] = []
+                for name in order:
+                    chunk = _fetch_one(name, per)
+                    sections.append(f"===== {name} =====")
+                    sections.extend(chunk)
+                    sections.append("")
+                out_lines = sections
+            else:
+                out_lines = _fetch_one(source, bounded)
+            return {
+                "source": source,
+                "lines": out_lines,
+                "text": "\n".join(out_lines).rstrip(),
+                "generated_at": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+            }
+
+        return await asyncio.to_thread(_collect)
+
     @app.get("/api/logs/stream")
     async def stream_logs(request: Request) -> StreamingResponse:
         async def gen() -> AsyncIterator[str]:
@@ -1030,7 +1126,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         )
         t0 = time.monotonic()
         try:
-            raw_text, node = await transcribe_with_failover(
+            raw_text, node, used_model = await transcribe_with_failover(
                 voice_routing.speaches,
                 raw,
                 filename=file.filename or "audio.wav",
@@ -1042,7 +1138,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             return {
                 "text": text,
                 "suspicious": suspicious,
-                "model": chosen_model,
+                "model": used_model,
                 "node": node,
                 "elapsed_ms": elapsed_ms,
             }

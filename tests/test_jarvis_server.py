@@ -127,6 +127,11 @@ def test_fastapi_auth_and_settings_endpoints(tmp_path: Path, monkeypatch):
     dm_resp = client.get("/api/diagnostics/markdown", headers=auth_headers)
     assert dm_resp.status_code == 200, dm_resp.text
     assert "# LAI Diagnostics" in dm_resp.json()["markdown"]
+    assert client.get("/api/logs/snapshot").status_code == 401
+    assert client.get("/api/logs/snapshot?source=bogus", headers=auth_headers).status_code == 400
+    ls_resp = client.get("/api/logs/snapshot?source=events&lines=20", headers=auth_headers)
+    assert ls_resp.status_code == 200, ls_resp.text
+    assert ls_resp.json()["source"] == "events"
 
     def broken_registry():
         raise TypeError("unexpected keyword xe_root")

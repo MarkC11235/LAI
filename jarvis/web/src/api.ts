@@ -136,6 +136,10 @@ export const api = {
       `/api/diagnostics/markdown${q ? `?${q}` : ""}`,
     );
   },
+  getLogsSnapshot: (source = "all", lines = 120) =>
+    req<{ source: string; lines: string[]; text: string; generated_at: string }>(
+      `/api/logs/snapshot?source=${encodeURIComponent(source)}&lines=${lines}`,
+    ),
   controlService: (name: string, action: "start" | "stop" | "restart") =>
     req<{ ok: boolean }>(`/api/stack/service/${encodeURIComponent(name)}/${action}`, { method: "POST" }),
 

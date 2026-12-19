@@ -111,10 +111,12 @@ export function SwapSystemsView({
   const [logFilter, setLogFilter] = useState("");
   const [logPaused, setLogPaused] = useState(false);
   const [logsExpanded, setLogsExpanded] = useState(false);
-  const [diagBusy, setDiagBusy] = useState(false);
-  const [diagData, setDiagData] = useState<Awaited<ReturnType<typeof api.getDiagnostics>> | null>(null);
-  const [diagError, setDiagError] = useState<string | null>(null);
-  const [diagCopied, setDiagCopied] = useState(false);
+  const [logSource, setLogSource] = useState("all");
+  const [snapBusy, setSnapBusy] = useState(false);
+  const [snapText, setSnapText] = useState<string | null>(null);
+  const [snapError, setSnapError] = useState<string | null>(null);
+  const [snapCopied, setSnapCopied] = useState(false);
+  const [snapFilter, setSnapFilter] = useState("");
   const logPausedRef = useRef(false);
   const refreshInFlightRef = useRef(false);
   const logPreRef = useRef<HTMLPreElement | null>(null);
@@ -735,44 +737,69 @@ export function SwapSystemsView({
         </div>
       </div>
 
-      {/* AI Diagnostics snapshot card */}
+      {/* Unified Service Logs viewer */}
       <div className="hud-card" style={{ marginBottom: 14 }}>
-        <div className="hud-label">
+        <div className="hud-label" style={{ flexWrap: "wrap", gap: 6 }}>
           <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <Activity size={13} /> DIAGNOSTICS
+            <Terminal size={13} /> SERVICE LOGS
           </span>
-          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+            <select
+              className="input"
+              style={{ width: "auto", padding: "3px 8px", fontSize: 11 }}
+              value={logSource}
+              onChange={(e) => setLogSource(e.target.value)}
+            >
+              <option value="all">All services</option>
+              <option value="events">events.jsonl</option>
+              <option value="llama-swap">llama-swap</option>
+              <option value="jarvis">jarvis</option>
+              <option value="opencode">opencode</option>
+              <option value="mcpo">mcpo</option>
+              <option value="speaches">speaches</option>
+              <option value="jarvis-tts">jarvis-tts</option>
+              <option value="searxng">searxng</option>
+              <option value="open-webui">open-webui</option>
+            </select>
+            <input
+              className="input"
+              style={{ width: 150, padding: "3px 8px", fontSize: 11 }}
+              value={snapFilter}
+              onChange={(e) => setSnapFilter(e.target.value)}
+              placeholder="Filter lines..."
+            />
             <button
               type="button"
               className="btn ghost sm"
-              disabled={diagBusy}
+              disabled={snapBusy}
               onClick={() => {
-                setDiagBusy(true);
-                setDiagError(null);
+                setSnapBusy(true);
+                setSnapError(null);
                 void api
-                  .getDiagnostics({ since: "2h" })
-                  .then((d) => setDiagData(d))
-                  .catch((err) => setDiagError(err instanceof Error ? err.message : "Check failed"))
-                  .finally(() => setDiagBusy(false));
+                  .getLogsSnapshot(logSource, 160)
+                  .then((res) => setSnapText(res.text))
+                  .catch((err) => setSnapError(err instanceof Error ? err.message : "Load failed"))
+                  .finally(() => setSnapBusy(false));
               }}
             >
-              {diagBusy ? "Checking..." : "Run Check"}
+              {snapBusy ? "Loading..." : "Load Logs"}
             </button>
             <button
               type="button"
               className="btn primary sm"
-              disabled={diagBusy}
+              disabled={snapBusy}
               onClick={() => {
-                setDiagBusy(true);
-                setDiagError(null);
+                setSnapBusy(true);
+                setSnapError(null);
                 void api
-                  .getDiagnosticsMarkdown({ since: "2h" })
+                  .getLogsSnapshot(logSource, 160)
                   .then(async (res) => {
+                    setSnapText(res.text);
                     if (navigator.clipboard?.writeText) {
-                      await navigator.clipboard.writeText(res.markdown);
+                      await navigator.clipboard.writeText(res.text);
                     } else {
                       const ta = document.createElement("textarea");
-                      ta.value = res.markdown;
+                      ta.value = res.text;
                       ta.style.position = "fixed";
                       ta.style.opacity = "0";
                       document.body.appendChild(ta);
@@ -780,69 +807,29 @@ export function SwapSystemsView({
                       document.execCommand("copy");
                       ta.remove();
                     }
-                    setDiagCopied(true);
-                    window.setTimeout(() => setDiagCopied(false), 2000);
+                    setSnapCopied(true);
+                    window.setTimeout(() => setSnapCopied(false), 2000);
                   })
-                  .catch((err) => setDiagError(err instanceof Error ? err.message : "Copy failed"))
-                  .finally(() => setDiagBusy(false));
+                  .catch((err) => setSnapError(err instanceof Error ? err.message : "Copy failed"))
+                  .finally(() => setSnapBusy(false));
               }}
             >
-              {diagCopied ? "Copied!" : "Copy AI Diag"}
+              {snapCopied ? "Copied!" : "Copy Logs"}
             </button>
           </div>
         </div>
-        {diagError && (
-          <div style={{ fontSize: 12, color: "var(--rose, #f87171)", marginTop: 6 }}>{diagError}</div>
+        {snapError && (
+          <div style={{ fontSize: 12, color: "var(--rose, #f87171)", marginTop: 6 }}>{snapError}</div>
         )}
-        {diagData && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8, fontSize: 12 }}>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {diagData.services.map((s) => (
-                <span key={s.name} className={`pill ${s.up ? "emerald" : "rose"}`} style={{ fontSize: 10 }}>
-                  {s.name}: {s.up ? "OK" : "DOWN"}
-                </span>
-              ))}
-              {diagData.registry.stale_gen && (
-                <span className="pill amber" style={{ fontSize: 10 }}>
-                  stale gen/ (run lai gen &amp;&amp; lai restart)
-                </span>
-              )}
-              {diagData.registry.errors.length > 0 && (
-                <span className="pill rose" style={{ fontSize: 10 }}>
-                  {diagData.registry.errors.length} registry error(s)
-                </span>
-              )}
-            </div>
-            {Object.keys(diagData.memory_mib).length > 0 && (
-              <div style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-dim)" }}>
-                {Object.entries(diagData.memory_mib)
-                  .sort(([a], [b]) => a.localeCompare(b))
-                  .map(([k, v]) => `${k}: ${v} MiB`)
-                  .join(" · ")}
-              </div>
-            )}
-            {diagData.hints.length > 0 && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                {diagData.hints.map((h, idx) => (
-                  <div key={`${h.match}-${idx}`} style={{ fontSize: 11.5, color: "var(--text-muted)" }}>
-                    <strong>{h.cause}</strong> ({h.match}) — {h.fix}
-                  </div>
-                ))}
-              </div>
-            )}
-            {diagData.events.filter((e) => !e.ok).length > 0 && (
-              <div style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--text-muted)" }}>
-                {diagData.events
-                  .filter((e) => !e.ok)
-                  .slice(-5)
-                  .map((e, i) => (
-                    <div key={`${e.at}-${i}`}>
-                      [{e.at}] FAIL {e.kind} {e.target}: {e.summary}
-                    </div>
-                  ))}
-              </div>
-            )}
-          </div>
+        {snapText !== null && (
+          <pre className="systems-log-pre" style={{ marginTop: 8 }}>
+            {snapFilter.trim()
+              ? snapText
+                  .split("\n")
+                  .filter((ln) => ln.toLowerCase().includes(snapFilter.trim().toLowerCase()))
+                  .join("\n") || "(no matching lines)"
+              : snapText || "(empty)"}
+          </pre>
         )}
       </div>
 
