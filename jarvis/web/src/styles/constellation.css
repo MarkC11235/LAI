@@ -418,20 +418,18 @@
     0 0 4px rgba(2, 6, 10, 0.95),
     0 0 10px rgba(2, 6, 10, 0.85);
 }
-/* Text leans toward its emblem: right-aligned on the left of it, centred above or below. */
-.machine-plate[data-align="end"] {
-  align-items: flex-end;
-  text-align: right;
-}
-.machine-plate[data-align="center"] {
+/* Sized to its text and centred, so it reads the same all the way round the orbit. */
+.machine-plate {
+  width: max-content;
   align-items: center;
   text-align: center;
 }
-.machine-plate[data-align="end"] .machine-plate-chips {
-  justify-content: flex-end;
-}
-.machine-plate[data-align="center"] .machine-plate-chips {
+.machine-plate .machine-plate-chips {
   justify-content: center;
+}
+.constellation-emblems .machine-plate,
+.constellation-emblems .constellation-jarvis-label {
+  pointer-events: auto;
 }
 .machine-plate:hover .machine-plate-name {
   color: #fff;

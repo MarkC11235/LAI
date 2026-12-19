@@ -317,23 +317,18 @@ export function CoreConstellation({
   const labelEl = useRef<HTMLDivElement | null>(null);
   const centre = { x: cx, y: cy };
   const emblemTransform = (pl: Placed, deg: number) => `${at(pl.p.x, pl.p.y)} translate(-50%, -50%) rotate(${(-deg).toFixed(3)}deg)`;
-  const plateStyle = (pl: Placed, deg: number) => {
-    const p = turn(pl.p, centre, deg);
-    const u = turn({ x: cx + pl.u.x, y: cy + pl.u.y }, centre, deg);
-    const ux = u.x - cx;
-    const uy = u.y - cy;
-    return {
-      transform: `${at(p.x + ux * (pl.r + 8), p.y + uy * (pl.r + 8))} ${hangFrom({ x: ux, y: uy })}`,
-      align: ux < -0.4 ? "end" : ux > 0.4 ? "start" : "center",
-    };
+  // Text rides in the turning layer, counter-turned to stay upright, then hangs off
+  // its anchor along the on-screen direction v. The rotation in its own transform
+  // also keeps Chrome from snapping it to whole pixels, which made it step.
+  const upright = (anchor: Pt, v: Pt, gap: number, deg: number) => {
+    const s = turn({ x: cx + v.x, y: cy + v.y }, centre, deg);
+    const sx = s.x - cx;
+    const sy = s.y - cy;
+    const off = `translate(${(sx * gap).toFixed(2)}px, ${(sy * gap).toFixed(2)}px)`;
+    return `${at(anchor.x, anchor.y)} rotate(${(-deg).toFixed(3)}deg) ${off} ${hangFrom({ x: sx, y: sy })}`;
   };
-  const labelTransform = (pl: Placed, deg: number) => {
-    const gap = 16;
-    const q = qAt(pl.rim, pl.c, pl.end, 0.45);
-    const pt = turn({ x: q.x + pl.n.x * gap, y: q.y + pl.n.y * gap }, centre, deg);
-    const n = turn({ x: cx + pl.n.x, y: cy + pl.n.y }, centre, deg);
-    return `${at(pt.x, pt.y)} ${hangFrom({ x: n.x - cx, y: n.y - cy })}`;
-  };
+  const plateTransform = (pl: Placed, deg: number) => upright(pl.p, pl.u, pl.r + 8, deg);
+  const labelTransform = (pl: Placed, deg: number) => upright(qAt(pl.rim, pl.c, pl.end, 0.45), pl.n, 16, deg);
   const angle = useOrbit(reduced || !tabActive, (deg) => {
     const ring = `rotate(${deg.toFixed(3)}deg)`;
     if (linksRef.current) linksRef.current.style.transform = ring;
@@ -342,11 +337,7 @@ export function CoreConstellation({
       const em = emblemEls.current.get(pl.node.id);
       if (em) em.style.transform = emblemTransform(pl, deg);
       const plate = plateEls.current.get(pl.node.id);
-      if (plate) {
-        const st = plateStyle(pl, deg);
-        plate.style.transform = st.transform;
-        if (plate.dataset.align !== st.align) plate.dataset.align = st.align;
-      }
+      if (plate) plate.style.transform = plateTransform(pl, deg);
       if (labelEl.current && pl.node.cards.some((card) => card.jarvis)) {
         labelEl.current.style.transform = labelTransform(pl, deg);
       }
@@ -503,37 +494,38 @@ export function CoreConstellation({
         </svg>
       )}
 
-      {placed.map((pl) => {
-        const { node } = pl;
-        if (!node.cards.some((card) => card.jarvis)) return null;
-        // Beside his conduit, a little nearer the core than the emblem, off the line along its normal.
-        const tps = traffic?.nodes[node.id]?.recent?.last_tps;
-        return (
-          <div
-            key={`label:${node.id}`}
-            className="constellation-jarvis-label"
-            ref={labelEl}
-            style={{ transform: labelTransform(pl, deg) }}
-          >
-            <div className="constellation-jarvis-label-main">
-              J.A.R.V.I.S. · {shortModel(jarvisModel)}
-              {tps ? ` · ${tps} t/s` : ""}
-            </div>
-            {runningTurns.slice(0, 2).map((t) => (
-              <div key={t.id} className="constellation-jarvis-label-turn" title={t.mission_title}>
-                {t.label} · {fmtElapsed(t.started_at)}
-              </div>
-            ))}
-            {coordinatorTurns.length > runningTurns.length && (
-              <div className="constellation-jarvis-label-turn queued">
-                +{coordinatorTurns.length - runningTurns.length} queued
-              </div>
-            )}
-          </div>
-        );
-      })}
-
+      {/* Emblems, names and his label turn with the conduits as one layer. */}
       <div className="constellation-emblems" ref={emblemsRef} style={ringStyle}>
+        {placed.map((pl) => {
+          const { node } = pl;
+          if (!node.cards.some((card) => card.jarvis)) return null;
+          // Beside his conduit, a little nearer the core than the emblem, off the line along its normal.
+          const tps = traffic?.nodes[node.id]?.recent?.last_tps;
+          return (
+            <div
+              key={`label:${node.id}`}
+              className="constellation-jarvis-label"
+              ref={labelEl}
+              style={{ transform: labelTransform(pl, deg) }}
+            >
+              <div className="constellation-jarvis-label-main">
+                J.A.R.V.I.S. · {shortModel(jarvisModel)}
+                {tps ? ` · ${tps} t/s` : ""}
+              </div>
+              {runningTurns.slice(0, 2).map((t) => (
+                <div key={t.id} className="constellation-jarvis-label-turn" title={t.mission_title}>
+                  {t.label} · {fmtElapsed(t.started_at)}
+                </div>
+              ))}
+              {coordinatorTurns.length > runningTurns.length && (
+                <div className="constellation-jarvis-label-turn queued">
+                  +{coordinatorTurns.length - runningTurns.length} queued
+                </div>
+              )}
+            </div>
+          );
+        })}
+
         {placed.map((pl) => {
           const { node, r, mem } = pl;
           const jarvisCard = node.cards.find((card) => card.jarvis);
@@ -558,72 +550,70 @@ export function CoreConstellation({
             </button>
           );
         })}
-      </div>
 
-      {placed.map((pl) => {
-        const { node } = pl;
-        const jarvisCard = node.cards.find((card) => card.jarvis);
-        const list = agents.get(node.id) ?? [];
-        const live = machineLive(node, traffic);
-        // The plate goes on the far side of the emblem from the core, so it never covers a conduit.
-        const st = plateStyle(pl, deg);
-        const open = () => onOpenMachine?.(node.key);
-        return (
-          <div key={node.id} className="machine-node">
-            <div
-              ref={(el) => {
-                if (el) plateEls.current.set(node.id, el);
-                else plateEls.current.delete(node.id);
-              }}
-              className={`machine-plate ${node.up ? "" : "offline"} ${jarvisCard ? "jarvis" : ""}`}
-              data-align={st.align}
-              style={{ width: plateW, transform: st.transform }}
-              onClick={open}
-            >
-              <div className="machine-plate-head">
-                <span className="machine-plate-name">{node.label}</span>
-                {jarvisCard && (
-                  <span className="constellation-star" title="Runs J.A.R.V.I.S.">
-                    ★
-                  </span>
+        {placed.map((pl) => {
+          const { node } = pl;
+          const jarvisCard = node.cards.find((card) => card.jarvis);
+          const list = agents.get(node.id) ?? [];
+          const live = machineLive(node, traffic);
+          // The plate goes on the far side of the emblem from the core, so it never covers a conduit.
+          const open = () => onOpenMachine?.(node.key);
+          return (
+            <div key={node.id} className="machine-node">
+              <div
+                ref={(el) => {
+                  if (el) plateEls.current.set(node.id, el);
+                  else plateEls.current.delete(node.id);
+                }}
+                className={`machine-plate ${node.up ? "" : "offline"} ${jarvisCard ? "jarvis" : ""}`}
+                style={{ maxWidth: plateW, transform: plateTransform(pl, deg) }}
+                onClick={open}
+              >
+                <div className="machine-plate-head">
+                  <span className="machine-plate-name">{node.label}</span>
+                  {jarvisCard && (
+                    <span className="constellation-star" title="Runs J.A.R.V.I.S.">
+                      ★
+                    </span>
+                  )}
+                </div>
+                <div className="machine-plate-sub">
+                  {!node.up
+                    ? "offline"
+                    : node.cards
+                        .filter((card) => card.model_id)
+                        .map((card) => shortModel(card.model_id))
+                        .join(" · ") || (live ? "generating" : "idle")}
+                </div>
+                {list.length > 0 && (
+                  <div className="machine-plate-chips">
+                    {list.slice(0, MAX_CHIPS).map((a) => (
+                      <button
+                        type="button"
+                        key={a.key}
+                        className={`constellation-chip state-${a.state}`}
+                        title={a.title}
+                        disabled={!a.sessionId || !onInspectSession}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          if (a.sessionId) onInspectSession?.(a.sessionId);
+                        }}
+                      >
+                        <span className="constellation-chip-dot" />
+                        <span className="constellation-chip-label">{a.label}</span>
+                        {a.state !== "running" && (
+                          <span className="constellation-chip-state">{BADGE_STATE_LABEL[a.state]}</span>
+                        )}
+                      </button>
+                    ))}
+                    {list.length > MAX_CHIPS && <span className="constellation-chip more">+{list.length - MAX_CHIPS}</span>}
+                  </div>
                 )}
               </div>
-              <div className="machine-plate-sub">
-                {!node.up
-                  ? "offline"
-                  : node.cards
-                      .filter((card) => card.model_id)
-                      .map((card) => shortModel(card.model_id))
-                      .join(" · ") || (live ? "generating" : "idle")}
-              </div>
-              {list.length > 0 && (
-                <div className="machine-plate-chips">
-                  {list.slice(0, MAX_CHIPS).map((a) => (
-                    <button
-                      type="button"
-                      key={a.key}
-                      className={`constellation-chip state-${a.state}`}
-                      title={a.title}
-                      disabled={!a.sessionId || !onInspectSession}
-                      onClick={(ev) => {
-                        ev.stopPropagation();
-                        if (a.sessionId) onInspectSession?.(a.sessionId);
-                      }}
-                    >
-                      <span className="constellation-chip-dot" />
-                      <span className="constellation-chip-label">{a.label}</span>
-                      {a.state !== "running" && (
-                        <span className="constellation-chip-state">{BADGE_STATE_LABEL[a.state]}</span>
-                      )}
-                    </button>
-                  ))}
-                  {list.length > MAX_CHIPS && <span className="constellation-chip more">+{list.length - MAX_CHIPS}</span>}
-                </div>
-              )}
             </div>
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
     </div>
   );
 }
