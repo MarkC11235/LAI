@@ -4,15 +4,12 @@ import {
   ArrowLeft,
   ChevronDown,
   ChevronRight,
-  Clock,
   Cpu,
   Eye,
   EyeOff,
   FileCode2,
-  FolderGit2,
   GitBranch,
   GitMerge,
-  Layers,
   Plus,
   RefreshCw,
   Search,
@@ -25,15 +22,29 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { renderSafeMarkdown } from "../utils/markdown";
-import { findModelTarget } from "../utils/targets";
 import { LaunchAgentModal } from "./LaunchAgentModal";
-import { MissionBoard, missionStatusTone } from "./MissionBoard";
+import { MissionBoard } from "./MissionBoard";
+import { AgentRow, SwarmGroup } from "./AgentRows";
+import { AgentsOverview, type OverviewItem } from "./AgentsOverview";
+import {
+  type AgentLine,
+  type AttentionGroup,
+  agentMachine,
+  describeMission,
+  describeSession,
+  describeTask,
+  fmtAgo,
+  GROUP_LABEL,
+  GROUP_ORDER,
+  shortModel,
+} from "../utils/agentStatus";
 import type {
   CodingPermission,
   CodingSessionDetail,
   CodingSessionSummary,
   JarvisSettings,
   Mission,
+  MissionTask,
   ProjectEntry,
   RegistryModel,
   WorktreeInfo,
@@ -48,21 +59,31 @@ interface CodingSessionPanelProps {
 }
 
 type ToolPart = NonNullable<CodingSessionDetail["messages"][number]["parts"]>[number];
-type SidebarTab = "sessions" | "swarms";
+
+/** A row in the Agents list: a standalone session, or a swarm with its workers. */
+type ListEntry =
+  | { kind: "session"; key: string; group: AttentionGroup; line: AgentLine; session: CodingSessionSummary; updated: number }
+  | {
+      kind: "swarm";
+      key: string;
+      group: AttentionGroup;
+      line: AgentLine;
+      mission: Mission;
+      workers: WorkerEntry[];
+      updated: number;
+    };
+
+interface WorkerEntry {
+  key: string;
+  task: MissionTask;
+  session: CodingSessionSummary | null;
+  line: AgentLine;
+}
 
 function repoName(dir: string | undefined | null): string {
   if (!dir) return "workspace";
   const parts = dir.replace(/\/+$/, "").split("/");
   return parts[parts.length - 1] || dir;
-}
-
-function fmtAgo(ts: number | undefined): string {
-  if (!ts) return "";
-  const secs = Math.max(0, Math.floor(Date.now() / 1000 - ts));
-  if (secs < 45) return "just now";
-  if (secs < 3600) return `${Math.floor(secs / 60)}m ago`;
-  if (secs < 86400) return `${Math.floor(secs / 3600)}h ago`;
-  return `${Math.floor(secs / 86400)}d ago`;
 }
 
 function summarizeToolInput(tool: string, input: unknown): string {
@@ -202,8 +223,7 @@ export function CodingSessionPanel({
   const [projects, setProjects] = useState<ProjectEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
 
-  // Navigation state: unified Sessions | Swarms sidebar + full-height right pane
-  const [sidebarTab, setSidebarTab] = useState<SidebarTab>("sessions");
+  // Navigation: one grouped list + the right pane (session, swarm, or the overview when nothing is open)
   const [viewKind, setViewKind] = useState<"session" | "swarm">("session");
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(initialSessionId ?? null);
   const [selectedMissionId, setSelectedMissionId] = useState<string | null>(null);
@@ -283,10 +303,7 @@ export function CodingSessionPanel({
       setSessions(liveSessions);
       setPermissions(sessRes.permissions);
       setProjects(projRes.projects);
-      setSelectedSessionId((prev) => {
-        if (prev && liveSessions.some((s) => s.id === prev)) return prev;
-        return liveSessions[0]?.id ?? null;
-      });
+      setSelectedSessionId((prev) => (prev && liveSessions.some((s) => s.id === prev) ? prev : null));
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -364,95 +381,99 @@ export function CodingSessionPanel({
     setExpandedTools((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  // Map each session_id belonging to a swarm -> { mission, role }
-  const swarmInfoBySession = useMemo(() => {
-    const map = new Map<string, { mission: Mission; role: string }>();
+  // Each session that is a swarm worker -> its mission and task
+  const taskBySession = useMemo(() => {
+    const map = new Map<string, { mission: Mission; task: MissionTask }>();
     for (const m of missions) {
       for (const t of m.tasks) {
-        if (t.opencode_session_id) {
-          map.set(t.opencode_session_id, { mission: m, role: t.role });
-        }
+        if (t.opencode_session_id) map.set(t.opencode_session_id, { mission: m, task: t });
       }
     }
     return map;
   }, [missions]);
 
   const permsBySession = useMemo(() => {
-    const map = new Map<string, number>();
+    const map = new Map<string, CodingPermission[]>();
     for (const p of permissions) {
       const sid = p.sessionID || "";
-      if (sid) map.set(sid, (map.get(sid) ?? 0) + 1);
+      if (sid) map.set(sid, [...(map.get(sid) ?? []), p]);
     }
     return map;
   }, [permissions]);
 
-  const activeSessionCount = useMemo(
-    () =>
-      sessions.filter(
-        (s) => Boolean(s.status?.type && s.status.type !== "idle") || (permsBySession.get(s.id) ?? 0) > 0,
-      ).length,
-    [sessions, permsBySession],
-  );
-
-  const activeSwarmCount = useMemo(
-    () =>
-      missions.filter((m) => !m.hidden_at && ["running", "reviewing", "awaiting_user"].includes(m.status)).length,
-    [missions],
-  );
-
   // Items hidden from the chat leave this list too, unless "Show hidden" is on.
-  // Work still running or waiting on an approval always shows here.
+  // Anything that still needs you or is still working always shows here.
   const [showHidden, setShowHidden] = useState(false);
-  const hiddenSessionCount = sessions.filter(
-    (s) => s.hidden_at && !(s.status?.type && s.status.type !== "idle") && !permsBySession.get(s.id),
-  ).length;
-  const hiddenMissionCount = missions.filter((m) => m.hidden_at && !["running", "reviewing"].includes(m.status)).length;
+  const [expandedSwarms, setExpandedSwarms] = useState<Record<string, boolean>>({});
+  const [finishedOpen, setFinishedOpen] = useState<boolean | null>(null);
 
-  const filteredSessions = useMemo(() => {
+  const { entries, hiddenCount, overviewItems, counts } = useMemo(() => {
     const q = searchFilter.trim().toLowerCase();
-    const visible = showHidden
-      ? sessions
-      : sessions.filter(
-          (s) => !s.hidden_at || s.watch?.alert || Boolean(s.status?.type && s.status.type !== "idle") || permsBySession.has(s.id),
-        );
-    if (!q) return visible;
-    return visible.filter((s) => {
-      const sw = swarmInfoBySession.get(s.id);
-      return (
-        s.title.toLowerCase().includes(q) ||
-        (s.project_dir || "").toLowerCase().includes(q) ||
-        (s.model_id || "").toLowerCase().includes(q) ||
-        (sw?.role || "").toLowerCase().includes(q) ||
-        (sw?.mission.title || "").toLowerCase().includes(q)
-      );
-    });
-  }, [sessions, searchFilter, swarmInfoBySession, showHidden, permsBySession]);
+    const matches = (...fields: Array<string | null | undefined>) =>
+      !q || fields.some((f) => (f || "").toLowerCase().includes(q));
+    const sessionById = new Map(sessions.map((x) => [x.id, x]));
+    const out: ListEntry[] = [];
+    const items: OverviewItem[] = [];
+    let hidden = 0;
 
-  const { activeSessions, recentSessions } = useMemo(() => {
-    const active: CodingSessionSummary[] = [];
-    const recent: CodingSessionSummary[] = [];
-    for (const s of filteredSessions) {
-      const busy = Boolean(s.status?.type && s.status.type !== "idle");
-      const hasPerm = (permsBySession.get(s.id) ?? 0) > 0;
-      if (busy || hasPerm) active.push(s);
-      else recent.push(s);
+    for (const m of missions) {
+      const workers: WorkerEntry[] = m.tasks.map((t) => {
+        const sess = t.opencode_session_id ? sessionById.get(t.opencode_session_id) ?? null : null;
+        return {
+          key: t.id,
+          task: t,
+          session: sess,
+          line: sess ? describeSession(sess, permsBySession.get(sess.id) ?? [], t) : describeTask(t),
+        };
+      });
+      const line = describeMission(m, workers.map((w) => w.line));
+      if (m.hidden_at && line.group === "finished" && !showHidden) {
+        hidden += 1;
+        continue;
+      }
+      if (!matches(m.title, m.goal, m.project, ...m.tasks.flatMap((t) => [t.role, t.title]))) continue;
+      out.push({ kind: "swarm", key: `m:${m.id}`, group: line.group, line, mission: m, workers, updated: m.updated_at });
+      if (m.status === "awaiting_user") {
+        items.push({ key: `m:${m.id}`, title: m.title, line, machine: "", onOpen: () => openSwarm(m.id) });
+      }
+      for (const w of workers) {
+        const sid = w.session?.id ?? null;
+        items.push({
+          key: `t:${w.task.id}`,
+          title: w.task.role,
+          context: m.title,
+          line: w.line,
+          machine: agentMachine(w.session, w.task, models),
+          onOpen: sid ? () => openSession(sid, m) : () => openSwarm(m.id),
+        });
+      }
     }
-    return { activeSessions: active, recentSessions: recent };
-  }, [filteredSessions, permsBySession]);
 
-  const filteredMissions = useMemo(() => {
-    const q = searchFilter.trim().toLowerCase();
-    const visible = showHidden
-      ? missions
-      : missions.filter((m) => !m.hidden_at || ["running", "reviewing"].includes(m.status));
-    if (!q) return visible;
-    return visible.filter(
-      (m) =>
-        m.title.toLowerCase().includes(q) ||
-        m.goal.toLowerCase().includes(q) ||
-        m.project.toLowerCase().includes(q),
-    );
-  }, [missions, searchFilter, showHidden]);
+    for (const x of sessions) {
+      if (taskBySession.has(x.id)) continue;
+      const line = describeSession(x, permsBySession.get(x.id) ?? []);
+      if (x.hidden_at && line.group === "finished" && !showHidden) {
+        hidden += 1;
+        continue;
+      }
+      if (!matches(x.title, x.project_dir, x.repo_dir, x.model_id, x.branch_name)) continue;
+      out.push({ kind: "session", key: `s:${x.id}`, group: line.group, line, session: x, updated: x.updated_at });
+      items.push({
+        key: `s:${x.id}`,
+        title: x.title || repoName(x.repo_dir || x.project_dir),
+        line,
+        machine: agentMachine(x, null, models),
+        onOpen: () => openSession(x.id, null),
+      });
+    }
+
+    out.sort((a, b) => b.updated - a.updated);
+    const tally: Record<AttentionGroup, number> = { needs: 0, working: 0, queued: 0, finished: 0 };
+    for (const i of items) tally[i.line.group] += 1;
+    return { entries: out, hiddenCount: hidden, overviewItems: items, counts: tally };
+    // openSession/openSwarm only set state; leaving them out keeps this from recomputing every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [missions, sessions, permsBySession, taskBySession, searchFilter, showHidden, models]);
 
   const setHidden = async (kind: "mission" | "session", id: string, hidden: boolean) => {
     try {
@@ -617,12 +638,9 @@ export function CodingSessionPanel({
     setSessions((prev) => {
       const next = prev.filter((s) => s.id !== id);
       if (selectedIdRef.current === id) {
-        const fallback = next[0]?.id ?? null;
-        setSelectedSessionId(fallback);
-        if (!fallback) {
-          setDetail(null);
-          setMobilePane("list");
-        }
+        setSelectedSessionId(null);
+        setDetail(null);
+        setMobilePane("list");
       }
       return next;
     });
@@ -664,114 +682,143 @@ export function CodingSessionPanel({
     }
   };
 
-  const renderSessionCard = (s: CodingSessionSummary) => {
-    const busy = Boolean(s.status?.type && s.status.type !== "idle");
-    const permCount = permsBySession.get(s.id) ?? 0;
-    const isSelected = viewKind === "session" && selectedSessionId === s.id;
-    const stateClass = permCount > 0 ? "perm" : busy ? "busy" : "idle";
-    const sw = swarmInfoBySession.get(s.id);
-    return (
-      <div
-        role="button"
-        tabIndex={0}
-        key={s.id}
-        className={`coding-session-card ${isSelected ? "selected" : ""} ${stateClass} ${s.hidden_at ? "hidden-from-chat" : ""}`}
-        onClick={() => openSession(s.id, null)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            openSession(s.id, null);
-          }
-        }}
-        title={`${s.title}\n${s.project_dir || s.id}`}
+  const checkNow = (sid: string) => {
+    void api
+      .checkAgent(sid)
+      .then(() => {
+        setError(null);
+        onNotify("Checking that agent now", "info");
+      })
+      .catch(() => setError("Could not schedule a check. Refresh the agent list."));
+  };
+
+  const sessionActions = (x: CodingSessionSummary) => (
+    <>
+      {x.watch && (
+        <button
+          type="button"
+          className="btn ghost sm coding-card-del"
+          onClick={() => checkNow(x.id)}
+          title={`Read its status again without resending (next check in ${Math.max(
+            0,
+            Math.ceil(x.watch.next_check - Date.now() / 1000),
+          )}s)`}
+          aria-label="Check now"
+        >
+          <RefreshCw size={12} />
+        </button>
+      )}
+      {x.tracked && hideToggle("session", x.id, Boolean(x.hidden_at), x.title)}
+      <button
+        type="button"
+        className="btn ghost sm coding-card-del"
+        onClick={() => void handleDeleteSession(x)}
+        title="Remove session"
+        aria-label="Remove session"
       >
-        <div className="coding-session-top">
-          <span className="coding-session-title">{s.title}</span>
-          <div className="coding-card-top-right">
-            <span
-              className={`pill ${permCount > 0 ? "crimson" : busy ? "amber" : "muted"}`}
-              style={{ fontSize: 9, padding: "1px 6px", flexShrink: 0 }}
-            >
-              {permCount > 0 ? "APPROVAL" : s.watch ? s.watch.state : busy ? s.status?.type || "busy" : "idle"}
-            </span>
-            {s.hidden_at && (
-              <span className="pill muted" style={{ fontSize: 9, padding: "1px 6px" }} title="Hidden from the chat">
-                HIDDEN
-              </span>
-            )}
-            {s.tracked && hideToggle("session", s.id, Boolean(s.hidden_at), s.title)}
+        <Trash2 size={12} />
+      </button>
+    </>
+  );
+
+  const renderEntry = (e: ListEntry) => {
+    if (e.kind === "session") {
+      const x = e.session;
+      return (
+        <AgentRow
+          key={e.key}
+          title={x.title || repoName(x.repo_dir || x.project_dir)}
+          line={e.line}
+          meta={{
+            repo: repoName(x.repo_dir || x.project_dir || x.id),
+            machine: agentMachine(x, null, models),
+            model: shortModel(x.model_id),
+            branch: x.branch_name?.replace(/^jarvis\//, ""),
+            time: fmtAgo(x.updated_at),
+          }}
+          selected={viewKind === "session" && selectedSessionId === x.id}
+          hidden={Boolean(x.hidden_at)}
+          tooltip={`${x.title}\n${x.project_dir || x.id}`}
+          actions={sessionActions(x)}
+          onOpen={() => openSession(x.id, null)}
+        />
+      );
+    }
+    const m = e.mission;
+    const expanded = expandedSwarms[m.id] ?? e.group !== "finished";
+    return (
+      <SwarmGroup
+        key={e.key}
+        title={m.title}
+        project={m.project}
+        line={e.line}
+        done={m.tasks.filter((t) => t.status === "done").length}
+        total={m.tasks.length}
+        selected={viewKind === "swarm" && selectedMissionId === m.id}
+        hidden={Boolean(m.hidden_at)}
+        expanded={expanded}
+        onToggle={() => setExpandedSwarms((prev) => ({ ...prev, [m.id]: !expanded }))}
+        onOpen={() => openSwarm(m.id)}
+        actions={
+          <>
+            {hideToggle("mission", m.id, Boolean(m.hidden_at), m.title)}
             <button
               type="button"
               className="btn ghost sm coding-card-del"
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                void handleDeleteSession(s);
-              }}
-              title="Remove session"
+              onClick={() => void handleDeleteMission(m.id)}
+              title="Remove swarm"
+              aria-label="Remove swarm"
             >
               <Trash2 size={12} />
             </button>
-          </div>
-        </div>
-
-        {s.watch && (
-          <div className="coding-session-meta" style={{flexWrap: "wrap"}}>
-            <span className={s.watch.alert ? "pill crimson" : "coding-meta-chip"}>
-              {s.watch.state} · {Math.floor(s.watch.age / 60)}m since progress
-            </span>
-            <button type="button" className="btn ghost sm" title="Read status again without resending"
-              onClick={(event) => {
-                event.stopPropagation();
-                void api.checkAgent(s.id).then(() => setError(null))
-                  .catch(() => setError("Could not schedule a check. Refresh the agent list."));
-              }}>
-              Check now · next {Math.max(0, Math.ceil(s.watch.next_check - Date.now() / 1000))}s
-            </button>
-          </div>
-        )}
-        <div className="coding-session-meta">
-          <span className="coding-meta-chip">
-            <FolderGit2 size={10} />
-            {repoName(s.repo_dir || s.project_dir || s.id)}
-          </span>
-          {sw && (
-            <span className="coding-meta-chip swarm" title={`Swarm: ${sw.mission.title}`}>
-              <Layers size={9} />
-              {sw.role}
-            </span>
-          )}
-          {s.branch_name && (
-            <span className="coding-meta-chip" style={{ color: "var(--emerald)" }} title={s.branch_name}>
-              <GitBranch size={10} />
-              {s.branch_name.replace(/^jarvis\//, "")}
-            </span>
-          )}
-          {s.model_id && (
-            <span className="coding-meta-chip muted">
-              <Cpu size={10} />
-              {(() => {
-                const tgt = findModelTarget(s.model_id, models);
-                const short = s.model_id.replace("-mtp", "");
-                return tgt && !short.toLowerCase().startsWith(`${tgt.toLowerCase()}/`)
-                  ? `${tgt} · ${short}`
-                  : short;
-              })()}
-            </span>
-          )}
-          {s.updated_at > 0 && (
-            <span className="coding-meta-time">
-              <Clock size={9} />
-              {fmtAgo(s.updated_at)}
-            </span>
-          )}
-        </div>
-      </div>
+          </>
+        }
+      >
+        {e.workers.map((w) => {
+          const sid = w.session?.id ?? w.task.opencode_session_id ?? "";
+          return (
+            <AgentRow
+              key={w.key}
+              nested
+              title={w.task.role}
+              line={w.line}
+              meta={{
+                machine: agentMachine(w.session, w.task, models),
+                model: shortModel(w.session?.model_id || w.task.model_id),
+                time: w.session ? fmtAgo(w.session.updated_at) : "",
+              }}
+              selected={viewKind === "session" && Boolean(sid) && selectedSessionId === sid}
+              disabled={!sid}
+              tooltip={w.task.title && w.task.title !== w.task.role ? w.task.title : undefined}
+              actions={w.session?.watch ? sessionActions(w.session) : undefined}
+              onOpen={() => sid && openSession(sid, m)}
+            />
+          );
+        })}
+      </SwarmGroup>
     );
   };
 
+  const grouped = GROUP_ORDER.map((g) => ({ group: g, list: entries.filter((e) => e.group === g) }));
+  const activeTotal = counts.needs + counts.working + counts.queued;
+  const showFinished = finishedOpen ?? activeTotal === 0;
+  const selectedTask = selectedSessionId ? taskBySession.get(selectedSessionId)?.task ?? null : null;
+  const selectedLine = selectedSummary
+    ? describeSession(selectedSummary, permsBySession.get(selectedSummary.id) ?? [], selectedTask)
+    : null;
+  const lastTool = useMemo(() => {
+    const msgs = detail?.messages ?? [];
+    for (let i = msgs.length - 1; i >= 0; i -= 1) {
+      const parts = msgs[i].parts ?? [];
+      for (let j = parts.length - 1; j >= 0; j -= 1) {
+        if (parts[j].type === "tool") return parts[j];
+      }
+    }
+    return null;
+  }, [detail]);
+
   const parentSwarmForSession =
-    returnToMission ?? (selectedSessionId ? swarmInfoBySession.get(selectedSessionId)?.mission ?? null : null);
+    returnToMission ?? (selectedSessionId ? taskBySession.get(selectedSessionId)?.mission ?? null : null);
 
   return (
     <div className={`coding-layout mobile-${mobilePane}`}>
@@ -782,11 +829,27 @@ export function CodingSessionPanel({
             <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
               <span className={`hud-dot ${opencodeUp ? "emerald" : "off"}`} />
               <div style={{ minWidth: 0 }}>
-                <div className="coding-list-brand">AGENTS</div>
-                <div className="coding-list-sub">{watcherHealth}</div>
-                <div className="coding-list-sub">
+                <button
+                  type="button"
+                  className="coding-list-brand agents-home"
+                  onClick={() => {
+                    setSelectedSessionId(null);
+                    setViewKind("session");
+                    setReturnToMission(null);
+                  }}
+                  title="Overview of every agent"
+                >
+                  AGENTS
+                </button>
+                <div className="coding-list-sub" title={watcherHealth}>
                   {opencodeUp
-                    ? `${activeSessionCount} active · ${sessions.length} sessions`
+                    ? [
+                        counts.needs ? `${counts.needs} need you` : "",
+                        `${counts.working} working`,
+                        counts.queued ? `${counts.queued} queued` : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")
                     : "OpenCode standby (:4096)"}
                 </div>
               </div>
@@ -813,43 +876,13 @@ export function CodingSessionPanel({
             </div>
           </div>
 
-          <div className="agents-seg-tabs">
-            <button
-              type="button"
-              className={`agents-seg-btn ${sidebarTab === "sessions" ? "active" : ""}`}
-              onClick={() => setSidebarTab("sessions")}
-            >
-              <Terminal size={12} />
-              <span>Sessions</span>
-              <span className={`agents-seg-count ${activeSessionCount > 0 ? "amber" : ""}`}>
-                {sessions.length}
-              </span>
-            </button>
-            <button
-              type="button"
-              className={`agents-seg-btn ${sidebarTab === "swarms" ? "active" : ""}`}
-              onClick={() => {
-                setSidebarTab("swarms");
-                if (selectedMissionId) {
-                  setViewKind("swarm");
-                }
-              }}
-            >
-              <Layers size={12} />
-              <span>Swarms</span>
-              <span className={`agents-seg-count ${activeSwarmCount > 0 ? "amber" : ""}`}>
-                {missions.length}
-              </span>
-            </button>
-          </div>
-
           <div className="coding-search-wrap">
             <Search size={12} className="coding-search-icon" />
             <input
               className="input coding-search-input"
               value={searchFilter}
               onChange={(e) => setSearchFilter(e.target.value)}
-              placeholder={sidebarTab === "sessions" ? "Filter sessions, repos, roles..." : "Filter swarms..."}
+              placeholder="Filter agents, swarms, repos, roles…"
             />
           </div>
         </div>
@@ -911,110 +944,49 @@ export function CodingSessionPanel({
             >
               <EyeOff size={11} /> Hide all finished
             </button>
-            {(sidebarTab === "sessions" ? hiddenSessionCount : hiddenMissionCount) > 0 && (
+            {(hiddenCount > 0 || showHidden) && (
               <label className="agents-show-hidden">
                 <input type="checkbox" checked={showHidden} onChange={(e) => setShowHidden(e.target.checked)} />
-                Show hidden ({sidebarTab === "sessions" ? hiddenSessionCount : hiddenMissionCount})
+                Show hidden{hiddenCount ? ` (${hiddenCount})` : ""}
               </label>
             )}
           </div>
 
-          {sidebarTab === "sessions" ? (
-            <div className="coding-session-list">
-              {activeSessions.length > 0 && (
-                <>
-                  <div className="agents-group-label amber">ACTIVE ({activeSessions.length})</div>
-                  {activeSessions.map(renderSessionCard)}
-                </>
-              )}
-              {recentSessions.length > 0 && (
-                <>
-                  {activeSessions.length > 0 && (
-                    <div className="agents-group-label">RECENT ({recentSessions.length})</div>
+          <div className="agent-groups">
+            {grouped.map(({ group, list }) => {
+              if (list.length === 0) return null;
+              const collapsed = group === "finished" && !showFinished;
+              return (
+                <section key={group} className={`agent-group g-${group}`}>
+                  {group === "finished" ? (
+                    <button
+                      type="button"
+                      className="agents-group-label agent-group-toggle"
+                      onClick={() => setFinishedOpen(!showFinished)}
+                      aria-expanded={!collapsed}
+                    >
+                      {collapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
+                      {GROUP_LABEL[group]} ({list.length})
+                    </button>
+                  ) : (
+                    <div className="agents-group-label">
+                      {GROUP_LABEL[group]} ({list.length})
+                    </div>
                   )}
-                  {recentSessions.map(renderSessionCard)}
-                </>
-              )}
-              {filteredSessions.length === 0 && (
-                <div style={{ fontSize: 12, color: "var(--text-dim)", textAlign: "center", padding: 18 }}>
-                  {sessions.length === 0
-                    ? "No coding sessions yet. Ask J.A.R.V.I.S. or click + New."
-                    : "No sessions match that filter."}
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="coding-session-list">
-              {filteredMissions.map((m) => {
-                const done = m.tasks.filter((t) => t.status === "done").length;
-                const isSelected = viewKind === "swarm" && selectedMissionId === m.id;
-                const isRunning = ["running", "reviewing", "awaiting_user"].includes(m.status);
-                return (
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    key={m.id}
-                    className={`coding-session-card ${isSelected ? "selected" : ""} ${isRunning ? "busy" : "idle"} ${
-                      m.hidden_at ? "hidden-from-chat" : ""
-                    }`}
-                    onClick={() => openSwarm(m.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        openSwarm(m.id);
-                      }
-                    }}
-                  >
-                    <div className="coding-session-top">
-                      <span className="coding-session-title">{m.title}</span>
-                      <div className="coding-card-top-right">
-                        <span
-                          className={`pill ${missionStatusTone(m.status)}`}
-                          style={{ fontSize: 9, padding: "1px 6px", flexShrink: 0 }}
-                        >
-                          {m.status === "awaiting_user" ? "READY" : m.status.toUpperCase()}
-                        </span>
-                        {m.hidden_at && (
-                          <span className="pill muted" style={{ fontSize: 9, padding: "1px 6px" }} title="Hidden from the chat">
-                            HIDDEN
-                          </span>
-                        )}
-                        {hideToggle("mission", m.id, Boolean(m.hidden_at), m.title)}
-                        <button
-                          type="button"
-                          className="btn ghost sm coding-card-del"
-                          onClick={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            void handleDeleteMission(m.id);
-                          }}
-                          title="Remove swarm"
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    </div>
-                    <div className="coding-session-meta">
-                      <span className="coding-meta-chip">
-                        <FolderGit2 size={10} /> {m.project}
-                      </span>
-                      <span className="coding-meta-chip muted">
-                        <Layers size={9} /> {done}/{m.tasks.length} done
-                      </span>
-                      <span className="coding-meta-chip muted">{m.mode}</span>
-                    </div>
-                  </div>
-                );
-              })}
-              {filteredMissions.length === 0 && (
-                <div style={{ fontSize: 12, color: "var(--text-dim)", textAlign: "center", padding: 18 }}>
-                  {missions.length === 0
-                    ? "No swarms yet. Ask J.A.R.V.I.S. to coordinate a swarm or click + New."
-                    : "No swarms match that filter."}
-                </div>
-              )}
-            </div>
-          )}
+                  {!collapsed && list.map(renderEntry)}
+                </section>
+              );
+            })}
+            {entries.length === 0 && (
+              <div style={{ fontSize: 12, color: "var(--text-dim)", textAlign: "center", padding: 18 }}>
+                {sessions.length === 0 && missions.length === 0
+                  ? "No agents yet. Ask J.A.R.V.I.S. or click + New."
+                  : searchFilter
+                    ? "Nothing matches that filter."
+                    : "Everything here is hidden. Tick Show hidden to see it."}
+              </div>
+            )}
+          </div>
         </div>
       </aside>
 
@@ -1053,10 +1025,7 @@ export function CodingSessionPanel({
                         type="button"
                         className="btn ghost sm"
                         style={{ padding: "2px 7px", fontSize: 10.5, color: "var(--cyan)" }}
-                        onClick={() => {
-                          setSidebarTab("swarms");
-                          openSwarm(parentSwarmForSession.id);
-                        }}
+                        onClick={() => openSwarm(parentSwarmForSession.id)}
                         title={`Return to Swarm: ${parentSwarmForSession.title}`}
                       >
                         <ArrowLeft size={11} /> Swarm: {parentSwarmForSession.title.slice(0, 24)}
@@ -1067,8 +1036,8 @@ export function CodingSessionPanel({
                     </div>
                   </div>
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", flexShrink: 0 }}>
-                    <span className={`pill ${detail.status?.type !== "idle" ? "amber" : "emerald"}`}>
-                      {detail.status?.type || "idle"}
+                    <span className={`pill ${selectedLine ? selectedLine.tone : detail.status?.type !== "idle" ? "amber" : "emerald"}`}>
+                      {selectedLine?.label || detail.status?.type || "idle"}
                     </span>
                     <button
                       type="button"
@@ -1168,6 +1137,35 @@ export function CodingSessionPanel({
                     )}
                   </div>
                 </div>
+
+                {selectedLine && (
+                  <div className={`agent-now tone-${selectedLine.tone}`}>
+                    <span className="agent-now-state">
+                      <span className="agent-row-dot" />
+                      {selectedLine.text}
+                    </span>
+                    {lastTool && (
+                      <span
+                        className={`agent-now-chip ${lastTool.state?.status === "running" ? "live" : ""}`}
+                        title={lastTool.state?.title || summarizeToolInput(lastTool.tool || "", lastTool.state?.input)}
+                      >
+                        <Wrench size={10} /> {lastTool.state?.status === "running" ? "Running" : "Last tool"}:{" "}
+                        <strong>{lastTool.tool}</strong>{" "}
+                        {lastTool.state?.title || summarizeToolInput(lastTool.tool || "", lastTool.state?.input)}
+                      </span>
+                    )}
+                    {agentMachine(selectedSummary, selectedTask, models) && (
+                      <span className="agent-now-chip">
+                        <Cpu size={10} /> {agentMachine(selectedSummary, selectedTask, models)}
+                      </span>
+                    )}
+                    {detail.diffs.length > 0 && (
+                      <span className="agent-now-chip">
+                        <FileCode2 size={10} /> {detail.diffs.length} file{detail.diffs.length > 1 ? "s" : ""} changed
+                      </span>
+                    )}
+                  </div>
+                )}
 
                 {filesOpen && detail.diffs.length > 0 && (
                   <div style={{ display: "flex", flexWrap: "wrap", gap: 5, paddingTop: 7, borderTop: "1px solid var(--border-subtle)" }}>
@@ -1304,35 +1302,28 @@ export function CodingSessionPanel({
             </div>
           </>
         ) : (
-          <div style={{ margin: "auto", textAlign: "center", color: "var(--text-muted)", maxWidth: 420, padding: 20 }}>
-            <div style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--cyan)", marginBottom: 8 }}>
-              AGENTS &amp; SWARM COMMAND CENTER
-            </div>
-            <p style={{ fontSize: 13, lineHeight: 1.5, margin: "0 0 14px" }}>
-              Select a session or swarm on the left, click <strong>+ New</strong> to dispatch work, or ask
-              J.A.R.V.I.S. verbally.
-            </p>
-            <button type="button" className="btn primary" onClick={() => setLaunchModalOpen(true)}>
-              <Plus size={14} /> Launch Agent or Swarm
-            </button>
-          </div>
+          <AgentsOverview
+            counts={counts}
+            items={overviewItems}
+            watcherHealth={watcherHealth}
+            opencodeUp={opencodeUp}
+            onLaunch={() => setLaunchModalOpen(true)}
+          />
         )}
       </div>
 
       {launchModalOpen && (
         <LaunchAgentModal
-          initialKind={sidebarTab === "swarms" ? "swarm" : "session"}
+          initialKind="session"
           settings={settings}
           models={models}
           projects={projects}
           onClose={() => setLaunchModalOpen(false)}
           onSessionLaunched={(sid) => {
-            setSidebarTab("sessions");
             openSession(sid, null);
             void refreshList();
           }}
           onSwarmLaunched={(mid) => {
-            setSidebarTab("swarms");
             openSwarm(mid);
             void refreshMissions();
             void refreshList();

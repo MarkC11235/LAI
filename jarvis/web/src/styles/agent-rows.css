@@ -1,0 +1,502 @@
+/* --- Agents list: grouped rows that say what each agent is doing ---------- */
+
+.agent-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.agent-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.agent-group.g-needs > .agents-group-label {
+  color: var(--crimson);
+}
+.agent-group.g-working > .agents-group-label {
+  color: var(--amber);
+}
+.agent-group-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  text-align: left;
+}
+.agent-group-toggle:hover {
+  color: var(--text-muted);
+}
+
+.agents-home {
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+.agents-home:hover {
+  color: #ffd27a;
+}
+
+/* Tone drives the dot and label colour of a row, group, overview row or Now strip. */
+.tone-crimson {
+  --tone: var(--crimson);
+}
+.tone-amber {
+  --tone: var(--amber);
+}
+.tone-emerald {
+  --tone: var(--emerald);
+}
+.tone-cyan {
+  --tone: var(--cyan);
+}
+.tone-muted {
+  --tone: var(--text-dim);
+}
+
+.agent-row-dot {
+  width: 7px;
+  height: 7px;
+  margin-top: 5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--tone);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--tone) 70%, transparent);
+}
+.tone-amber .agent-row-dot,
+.tone-crimson .agent-row-dot {
+  animation: title-core-breathe 1.6s ease-in-out infinite;
+}
+.tone-muted .agent-row-dot {
+  box-shadow: none;
+}
+
+.agent-row {
+  display: flex;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(8, 18, 28, 0.7);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s;
+  outline: none;
+}
+.agent-row:hover,
+.agent-row:focus-visible {
+  border-color: color-mix(in srgb, var(--tone) 45%, var(--border-subtle));
+  background: rgba(13, 27, 42, 0.9);
+}
+.agent-row.selected {
+  border-color: var(--tone);
+  background: color-mix(in srgb, var(--tone) 8%, rgba(13, 27, 42, 0.95));
+}
+.agent-row.tone-crimson:not(.selected) {
+  border-color: rgba(255, 77, 94, 0.35);
+}
+.agent-row.is-hidden {
+  opacity: 0.6;
+}
+.agent-row.disabled {
+  cursor: default;
+}
+.agent-row.nested {
+  padding: 6px 8px;
+  border-color: transparent;
+  background: transparent;
+}
+.agent-row.nested:hover,
+.agent-row.nested.selected {
+  background: rgba(13, 27, 42, 0.9);
+}
+.agent-row.nested.selected {
+  border-color: var(--tone);
+}
+
+.agent-row-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.agent-row-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 20px;
+}
+.agent-row-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-row.nested .agent-row-title {
+  font-size: 12px;
+  font-weight: 500;
+}
+.agent-row-tag {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--text-dim);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+.agent-row-time {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.agent-row-actions {
+  display: none;
+  align-items: center;
+  gap: 2px;
+}
+.agent-row:hover > .agent-row-body > .agent-row-top > .agent-row-actions,
+.agent-row:focus-within > .agent-row-body > .agent-row-top > .agent-row-actions,
+.swarm-group-head:hover .agent-row-actions,
+.swarm-group-head:focus-within .agent-row-actions {
+  display: inline-flex;
+}
+.agent-row:hover .agent-row-time,
+.swarm-group-head:hover .agent-row-time {
+  display: none;
+}
+.agent-row-actions .coding-card-del {
+  opacity: 1;
+}
+
+.agent-row-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.agent-row-label {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--tone);
+}
+.agent-row-text {
+  min-width: 0;
+  color: var(--text-muted);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.agent-row-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-dim);
+}
+.agent-row-meta > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-row-machine {
+  color: var(--cyan-dim);
+}
+.agent-row-branch {
+  color: color-mix(in srgb, var(--emerald) 75%, transparent);
+}
+
+/* Swarm group */
+.swarm-group {
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: rgba(8, 18, 28, 0.7);
+  overflow: hidden;
+  transition: border-color 0.15s;
+}
+.swarm-group.tone-crimson {
+  border-color: rgba(255, 77, 94, 0.35);
+}
+.swarm-group.selected {
+  border-color: var(--tone);
+}
+.swarm-group.is-hidden {
+  opacity: 0.6;
+}
+.swarm-group-head {
+  display: flex;
+  gap: 6px;
+  padding: 9px 10px 9px 6px;
+  cursor: pointer;
+  outline: none;
+}
+.swarm-group-head:hover,
+.swarm-group-head:focus-visible {
+  background: rgba(13, 27, 42, 0.9);
+}
+.swarm-group-toggle {
+  align-self: flex-start;
+  padding: 2px;
+  border: 0;
+  background: none;
+  color: var(--text-dim);
+  cursor: pointer;
+  border-radius: 4px;
+}
+.swarm-group-toggle:hover {
+  color: var(--text-main);
+  background: rgba(56, 232, 255, 0.08);
+}
+.swarm-group-icon {
+  color: var(--tone);
+  flex-shrink: 0;
+}
+.swarm-progress {
+  height: 3px;
+  margin: 2px 0 1px;
+  border-radius: 2px;
+  background: rgba(56, 232, 255, 0.1);
+  overflow: hidden;
+}
+.swarm-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--tone);
+  transition: width 0.5s ease;
+}
+.swarm-group-workers {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 6px 6px 20px;
+  border-top: 1px solid rgba(56, 232, 255, 0.07);
+}
+
+/* Session detail: the "Now" strip */
+.agent-now {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding-top: 8px;
+  margin-top: 2px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 11.5px;
+}
+.agent-now-state {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 7px;
+  color: var(--text-main);
+  min-width: 0;
+}
+.agent-now-state .agent-row-dot {
+  margin-top: 4px;
+}
+.agent-now-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-now-chip strong {
+  color: var(--text-main);
+  font-weight: 600;
+}
+.agent-now-chip.live {
+  border-color: rgba(245, 166, 35, 0.45);
+  color: var(--amber);
+}
+
+/* Overview (nothing selected) */
+.agents-overview {
+  height: 100%;
+  overflow-y: auto;
+  padding: 8px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.agents-overview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.agents-overview-title {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+.agents-overview-sub {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 3px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+.agents-overview-stats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+.agents-overview-stat {
+  --tone: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--tone) 35%, transparent);
+  background: color-mix(in srgb, var(--tone) 6%, rgba(8, 18, 28, 0.9));
+}
+.agents-overview-stat.g-needs {
+  --tone: var(--crimson);
+}
+.agents-overview-stat.g-working {
+  --tone: var(--amber);
+}
+.agents-overview-stat.g-queued {
+  --tone: var(--cyan);
+}
+.agents-overview-stat.zero {
+  --tone: var(--text-dim);
+  opacity: 0.7;
+}
+.agents-overview-stat-value {
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.1;
+  color: var(--tone);
+}
+.agents-overview-stat-label {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.agents-overview-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.agents-overview-empty {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.agents-overview-machine {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+.agents-overview-machine-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--cyan);
+}
+.agents-overview-machine-name span {
+  color: var(--text-dim);
+}
+.agents-overview-row {
+  display: grid;
+  grid-template-columns: auto minmax(120px, 0.6fr) 1fr;
+  align-items: start;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(8, 18, 28, 0.7);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.agents-overview-row:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--tone) 50%, var(--border-subtle));
+  background: rgba(13, 27, 42, 0.9);
+}
+.agents-overview-row:disabled {
+  cursor: default;
+}
+.agents-overview-row-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agents-overview-row-context {
+  font-weight: 400;
+  color: var(--text-dim);
+}
+.agents-overview-row-text {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tone-amber .agent-row-dot,
+  .tone-crimson .agent-row-dot {
+    animation: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .agent-row-actions {
+    display: inline-flex;
+  }
+  .agent-row-time {
+    display: none;
+  }
+  .agents-overview {
+    padding: 12px;
+  }
+  .agents-overview-stats {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .agents-overview-row {
+    grid-template-columns: auto 1fr;
+  }
+  .agents-overview-row-text {
+    grid-column: 2;
+  }
+}

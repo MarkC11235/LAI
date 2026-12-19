@@ -1,6 +1,6 @@
 # J.A.R.V.I.S. UI refresh plan
 
-Status: Phases 1–2 done (2026-12-19); Phases 3–4 planned. Frontend only (`jarvis/web/`), on the
+Status: Phases 1–3 done (2026-12-19); Phase 4 planned. Frontend only (`jarvis/web/`), on the
 `jarvis-web` worktree branch. No backend or API changes: every view below is
 built from endpoints that exist today.
 
@@ -101,7 +101,14 @@ is open.
 - **No selection → overview:** counts per group, the newest supervision events,
   and what's running on each machine.
 - Mission board: dependencies shown as a small step list, and notes as a
-  timeline.
+  timeline. (Not done yet: the board already shows "waits for" and wait
+  reasons; left for Phase 4.)
+
+Done. States and sentences come from `utils/agentStatus.ts` (pure); rows from
+`AgentRows.tsx`; the overview from `AgentsOverview.tsx`. The list no longer
+auto-selects the first session, so the overview is what you see first. Check
+now, hide and delete appear on hover (always on phones). Unused styles of the
+old cards and tabs are removed in Phase 4.
 
 ## Phase 4: smoothness and polish
 
