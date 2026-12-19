@@ -270,6 +270,11 @@ export const api = {
     req<{ ok: boolean; mission: Mission }>(`/api/missions/${encodeURIComponent(id)}/abort`, {
       method: "POST",
     }),
+  setMissionMode: (id: string, mode: "supervised" | "autonomous") =>
+    req<Mission>(`/api/missions/${encodeURIComponent(id)}/mode`, {
+      method: "POST",
+      body: JSON.stringify({ mode }),
+    }),
   // Hiding only clears an item from the chat; nothing is stopped, merged or deleted.
   hideMission: (id: string) =>
     req<Mission>(`/api/missions/${encodeURIComponent(id)}/hide`, { method: "POST" }),

@@ -316,12 +316,22 @@ export function MissionBoard({
               <span className={`pill ${missionStatusTone(currentMission.status)}`} style={{ fontSize: 9.5 }}>
                 {currentMission.status.replace("_", " ").toUpperCase()}
               </span>
-              <span
+              <button
+                type="button"
                 className={`pill ${currentMission.mode === "autonomous" ? "emerald" : "muted"}`}
-                style={{ fontSize: 9.5 }}
+                style={{ fontSize: 9.5, cursor: "pointer", border: "none" }}
+                onClick={() => {
+                  const next = currentMission.mode === "autonomous" ? "supervised" : "autonomous";
+                  void api.setMissionMode(currentMission.id, next);
+                }}
+                title={
+                  currentMission.mode === "autonomous"
+                    ? "Autonomous: clean merges run without approval. Click to switch to supervised."
+                    : "Supervised: merges require approval. Click to switch this swarm to autonomous."
+                }
               >
                 {currentMission.mode.toUpperCase()}
-              </span>
+              </button>
               <button
                 type="button"
                 className="btn ghost sm"

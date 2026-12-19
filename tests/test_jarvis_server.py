@@ -1421,11 +1421,15 @@ def test_mission_dag_scheduler_and_lifecycle(tmp_path: Path):
     assert "Added api.py" in rev_prompt
     assert "API contract: expose /api/x" in rev_prompt
 
-    # Supervised mode blocks tool merge; allow_supervised (HUD click) merges both cleanly
+    # Supervised mode blocks tool merge; switching Settings to autonomous unblocks it
     blocked = mgr.merge_mission(mission["id"], allow_supervised=False)
     assert blocked["ok"] is False and blocked["requires_approval"] is True
 
-    merged = mgr.merge_mission(mission["id"], allow_supervised=True, cleanup=True)
+    db.update_settings({"orchestrator_mode": "autonomous"})
+    try:
+        merged = mgr.merge_mission(mission["id"], allow_supervised=False, cleanup=True)
+    finally:
+        db.update_settings({"orchestrator_mode": "supervised"})
     assert merged["ok"] is True
     assert len(merged["merged"]) == 2
     assert (repo / "api.py").is_file()

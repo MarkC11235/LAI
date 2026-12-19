@@ -954,9 +954,11 @@ class MissionManager:
         if not mission:
             raise MissionError(f"Mission '{mission_id}' not found.")
 
-        mode = str(mission.get("mode") or "supervised")
+        mission_mode = str(mission.get("mode") or "supervised")
         repo = Path(mission["repo_dir"])
         settings = self.db.get_settings()
+        global_mode = str(settings.get("orchestrator_mode") or "supervised")
+        mode = "autonomous" if "autonomous" in (mission_mode, global_mode) else mission_mode
         projects_root = Path(str(settings["projects_root"])).expanduser()
 
         mergeable = [

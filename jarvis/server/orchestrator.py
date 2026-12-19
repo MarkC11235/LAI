@@ -636,7 +636,9 @@ class MissionOrchestrator:
             return None
 
         mission = status_bundle["mission"]
-        mode = str(mission.get("mode") or "supervised")
+        mission_mode = str(mission.get("mode") or "supervised")
+        global_mode = str(settings.get("orchestrator_mode") or "supervised")
+        mode = "autonomous" if "autonomous" in (mission_mode, global_mode) else mission_mode
         tasks = mission.get("tasks") or []
         wt_checks = status_bundle.get("worktrees") or {}
 

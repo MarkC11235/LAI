@@ -1450,6 +1450,18 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         hub.publish("coding_session_updated", {"session_id": session_id, "hidden_at": rec.get("hidden_at")})
         return rec
 
+    @app.post("/api/missions/{mission_id}/mode")
+    async def api_set_mission_mode(mission_id: str, request: Request) -> dict[str, Any]:
+        payload = await request.json()
+        mode = str((payload if isinstance(payload, dict) else {}).get("mode") or "").strip().lower()
+        if mode not in ("supervised", "autonomous"):
+            raise HTTPException(status_code=400, detail="mode must be 'supervised' or 'autonomous'")
+        mission = db.update_mission(mission_id, mode=mode)
+        if not mission:
+            raise HTTPException(status_code=404, detail="Mission not found")
+        hub.publish("mission_updated", mission)
+        return mission
+
     @app.post("/api/missions/{mission_id}/hide")
     async def api_hide_mission(mission_id: str) -> dict[str, Any]:
         return _set_mission_hidden(mission_id, True)
