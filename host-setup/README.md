@@ -150,3 +150,19 @@ Inspect correctness fields, finish reasons and expected row count alongside
 the process exit status. Timing includes local HTTP and streaming. Prefix
 cache hits in direct requests may differ from agent sessions that modify
 earlier messages or tool definitions. See [measured results](../docs/mistral-nano-benchmarks.md).
+
+## 18. Voice node (run on mark-Victus)
+
+Makes Victus J.A.R.V.I.S.'s first-choice STT/TTS node. Needs Docker, the NVIDIA
+driver, the NVIDIA Container Toolkit and Tailscale on Victus.
+
+```bash
+bash host-setup/18-voice-node.sh               # Speaches (CUDA) + Piper
+bash host-setup/18-voice-node.sh --chatterbox  # also Chatterbox (CPU)
+```
+
+Paste back the smoke-test transcript, the warm STT time and the GPU memory
+lines, so they can go into `docs/findings.md` and replace the VRAM estimates
+in `hosts/mark-Victus.py`. Then restart `lai-jarvis` on the main box. Details:
+[operations: voice on a peer](../docs/operations.md#voice-on-a-peer-mark-victus).
+

@@ -25,6 +25,7 @@ strictly on `127.0.0.1`.
 | **Compute peer `llama-swap`** (e.g. `mark-HP`) | `127.0.0.1:9090` *(on peer)* | `systemd --user` (`lai up`) | `https://<peer>.<tailnet>.ts.net:9443/` | Tailnet-only; proxied by main box's `peers:` block |
 | **Speaches** (Whisper STT + Kokoro TTS) | `127.0.0.1:8001` | Docker Compose (`lai stack`) | *(loopback only)* | — |
 | **`jarvis-tts`** (Piper J.A.R.V.I.S. TTS) | `127.0.0.1:8003` | Docker Compose (`lai stack`) | *(loopback only)* | — |
+| **Voice peer** (Speaches, Piper, Chatterbox on `mark-Victus`) | `127.0.0.1:8001/8003/8004` *(on peer)* | `compose.voice-node.yaml` (`host-setup/18-voice-node.sh`) | `https://<peer>.<tailnet>.ts.net:8001` (`:8003`, `:8004`) | Tailnet-only, no app auth; called by the main box's J.A.R.V.I.S. (`Settings.voice_peers`) |
 | **`mcpo`** (shared MCP bridge) | `127.0.0.1:8002` | `lai mcpo` / hotkey | *(loopback only)* | — |
 | **SearXNG** (meta-search) | `127.0.0.1:8888` | Docker Compose (`lai stack`) | *(loopback only)* | — |
 

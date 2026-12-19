@@ -341,6 +341,18 @@ def test_peer_warnings_fire_on_bad_key_url_collision_and_default(host_for):
     assert_warn(found, "small_model='bad/key/local' is a remote peer model")
 
 
+def test_voice_peer_must_name_a_peer(host_for):
+    reg = make_registry(make_model(id="local"), peers=(make_peer("hp"),), voice_peers=("victus",))
+    found = findings(reg, host_for(reg))
+    assert messages(found, Severity.ERROR) == []
+    assert_warn(found, "voice_peers names 'victus', which is not in Settings.peers")
+
+
+def test_known_voice_peer_is_clean(host_for):
+    reg = make_registry(make_model(id="local"), peers=(make_peer("hp"),), voice_peers=("hp",))
+    assert findings(reg, host_for(reg)) == []
+
+
 def test_every_rule_is_registered():
     """A rule function that is not in a table never runs; catch that here."""
     registered = set(checks.REGISTRY_RULES) | set(checks.COMMON_RULES)

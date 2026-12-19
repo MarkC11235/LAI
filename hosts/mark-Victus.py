@@ -19,10 +19,13 @@ SETTINGS = Settings(
     oneapi_setvars=None,
     # 6141 MiB total; the display runs on the AMD iGPU (PRIME on-demand).
     # Largest load measured: 5724 MiB (Bonsai PTQ1_0, -ngl 52). One more layer
-    # needed ~230 MiB more and failed, so usable is between the two.
-    cards={"CUDA0": 5.6},
-    default_model="qwen35-9b",
-    small_model="qwen35-9b",
+    # needed ~230 MiB more and failed, so usable is between the two: 5.6.
+    # Victus is a voice node first (docs/peer-roles-plan.md): ~1.0 GB of that is
+    # left for Speaches' Whisper + Kokoro on CUDA (compose.voice-node.yaml).
+    # An estimate: replace with nvidia-smi under load.
+    cards={"CUDA0": 4.6},
+    default_model="qwen4-35b",
+    small_model="qwen4-35b",
     # No searxng MCP here yet: it needs Docker and node on this machine, so
     # opencode's built-in webfetch stays enabled.
 )
@@ -45,6 +48,8 @@ QWEN_THINKING_SAMPLER = {
 # tool calls, so every smoke rung exercises something real.
 QWEN3_TINY = Model(
     id="qwen3-0.6b",
+    # Off: Victus is a voice node first, and this doesn't fit beside Speaches (~1 GB).
+    enabled=False,
     name="Qwen3-0.6B Q8_0 · CUDA0 · plumbing test",
     weights="Qwen3-0.6B/Qwen3-0.6B-Q8_0.gguf",
     # 32768 is the smallest context the check accepts without a warning for
@@ -65,6 +70,8 @@ QWEN3_TINY = Model(
 #   q8_0 KV, -ub 512, -ngl 99: 5.3 GiB, 30.8 t/s decode. <- this entry
 QWEN35_9B = Model(
     id="qwen35-9b",
+    # Off: Victus is a voice node first, and this doesn't fit beside Speaches (~1 GB).
+    enabled=False,
     name="Qwen3.5-9B IQ4_XS · CUDA0",
     weights="Qwen3.5-9B/Qwen3.5-9B-IQ4_XS.gguf",
     context=32768,
@@ -90,6 +97,8 @@ QWEN35_9B = Model(
 #   -t 6 / 8 / 12: 9.0 / 8.6 / 7.8 t/s. One thread per physical core.
 BONSAI_27B = Model(
     id="bonsai-27b",
+    # Off: Victus is a voice node first, and this doesn't fit beside Speaches (~1 GB).
+    enabled=False,
     name="Ternary Bonsai 2 27B PQ2_0 · 44/64 layers on CUDA0 · fork",
     weights="Ternary-Bonsai-2-27B/Ternary-Bonsai-2-27B-PQ2_0.gguf",
     llama_server=HOME / "llama.cpp-prism/build-cuda/bin/llama-server",
@@ -125,6 +134,8 @@ BONSAI_27B = Model(
 #                   decode 24.0 t/s with 31.5k tokens in context.     <- this entry
 QWEN36_MOE = Model(
     id="qwen36-moe",
+    # Off: Victus is a voice node first, and this doesn't fit beside Speaches (~1 GB).
+    enabled=False,
     name="Qwen3.6-35B-A3B IQ4_XS · experts of 34/40 layers in RAM",
     weights="Qwen3.6-35B-A3B/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf",
     context=32768,
@@ -163,9 +174,13 @@ QWEN4_35B = Model(
     name="Qwen4-35B-A3B Q4_K_XL · CUDA0 · experts in RAM",
     arch="qwen4exp",
     weights="Qwen4-35B-A3B/UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
-    context=65536,
+    # 32k instead of 64k so Whisper fits beside it (voice node). 64k measured
+    # 5164 MiB; 32k saves ~0.8 GB of KV + buffers.
+    context=32768,
     max_output=16384,
-    vram_gb=5.1,  # measured 5164/6141 MiB at 64k (556 t/s pp, 30.2 t/s tg @ 20k, 6s cold load)
+    # Estimate, not measured: 38@32k used 4918 MiB, and 39 instead of 38 freed
+    # ~553 MiB at 64k, so ~4.4 GB. Measure with nvidia-smi beside Speaches.
+    vram_gb=4.4,
     device="CUDA0",
     cpu_moe_layers=39,  # 36 OOM'd compute buffer; 38@32k used 4918 MiB; 39@64k measured 5164 MiB
     kv_type=None,       # f16 required by qwen4exp (only 10/40 layers have KV)
@@ -179,7 +194,8 @@ QWEN4_35B = Model(
     extra_args=["-t", "6"],  # 6 physical cores, measured optimal on this laptop
     notes=(
         "Requires llama.cpp CUDA b12973+. Measured at 64k (b13229): 5164 MiB VRAM, "
-        "556 t/s prefill / 30.2 t/s decode @ 20k (31.6 t/s short), 6s cold load, valid tool calls."
+        "556 t/s prefill / 30.2 t/s decode @ 20k (31.6 t/s short), 6s cold load, valid tool calls. "
+        "Now 32k so Speaches fits beside it (unmeasured)."
     ),
 )
 

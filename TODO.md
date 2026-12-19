@@ -10,8 +10,11 @@ them to jobs that take load off the desktop instead.
 - [ ] Phase 1: free SYCL0 from session titles (try `nanbeige43-3b-c0` as `small_model` first);
       always-loaded thinking-off helper on HP (`qwen35-9b-fast`); J.A.R.V.I.S. `helper_model`
       setting with fallback for debriefs and other short calls.
-- [ ] Phase 2: Speaches (CUDA) on Victus behind Tailscale Serve, with health probe + local fallback;
-      try a bigger Whisper.
+- [x] (2026-12-19, code only) Phase 2: J.A.R.V.I.S. voice failover Victus → local
+      (`Settings.voice_peers`), `compose.voice-node.yaml`, `host-setup/18-voice-node.sh`.
+- [ ] Run `host-setup/18-voice-node.sh` on Victus; record warm STT time + GPU memory in findings and
+      replace the VRAM estimates in `hosts/mark-Victus.py`; smoke `victus/qwen4-35b` beside Speaches.
+- [ ] Voice-peer health in `lai stack status` / Architecture map; try a bigger Whisper on Victus.
 - [ ] Phase 3: design spike for running review checks on Victus (sandboxing, round-trip cost);
       only if Phase 0 shows checks compete with the swarm.
 - [ ] Phase 4: per-target scheduling mode (off / overflow); decide what happens to automatic tasks

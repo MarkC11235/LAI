@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from lai import paths
+from lai import paths, registry
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_SYSTEM_PROMPT = """You are J.A.R.V.I.S., the user's assistant, running locally on their own
 workstation through the LAI stack.
@@ -119,10 +122,24 @@ class ServerConfig:
     webui_url: str
     web_dist_dir: Path
     media_dir: Path | None = None
+    voice_peers: tuple[tuple[str, str], ...] = ()
+    """(peer key, peer llama-swap URL) tried before the local voice containers,
+    in `Settings.voice_peers` order."""
 
     @property
     def resolved_media_dir(self) -> Path:
         return self.media_dir if self.media_dir is not None else (self.db_path.parent / "media")
+
+
+def load_voice_peers() -> tuple[tuple[str, str], ...]:
+    """Voice peers from the registry; local voice only if it can't be read."""
+    try:
+        reg = registry.load(paths.registry_file())
+    except Exception:
+        logger.warning("voice: registry load failed; using local voice services only", exc_info=True)
+        return ()
+    peers = reg.settings.peers
+    return tuple((key, peers[key].url) for key in reg.settings.voice_peers if key in peers)
 
 
 def load_config() -> ServerConfig:
@@ -148,4 +165,5 @@ def load_config() -> ServerConfig:
         webui_url=os.environ.get("LAI_WEBUI_URL", f"http://{host}:3000"),
         web_dist_dir=paths.JARVIS_DIR / "web/dist",
         media_dir=media_dir,
+        voice_peers=load_voice_peers(),
     )

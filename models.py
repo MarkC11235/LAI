@@ -58,9 +58,13 @@ SETTINGS = Settings(
         "victus": Peer(
             url="https://mark-victus.tail2503b4.ts.net:9443",
             registry="hosts/mark-Victus.py",
-            models=("qwen4-35b", "qwen36-moe", "qwen35-9b"),
+            # Victus is a voice node first; the other models don't fit beside Whisper.
+            models=("qwen4-35b",),
         ),
     },
+    # J.A.R.V.I.S. tries STT/TTS on these peers in order, then the local containers
+    # (docs/peer-roles-plan.md, host-setup/18-voice-node.sh).
+    voice_peers=("victus",),
     opencode_extra={
         # Web search through the SearXNG container on :8888 (docs/deep-research.md).
         # Direct node invocation with absolute paths: opencode spawns this as a

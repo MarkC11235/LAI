@@ -203,6 +203,34 @@ To add another PC as a remote `llama-swap` peer (see [compute-nodes-plan.md](com
 
 Models on a peer are addressed as `<peer>/<model-id>` (e.g. `hp/qwen35-9b`), and peer reachability appears in `lai ls`, `lai status`, `lai stack status`, and J.A.R.V.I.S. **Systems** (the **Architecture** map shows each node's cards, loaded models, RAM, running agents, and live request traffic).
 
+### Voice on a peer (mark-Victus)
+
+J.A.R.V.I.S. tries STT and TTS on each peer in `Settings.voice_peers`, in order,
+then on the local containers. Today that's `("victus",)`, with no backup peer
+before the main box. Each peer serves Speaches, Piper and (optionally)
+Chatterbox on the same ports as the main box, published over tailnet HTTPS
+(`https://<peer>.<tailnet>.ts.net:8001` and so on).
+
+1. On the peer: `bash host-setup/18-voice-node.sh` (add `--chatterbox` for
+   Chatterbox, after copying `tts/voices/jarvis_ref.wav` over). It starts
+   `compose.voice-node.yaml`, smoke-tests Piper → Whisper, prints GPU memory,
+   and adds the `tailscale serve` rules.
+2. On the main box: `curl -s https://mark-victus.<tailnet>.ts.net:8001/health`,
+   then restart `lai-jarvis` so it rereads the registry.
+3. Check which node answered: each `/api/voice/stt` reply has a `node` field
+   and each `/api/voice/tts` reply an `X-Voice-Node` header (`victus` or
+   `local`).
+
+**Failover:** a connection failure, a timeout or a 502/503/504 moves on to the
+next node. A failed node is skipped for 60 s, so a sleeping laptop adds at most
+one 3 s connect timeout a minute, not one per request. Any other
+HTTP error comes back as is. Keep the main box's `compose.yaml` voice
+containers running: they're the last fallback.
+
+**VRAM:** `hosts/mark-Victus.py` reserves ~1 GB of the RTX 4050 for Speaches
+(`cards={"CUDA0": 4.6}`), runs `qwen4-35b` at 32k, and disables the models
+that fill the card alone. Both figures are estimates until measured.
+
 ## Benchmarking
 
 Use a quiet workstation with enough available RAM and VRAM. Registry benchmarks

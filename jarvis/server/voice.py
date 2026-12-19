@@ -1,10 +1,133 @@
-"""Local voice pipeline: speech sanitizer + Speaches STT (:8001) + Chatterbox/Piper/Kokoro TTS."""
+"""Voice pipeline: speech sanitizer + Speaches STT (:8001) + Chatterbox/Piper/Kokoro TTS.
+
+Each service is tried on the voice peers in `Settings.voice_peers` order, then on
+the local container (see `VoiceRouting`).
+"""
 
 from __future__ import annotations
 
+import logging
 import re
+import time
+import urllib.parse
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+from typing import TypeVar
 
 import httpx
+
+logger = logging.getLogger(__name__)
+
+# Ports each voice service listens on: on loopback locally, and as the
+# `tailscale serve --https=<port>` port on a voice peer (host-setup/18-voice-node.sh).
+SPEACHES_PORT = 8001
+PIPER_PORT = 8003
+CHATTERBOX_PORT = 8004
+
+# A peer that is off or asleep can take a full connect timeout to fail. After one
+# failure it is skipped for this long, so it costs one request, not every request.
+NODE_COOLDOWN_S = 60.0
+CONNECT_TIMEOUT_S = 3.0
+# Tailscale Serve answers 502 when the peer is up but the container behind it isn't.
+_FAILOVER_STATUS = frozenset({502, 503, 504})
+
+T = TypeVar("T")
+
+
+@dataclass(frozen=True)
+class VoiceEndpoint:
+    node: str
+    """'local' or the peer key (e.g. 'victus')."""
+    url: str
+
+
+@dataclass
+class VoicePool:
+    """Ordered endpoints for one service; a failed endpoint sits out NODE_COOLDOWN_S."""
+
+    endpoints: tuple[VoiceEndpoint, ...]
+    cooldown_s: float = NODE_COOLDOWN_S
+    clock: Callable[[], float] = time.monotonic
+    _down_until: dict[str, float] = field(default_factory=dict)
+
+    def ordered(self) -> list[VoiceEndpoint]:
+        now = self.clock()
+        up = [ep for ep in self.endpoints if self._down_until.get(ep.url, 0.0) <= now]
+        # Everything cooling down: try them all rather than fail without trying.
+        return up or list(self.endpoints)
+
+    def mark_down(self, ep: VoiceEndpoint) -> None:
+        self._down_until[ep.url] = self.clock() + self.cooldown_s
+
+    def mark_up(self, ep: VoiceEndpoint) -> None:
+        self._down_until.pop(ep.url, None)
+
+
+@dataclass
+class VoiceRouting:
+    speaches: VoicePool
+    piper: VoicePool
+    chatterbox: VoicePool
+
+
+def peer_service_url(peer_url: str, port: int) -> str:
+    """The voice service on a peer: same tailnet host as its llama-swap, other port."""
+    parsed = urllib.parse.urlparse(peer_url)
+    return f"{parsed.scheme or 'https'}://{parsed.hostname}:{port}"
+
+
+def build_routing(
+    voice_peers: Sequence[tuple[str, str]],
+    *,
+    speaches_url: str,
+    jarvis_tts_url: str,
+    chatterbox_url: str,
+) -> VoiceRouting:
+    """`voice_peers` is (peer key, peer llama-swap URL) in preference order."""
+
+    def pool(local_url: str, port: int) -> VoicePool:
+        peers = tuple(VoiceEndpoint(key, peer_service_url(url, port)) for key, url in voice_peers)
+        return VoicePool((*peers, VoiceEndpoint("local", local_url.rstrip("/"))))
+
+    return VoiceRouting(
+        speaches=pool(speaches_url, SPEACHES_PORT),
+        piper=pool(jarvis_tts_url, PIPER_PORT),
+        chatterbox=pool(chatterbox_url, CHATTERBOX_PORT),
+    )
+
+
+def local_routing(*, speaches_url: str, jarvis_tts_url: str, chatterbox_url: str) -> VoiceRouting:
+    return build_routing(
+        (), speaches_url=speaches_url, jarvis_tts_url=jarvis_tts_url, chatterbox_url=chatterbox_url,
+    )
+
+
+def _timeout(total: float) -> httpx.Timeout:
+    return httpx.Timeout(total, connect=CONNECT_TIMEOUT_S)
+
+
+async def with_failover(pool: VoicePool, attempt: Callable[[str], Awaitable[T]]) -> tuple[T, str]:
+    """Run `attempt(url)` on each endpoint in order until one answers; return (result, node).
+
+    Transport errors (refused, unreachable, timeouts) and 502/503/504 move on to the
+    next endpoint. Any other HTTP error is the service's real answer and is raised.
+    """
+    last: Exception | None = None
+    for ep in pool.ordered():
+        try:
+            result = await attempt(ep.url)
+        except httpx.TransportError as exc:
+            last = exc
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code not in _FAILOVER_STATUS:
+                raise
+            last = exc
+        else:
+            pool.mark_up(ep)
+            return result, ep.node
+        pool.mark_down(ep)
+        logger.warning("voice: %s at %s failed (%s); trying the next node", ep.node, ep.url, last)
+    raise last or httpx.ConnectError("no voice endpoints configured")
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _INTERNAL_TAG_RE = re.compile(
@@ -186,7 +309,7 @@ async def transcribe_audio(
         form_data["language"] = language
     if prompt:
         form_data["prompt"] = prompt
-    async with httpx.AsyncClient(timeout=120.0) as client:
+    async with httpx.AsyncClient(timeout=_timeout(120.0)) as client:
         resp = await client.post(
             f"{base}/v1/audio/transcriptions",
             data=form_data,
@@ -206,6 +329,89 @@ async def transcribe_audio(
         return str(payload.get("text", "")).strip()
 
 
+async def transcribe_with_failover(
+    pool: VoicePool,
+    audio_bytes: bytes,
+    filename: str = "audio.wav",
+    content_type: str = "audio/wav",
+    model: str = "Systran/faster-distil-whisper-medium.en",
+) -> tuple[str, str]:
+    """Transcribe on the first Speaches node that answers; return (text, node)."""
+    return await with_failover(
+        pool,
+        lambda url: transcribe_audio(
+            url, audio_bytes, filename=filename, content_type=content_type, model=model,
+        ),
+    )
+
+
+async def _post_speech(
+    url: str, body: dict[str, str], timeout: float, default_type: str,
+) -> tuple[bytes, str]:
+    async with httpx.AsyncClient(timeout=_timeout(timeout)) as client:
+        resp = await client.post(f"{url}/v1/audio/speech", json=body)
+        resp.raise_for_status()
+        return resp.content, resp.headers.get("content-type", default_type)
+
+
+class _DegradedSpeech(Exception):
+    """Chatterbox answered but flagged its own output as a bad decode."""
+
+
+async def synthesize_routed(
+    *, text: str, engine: str, voice: str, routing: VoiceRouting,
+) -> tuple[bytes, str, str]:
+    """Speak `text` with `engine`, failing over across nodes; return (audio, content type, node)."""
+    spoken = sanitize_for_speech(text)
+    if not spoken:
+        return b"", "audio/mpeg", ""
+
+    async def piper() -> tuple[bytes, str, str]:
+        body = {"model": "tts-1", "voice": voice or "jarvis", "input": spoken, "response_format": "mp3"}
+        (audio, ctype), node = await with_failover(
+            routing.piper, lambda url: _post_speech(url, body, 45.0, "audio/mpeg"),
+        )
+        return audio, ctype, node
+
+    if engine == "chatterbox":
+        body = {
+            "model": "chatterbox-turbo",
+            "voice": voice or "jarvis",
+            "input": spoken,
+            "response_format": "wav",
+        }
+
+        async def attempt(url: str) -> tuple[bytes, str]:
+            async with httpx.AsyncClient(timeout=_timeout(90.0)) as client:
+                resp = await client.post(f"{url}/v1/audio/speech", json=body)
+                resp.raise_for_status()
+                if resp.headers.get("x-tts-quality") == "degraded" or len(resp.content) <= 100:
+                    raise _DegradedSpeech
+                return resp.content, resp.headers.get("content-type", "audio/wav")
+
+        try:
+            (audio, ctype), node = await with_failover(routing.chatterbox, attempt)
+            return audio, ctype, node
+        except (httpx.HTTPError, _DegradedSpeech):
+            # Seamless fallback to Piper if Chatterbox is unavailable everywhere or
+            # flagged a degenerate decode (another node would decode the same way).
+            return await piper()
+
+    if engine == "kokoro":
+        body = {
+            "model": "speaches-ai/Kokoro-82M-v1.0-ONNX",
+            "voice": voice or "bm_george",
+            "input": spoken,
+            "response_format": "mp3",
+        }
+        (audio, ctype), node = await with_failover(
+            routing.speaches, lambda url: _post_speech(url, body, 45.0, "audio/mpeg"),
+        )
+        return audio, ctype, node
+
+    return await piper()
+
+
 async def synthesize_speech(
     *,
     text: str,
@@ -215,53 +421,9 @@ async def synthesize_speech(
     speaches_url: str,
     chatterbox_url: str = "http://127.0.0.1:8004",
 ) -> tuple[bytes, str]:
-    spoken = sanitize_for_speech(text)
-    if not spoken:
-        return b"", "audio/mpeg"
-
-    async def _post_piper() -> tuple[bytes, str]:
-        url = f"{jarvis_tts_url}/v1/audio/speech"
-        body = {
-            "model": "tts-1",
-            "voice": voice or "jarvis",
-            "input": spoken,
-            "response_format": "mp3",
-        }
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(url, json=body)
-            resp.raise_for_status()
-            return resp.content, resp.headers.get("content-type", "audio/mpeg")
-
-    if engine == "chatterbox":
-        url = f"{chatterbox_url}/v1/audio/speech"
-        body = {
-            "model": "chatterbox-turbo",
-            "voice": voice or "jarvis",
-            "input": spoken,
-            "response_format": "wav",
-        }
-        try:
-            async with httpx.AsyncClient(timeout=90.0) as client:
-                resp = await client.post(url, json=body)
-                resp.raise_for_status()
-                if resp.headers.get("x-tts-quality") != "degraded" and len(resp.content) > 100:
-                    return resp.content, resp.headers.get("content-type", "audio/wav")
-        except httpx.HTTPError:
-            pass
-        # Seamless fallback to Piper if Chatterbox is unavailable or flagged a degenerate decode
-        return await _post_piper()
-
-    if engine == "kokoro":
-        url = f"{speaches_url}/v1/audio/speech"
-        body = {
-            "model": "speaches-ai/Kokoro-82M-v1.0-ONNX",
-            "voice": voice or "bm_george",
-            "input": spoken,
-            "response_format": "mp3",
-        }
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(url, json=body)
-            resp.raise_for_status()
-            return resp.content, resp.headers.get("content-type", "audio/mpeg")
-
-    return await _post_piper()
+    """Single-node form of `synthesize_routed`, for callers with plain URLs."""
+    routing = local_routing(
+        speaches_url=speaches_url, jarvis_tts_url=jarvis_tts_url, chatterbox_url=chatterbox_url,
+    )
+    audio, ctype, _node = await synthesize_routed(text=text, engine=engine, voice=voice, routing=routing)
+    return audio, ctype

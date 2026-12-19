@@ -34,7 +34,7 @@ from jarvis.server.tools import ToolRuntime, coding
 from jarvis.server.topology import build_topology
 from jarvis.server.traffic import TrafficMonitor
 from jarvis.server.turn_status import LiveTurn
-from jarvis.server.voice import analyze_transcript, synthesize_speech, transcribe_audio
+from jarvis.server.voice import analyze_transcript, build_routing, synthesize_routed, transcribe_with_failover
 from jarvis.server.watcher import CodingSessionWatcher
 from jarvis.server.worktrees import WorktreeError
 from lai import paths, registry, stack
@@ -294,6 +294,12 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         return peer_cache["peers"]
 
     traffic = TrafficMonitor(cfg.swap_base_url, _peer_urls)
+    voice_routing = build_routing(
+        cfg.voice_peers,
+        speaches_url=cfg.speaches_url,
+        jarvis_tts_url=cfg.jarvis_tts_url,
+        chatterbox_url=cfg.chatterbox_url,
+    )
     opencode = OpenCodeClient(cfg.opencode_url, cfg.opencode_password_file)
     hub = EventHub()
     watcher = CodingSessionWatcher(
@@ -959,8 +965,8 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         )
         t0 = time.monotonic()
         try:
-            raw_text = await transcribe_audio(
-                cfg.speaches_url,
+            raw_text, node = await transcribe_with_failover(
+                voice_routing.speaches,
                 raw,
                 filename=file.filename or "audio.wav",
                 content_type=file.content_type or "audio/wav",
@@ -972,6 +978,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                 "text": text,
                 "suspicious": suspicious,
                 "model": chosen_model,
+                "node": node,
                 "elapsed_ms": elapsed_ms,
             }
         except httpx.HTTPError as exc:
@@ -983,15 +990,10 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         engine = body.engine or str(settings.get("tts_engine", "jarvis"))
         voice = body.voice or str(settings.get("tts_voice", "jarvis"))
         try:
-            audio, content_type = await synthesize_speech(
-                text=body.text,
-                engine=engine,
-                voice=voice,
-                jarvis_tts_url=cfg.jarvis_tts_url,
-                speaches_url=cfg.speaches_url,
-                chatterbox_url=cfg.chatterbox_url,
+            audio, content_type, node = await synthesize_routed(
+                text=body.text, engine=engine, voice=voice, routing=voice_routing,
             )
-            return Response(content=audio, media_type=content_type)
+            return Response(content=audio, media_type=content_type, headers={"X-Voice-Node": node})
         except httpx.HTTPError as exc:
             raise HTTPException(status_code=502, detail=f"TTS failed: {exc}") from exc
 

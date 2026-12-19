@@ -36,7 +36,7 @@ off the desktop that competes with the swarm:
 
 | Node | Role | Why this node |
 |---|---|---|
-| **mark-HP** (RTX 2060S 8 GB, 14 GiB RAM, 5700G, desktop) | Always-loaded helper LLM. Optionally STT too, if the VRAM budget allows | Always on and wired. 8 GB holds a 9B (5.2 GB) with room left over |
+| **mark-HP** (RTX 2060S 8 GB, 14 GiB RAM, 5700G, desktop) | Always-loaded helper LLM. Not a voice backup (decided 2026-12-19) | Always on and wired. 8 GB holds a 9B (5.2 GB) with room left over |
 | **mark-Victus** (RTX 4050 6 GB, 30 GiB RAM, 6 cores, laptop) | Voice (STT + TTS on CUDA), then the test and build runner | 30 GiB RAM suits builds and Playwright. Voice models fit in 6 GB; a 9B helper and voice together don't (5.2 + ~1.5 GB > 5.6 GB usable) |
 
 This swaps the first suggestion in chat (helper on Victus). Victus can't hold
@@ -92,25 +92,38 @@ and never competes with the swarm.
 5. **Tests:** unit tests for the fallback order (helper online, helper
    offline, neither). Finish with `pytest && ruff check .`
 
-## Phase 2: voice on Victus
+## Phase 2: voice on Victus (code done 2026-12-19, not yet deployed)
 
 **Goal:** faster STT/TTS, a bigger Whisper if it's free, and 8 CPU threads back
 on the desktop.
 
-1. On Victus, run Speaches' CUDA image bound to `127.0.0.1`. Publish it with
-   `tailscale serve` on its own HTTPS port (never `funnel`, same rule as
-   llama-swap). Preload the same models first, to compare like with like.
-2. Measure STT latency and TTS time to first audio against the Phase 0
-   baseline, then try `large-v3-turbo` or a larger English Whisper. Record
-   VRAM.
-3. J.A.R.V.I.S. already reads `LAI_SPEACHES_URL` and `LAI_CHATTERBOX_URL`
-   (`config.py`). Pointing them at Victus works, but loses voice whenever the
-   laptop sleeps. Add a health probe with fallback to the local container.
-   Keep the local Speaches container as the fallback; don't remove it.
-4. Chatterbox: the current image is ONNX CPU. Moving it needs a CUDA build.
-   Do it only if Phase 2.2 shows TTS is the slow part.
-5. Docs: `docs/remote-access.md` ports table, `docs/operations.md` voice
-   section.
+Decided 2026-12-19: **voice first on Victus** (Whisper on its GPU; Qwen4 drops
+to 32k, the other Victus models are disabled), and **no HP backup**: Victus,
+then the desktop's own containers.
+
+Built:
+- `Settings.voice_peers=("victus",)` in `models.py`, with a `lai check` warning
+  if it names an unknown peer.
+- `jarvis/server/voice.py`: ordered endpoints per service with failover on
+  connection errors, timeouts and 502/503/504, plus a 60 s cooldown for a failed
+  node. STT replies carry `node`, TTS replies `X-Voice-Node`.
+- `compose.voice-node.yaml` and `host-setup/18-voice-node.sh` for Victus.
+- `hosts/mark-Victus.py`: ~1 GB reserved for Speaches (`CUDA0: 4.6`),
+  `qwen4-35b` at 32k, other models `enabled=False`.
+
+Still to do:
+1. Run script 18 on Victus. Record the warm STT time, GPU memory and the
+   desktop baseline in `docs/findings.md`, then replace the two VRAM estimates
+   in `hosts/mark-Victus.py`.
+2. Load `victus/qwen4-35b` beside Speaches and run its long smoke rung (a load
+   that succeeds doesn't prove it fits).
+3. Try `large-v3-turbo` or a larger English Whisper if VRAM allows. A larger
+   model only on Victus would mean the desktop fallback transcribes with a
+   different model.
+4. Chatterbox: CPU image only. A CUDA build only if TTS turns out to be the
+   slow part.
+5. Show voice-peer health in `lai stack status` and the Architecture map (not
+   built yet).
 
 ## Phase 3: test and build runner on Victus (design spike first)
 

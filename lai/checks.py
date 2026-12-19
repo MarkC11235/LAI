@@ -180,6 +180,13 @@ def peer_urls_tailnet_https(registry: Registry, host: Host) -> Iterable[Finding]
             )
 
 
+def voice_peers_known(registry: Registry, host: Host) -> Iterable[Finding]:
+    """A voice peer that names no peer would be skipped silently by J.A.R.V.I.S."""
+    for key in registry.settings.voice_peers:
+        if key not in registry.settings.peers:
+            yield warn(f"Settings.voice_peers names {key!r}, which is not in Settings.peers")
+
+
 def peer_model_id_collisions(registry: Registry, host: Host) -> Iterable[Finding]:
     """An unqualified request matching both a local and peer model silently hits the local one."""
     local_ids = {m.id for m in registry.active()}
@@ -589,6 +596,7 @@ REGISTRY_RULES: tuple[RegistryRule, ...] = (
     peer_keys_valid,
     peer_urls_tailnet_https,
     peer_model_id_collisions,
+    voice_peers_known,
     build_supports_architectures,
     ldr_model_enabled,
     opencode_extra_does_not_replace_generated,
