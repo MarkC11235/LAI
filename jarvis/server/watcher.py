@@ -15,6 +15,7 @@ from typing import Any
 
 import httpx
 
+from jarvis.server.agent_activity import recent_calls, repeated_results
 from jarvis.server.config import ServerConfig
 from jarvis.server.db import JarvisDB
 from jarvis.server.opencode import OpenCodeClient
@@ -594,7 +595,8 @@ class CodingSessionWatcher:
         if alert:
             state = f"{state} · no recent progress" if fresh or busy else "dispatch unconfirmed"
         # Flag a loop even when new tool messages continually reset the activity clock.
-        calls = [p for m in fresh[-8:] for p in m.get("parts", []) if p.get("type") == "tool"][-3:]
+        recent = recent_calls(fresh, limit=12)
+        calls = recent[-3:]
         if len(calls) == 3 and all(
             p.get("tool") == calls[0].get("tool")
             and p.get("state", {}).get("input") == calls[0].get("state", {}).get("input")
@@ -602,6 +604,8 @@ class CodingSessionWatcher:
             for p in calls
         ):
             state, alert = "repeated tool failure", True
+        elif repeated_results(recent):
+            state, alert = "repeated commands or reads with identical results", True
         if alert and ws.model_id and self.traffic and state != "repeated tool failure":
             # Model-level telemetry is context only. Another session can share this model.
             try:

@@ -5,12 +5,14 @@ import asyncio
 import json
 import re
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from jarvis.server.agent_activity import activity_summary
 from jarvis.server.config import load_config
 from jarvis.server.opencode import OpenCodeClient, OpenCodeError
 from lai.render import OPENCODE_PROVIDER
@@ -39,11 +41,36 @@ async def proxy_model(base_url, model_id):
     return "unknown"
 
 
+def git_summary(directory, base):
+    """Measure the recorded checkout even when OpenCode skips busy-session diffs."""
+    result = {"tracked_changes": "unknown", "untracked": "unknown", "commits_since_base": "unknown"}
+    if not directory or not Path(directory).is_dir():
+        return result
+
+    def git(*args):
+        return subprocess.run(
+            ["git", "--no-optional-locks", "-C", directory, *args],
+            capture_output=True, timeout=8, check=True,
+        ).stdout
+
+    try:
+        status = git("status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all")
+        entries = [entry for entry in status.split(b"\0") if entry]
+        result["untracked"] = sum(entry.startswith(b"?? ") for entry in entries)
+        result["tracked_changes"] = len(entries) - result["untracked"]
+        if re.fullmatch(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", base or ""):
+            result["commits_since_base"] = int(git("rev-list", "--count", f"{base}..HEAD"))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return result
+
+
 async def inspect(sid):
     cfg = load_config()
     with sqlite3.connect(cfg.db_path.resolve().as_uri() + "?mode=ro", uri=True) as db:
         row = db.execute(
-            "SELECT project_dir,model_id,mission_id FROM coding_sessions WHERE opencode_session_id=?", (sid,)
+            "SELECT project_dir,model_id,mission_id,base_commit FROM coding_sessions "
+            "WHERE opencode_session_id=?", (sid,)
         ).fetchone()
         if not row:
             raise SystemExit("No exact match in the JARVIS database.")
@@ -69,6 +96,8 @@ async def inspect(sid):
         "diffs",
         len(detail["diffs"]) if detail["diffs_available"] else "unknown",
     )
+    print("Git snapshot", git_summary(row[0], row[3]))
+    print("Since last prompt (* repeated input, ! error)", activity_summary(detail["messages"]))
     print("Messages", len(detail["messages"]))
     for msg in detail["messages"][-6:]:
         info = msg.get("info") or {}

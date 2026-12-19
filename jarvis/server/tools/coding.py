@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from jarvis.server import checks, worktrees
+from jarvis.server.agent_activity import activity_summary
 from jarvis.server.db import JarvisDB
 from jarvis.server.opencode import OpenCodeClient, OpenCodeError, check_model_route
 from jarvis.server.telemetry import effective_target_models, resolve_coding_model, resolve_target_key
@@ -392,6 +393,7 @@ async def inspect_coding_session(
         "pending_questions": [compact_question(q) for q in detail.get("questions") or []],
         "changed_files": changed if detail.get("diffs_available", True) else None,
         "recent_messages": compact_msgs,
+        "since_last_prompt": activity_summary(detail["messages"]),
     }
 
 

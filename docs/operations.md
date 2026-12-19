@@ -433,3 +433,16 @@ monitoring the previous attempt only if no task still owns it, the session
 is idle with only user messages, no pending questions or approvals, and
 OpenCode returns an empty diff. JARVIS records the transition in agent events
 and leaves the session and worktree intact.
+
+While OpenCode is busy, the inspector reads Git status in the recorded
+project directory and counts commits since the recorded worktree base when
+available. Counts describe that checkout and cannot identify the author.
+A clean status can coexist with committed work. The tool summary starts at
+the latest user prompt. An asterisk marks a reused input and an exclamation
+mark marks a tool error. Shell commands can also edit files.
+
+JARVIS warns about a repeated sequence of one to four completed reads or
+shell commands with identical inputs and outputs. The detector requires at
+least six calls and three cycles. It ignores changes to shell descriptions.
+Repeated polling can be intentional. The warning never stops a worker or
+sends a prompt.

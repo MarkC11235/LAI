@@ -126,3 +126,12 @@ inspection and avoids automatically replaying ambiguous sends.
   owner of the same role. Preserve all worktrees and sessions.
 - [ ] Verify a final assistant response, task review and dependent task progress.
 - [ ] At the next idle restart, confirm the reassigned watch retires if eligible.
+
+## Follow-up — commands without visible edits
+
+- [x] Add a read-only Git snapshot for busy sessions and a tool summary
+  since the last user prompt. Keep command arguments and results private.
+- [x] Detect repeated successful reads and shell commands with identical
+  results, including alternating commands. Alert without automatic steering.
+- [ ] Compare the desktop worker's Git snapshot with its tool history and
+  check whether the next turn changes files or repeats earlier commands.

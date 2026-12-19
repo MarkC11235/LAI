@@ -525,3 +525,66 @@ def test_reassigned_watch_only_retires_untouched_idle_attempt(fleet, case):
     assert db.get_mission_task(task["id"])["status"] == "running"
     oc.send_prompt.assert_not_called()
     oc.abort_session.assert_not_called()
+
+
+def test_identical_successful_command_cycle_alerts_then_recovers(fleet):
+    start, oc, _, thread = fleet
+    w = start()
+    w.mark_dispatched(session_id="s", project_dir="/work", thread_id=thread)
+    oc.get_all_statuses.return_value = {"s": {"type": "busy"}}
+    calls = [
+        {"type": "tool", "tool": "bash", "state": {
+            "status": "completed", "input": {"command": str(i % 2), "description": str(i)}, "output": "x"
+        }}
+        for i in range(6)
+    ]
+    oc.get_session_detail.return_value = {"messages": [{"parts": calls}]}
+    tick(w)
+    assert w._active["s"].alerted and "identical results" in w._active["s"].state
+    calls[-1]["state"]["output"] = "new"
+    w.request_check("s")
+    tick(w)
+    assert not w._active["s"].alerted
+    oc.abort_session.assert_not_called()
+    oc.send_prompt.assert_not_called()
+
+
+def test_activity_respects_prompt_boundary_and_hides_arguments():
+    from jarvis.server.agent_activity import activity_summary
+
+    read = {"type": "tool", "tool": "read", "state": {
+        "status": "completed", "input": {"filePath": "private"}, "output": "secret",
+    }}
+    edit = {"type": "tool", "tool": "edit", "state": {"status": "completed"}}
+    messages = [{"parts": [read] * 10}, {"info": {"role": "user"}}, {"parts": [read] * 5 + [edit]}]
+    summary = activity_summary(messages)
+    assert not summary["repeating_results"]
+    assert summary["calls"] == 6 and summary["completed_edit_calls"] == 1
+    assert summary["reused_inputs"] == 4
+    assert "private" not in str(summary) and "secret" not in str(summary)
+
+
+def test_inspector_counts_git_changes_and_commits(tmp_path):
+    import runpy
+    import subprocess
+    from pathlib import Path
+
+    inspect = runpy.run_path(str(Path(__file__).parents[1] / "host-setup/inspect-agent.py"))
+    snapshot = inspect["git_summary"]
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-C", str(tmp_path), "-c", "user.name=Test", "-c", "user.email=test@example.org",
+             "-c", "commit.gpgsign=false", *args], text=True,
+        ).strip()
+
+    assert snapshot(tmp_path, "")["tracked_changes"] == "unknown"
+    git("init", "-q")
+    git("commit", "--allow-empty", "-qm", "start")
+    base = git("rev-parse", "HEAD")
+    (tmp_path / "file").write_text("one")
+    git("add", "file")
+    git("commit", "-qm", "change")
+    (tmp_path / "file").write_text("two")
+    (tmp_path / "new").touch()
+    assert snapshot(tmp_path, base) == {"tracked_changes": 1, "untracked": 1, "commits_since_base": 1}
