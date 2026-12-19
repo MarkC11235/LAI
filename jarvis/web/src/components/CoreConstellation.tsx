@@ -58,6 +58,10 @@ interface Pt {
 
 interface Placed {
   node: TopologyNode;
+  /** Emblem radius, from the machine's RAM + VRAM. */
+  r: number;
+  /** RAM + VRAM in GB, for the tooltip. */
+  mem: number;
   /** Emblem centre. */
   p: Pt;
   /** Unit vector core -> machine. */
@@ -126,9 +130,14 @@ function twistValues(deep: Pt, rim: Pt, c: Pt, end: Pt, amp: number, turns: numb
   return [0, 0.5, 1, 1.5, 2].map((k) => filament(deep, rim, c, end, amp, turns, phase + k * Math.PI)).join(";");
 }
 
+/** A machine's memory: system RAM plus every GPU's VRAM (GB). */
+function machineMemory(node: TopologyNode): number {
+  return (node.ram_total_gb ?? 0) + node.cards.reduce((sum, card) => sum + (card.capacity_gb ?? 0), 0);
+}
+
 /** Seconds per twist or packet trip: slow when quiet, faster with more tokens per second. */
 function flowSeconds(tps: number | null | undefined, busy: boolean): number {
-  if (!busy) return 5;
+  if (!busy) return 3.2;
   if (!tps || tps <= 0) return 1.6;
   return Math.max(0.5, Math.min(2.4, 30 / tps));
 }
@@ -201,7 +210,10 @@ export function CoreConstellation({
   );
 
   const narrow = box.w > 0 && box.w < 640;
-  const em = narrow ? 22 : 30; // emblem radius
+  // Emblem radius by RAM + VRAM, on a square-root scale (area follows memory).
+  const emMin = narrow ? 15 : 22;
+  const emMax = narrow ? 30 : 46;
+  const em = emMax; // the largest, for keeping everything on stage
   const plateW = narrow ? 112 : 152;
   const plateH = narrow ? 52 : 74;
   const nodes = topo?.nodes ?? [];
@@ -229,7 +241,10 @@ export function CoreConstellation({
 
   const placed: Placed[] = useMemo(() => {
     const angles = anglesFor(nodes.length);
+    const maxMem = Math.max(0, ...nodes.map(machineMemory));
     return nodes.map((node, i) => {
+      const mem = machineMemory(node);
+      const r = maxMem > 0 ? emMin + (emMax - emMin) * Math.sqrt(mem / maxMem) : (emMin + emMax) / 2;
       const a = (angles[i] * Math.PI) / 180;
       const p = { x: cx + rx * Math.sin(a), y: cy - ry * Math.cos(a) };
       const len = Math.hypot(p.x - cx, p.y - cy) || 1;
@@ -240,12 +255,12 @@ export function CoreConstellation({
       const depth = jarvis ? 0.02 : 0.1;
       const deep = { x: cx + u.x * coreSize * depth, y: cy + u.y * coreSize * depth };
       const rim = { x: cx + u.x * coreR, y: cy + u.y * coreR };
-      const end = { x: p.x - u.x * (em + 3), y: p.y - u.y * (em + 3) };
-      const bow = (len - coreR - em) * 0.12;
+      const end = { x: p.x - u.x * (r + 3), y: p.y - u.y * (r + 3) };
+      const bow = (len - coreR - r) * 0.12;
       const c = { x: (rim.x + end.x) / 2 + n.x * bow, y: (rim.y + end.y) / 2 + n.y * bow };
-      return { node, p, u, n, deep, rim, end, c };
+      return { node, r, mem, p, u, n, deep, rim, end, c };
     });
-  }, [nodes, cx, cy, rx, ry, coreSize, coreR, em]);
+  }, [nodes, cx, cy, rx, ry, coreSize, coreR, emMin, emMax]);
 
   const coreColor = STATE_COLOR[coreState];
   const jarvisBusy =
@@ -295,8 +310,8 @@ export function CoreConstellation({
             const dur = flowSeconds(traffic?.nodes[node.id]?.recent?.last_tps, busy);
             const d = conduitPath(deep, rim, c, end);
             const len = Math.hypot(end.x - rim.x, end.y - rim.y);
-            const turns = Math.max(1.5, len / 70);
-            const amp = jarvis ? 5 : 3.2;
+            const turns = Math.max(2, len / 60);
+            const amp = jarvis ? 9 : 6;
             const phases = !node.up ? [] : jarvis ? [0, (2 * Math.PI) / 3, (4 * Math.PI) / 3] : [0, Math.PI];
             const cls = ["conduit", node.up ? "up" : "down", live ? "live" : "", busy ? "busy" : "", jarvis ? "jarvis" : ""]
               .filter(Boolean)
@@ -315,7 +330,7 @@ export function CoreConstellation({
                     {!reduced && (
                       <animate
                         attributeName="d"
-                        dur={`${dur * 2.2}s`}
+                        dur={`${dur * 1.5}s`}
                         repeatCount="indefinite"
                         values={twistValues(deep, rim, c, end, amp, turns, ph)}
                       />
@@ -323,6 +338,14 @@ export function CoreConstellation({
                   </path>
                 ))}
                 <path className="conduit-spine" d={d} />
+                {node.up && (
+                  <path
+                    className="conduit-comet"
+                    d={d}
+                    pathLength={100}
+                    style={{ animationDuration: `${busy ? Math.max(0.8, dur) : 3.4}s` }}
+                  />
+                )}
 
                 {offsets.map((off, i) => {
                   const a = list[i];
@@ -345,14 +368,18 @@ export function CoreConstellation({
                   );
                 })}
 
+                {/* Three packets while it generates; a slow heartbeat when it's quiet. */}
                 {!reduced &&
                   node.up &&
-                  (live || (jarvis && jarvisBusy)) &&
-                  [0, 0.33, 0.66].map((k) => (
-                    <circle key={k} className="conduit-packet" r={jarvis ? 2.8 : 2.2}>
+                  (live || (jarvis && jarvisBusy) ? [0, 0.33, 0.66] : [0]).map((k) => (
+                    <circle
+                      key={k}
+                      className={`conduit-packet ${live || (jarvis && jarvisBusy) ? "" : "idle"}`}
+                      r={jarvis ? 3.2 : 2.6}
+                    >
                       {/* Machine -> core: tokens coming back. */}
                       <animateMotion
-                        dur={`${packetDur}s`}
+                        dur={`${live || (jarvis && jarvisBusy) ? packetDur : 4}s`}
                         begin={`${k * packetDur}s`}
                         repeatCount="indefinite"
                         path={d}
@@ -410,7 +437,7 @@ export function CoreConstellation({
         );
       })}
 
-      {placed.map(({ node, p, u }) => {
+      {placed.map(({ node, p, u, r, mem }) => {
         const jarvisCard = node.cards.find((card) => card.jarvis);
         const list = agents.get(node.id) ?? [];
         const live = machineLive(node, traffic);
@@ -422,17 +449,17 @@ export function CoreConstellation({
           : `translate(-50%, ${u.y >= -0.3 ? "0" : "-100%"})`;
         // Vertical plates start just past the emblem's edge, straight above or below it.
         const plateAt = horiz
-          ? { x: p.x + u.x * (em + 8), y: p.y + u.y * (em + 8) }
-          : { x: p.x, y: p.y + (u.y >= -0.3 ? em + 6 : -(em + 6)) };
+          ? { x: p.x + u.x * (r + 8), y: p.y + u.y * (r + 8) }
+          : { x: p.x, y: p.y + (u.y >= -0.3 ? r + 6 : -(r + 6)) };
         const open = () => onOpenMachine?.(node.key);
         return (
           <div key={node.id} className="machine-node">
             <button
               type="button"
               className={`machine-emblem state-${state} ${jarvisCard ? "jarvis" : ""}`}
-              style={{ left: p.x, top: p.y, width: em * 2, height: em * 2 }}
+              style={{ left: p.x, top: p.y, width: r * 2, height: r * 2 }}
               onClick={open}
-              title={`${node.label} · ${node.role}\nOpen in Systems`}
+              title={`${node.label} · ${node.role}\n${mem ? `${Math.round(mem)} GB RAM + VRAM\n` : ""}Open in Systems`}
               aria-label={`${node.label}: open in Systems`}
             >
               <MachineEmblem cards={node.cards} up={node.up} />

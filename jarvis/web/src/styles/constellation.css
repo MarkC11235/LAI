@@ -91,51 +91,54 @@
 }
 .conduit-sheath {
   stroke: var(--wire);
-  stroke-width: 9;
+  stroke-width: 16;
   opacity: 0.07;
 }
 .conduit.busy .conduit-sheath {
   opacity: 0.12;
 }
 .conduit.jarvis .conduit-sheath {
-  stroke-width: 16;
+  stroke-width: 26;
   opacity: 0.16;
   filter: blur(2px);
 }
 .conduit-ticks {
   stroke: var(--wire);
-  stroke-width: 6;
-  stroke-dasharray: 1 7;
+  stroke-width: 10;
+  stroke-dasharray: 1.2 7;
   opacity: 0.22;
+  animation: conduit-crawl 6s linear infinite;
 }
 .conduit.busy .conduit-ticks {
-  animation: conduit-crawl 3s linear infinite;
+  animation-duration: 1.8s;
+  opacity: 0.32;
 }
 .conduit.down .conduit-ticks {
   display: none;
 }
 .conduit-filament {
   stroke: var(--wire);
-  stroke-width: 1;
-  opacity: 0.7;
+  stroke-width: 1.5;
+  opacity: 0.75;
 }
 .conduit.jarvis .conduit-filament {
-  stroke-width: 1.4;
+  stroke-width: 2.2;
   opacity: 0.95;
   filter: drop-shadow(0 0 2px var(--core-color));
 }
 .conduit-spine {
   stroke: var(--wire);
-  stroke-width: 0.8;
-  opacity: 0.35;
+  stroke-width: 1.2;
+  opacity: 0.4;
   stroke-dasharray: 10 6 2 6;
+  animation: conduit-run 4s linear infinite;
 }
 .conduit.busy .conduit-spine {
-  animation: conduit-run 1.4s linear infinite;
-  opacity: 0.6;
+  animation-duration: 1s;
+  opacity: 0.65;
 }
 .conduit.jarvis .conduit-spine {
-  stroke-width: 1.6;
+  stroke-width: 2.4;
   stroke-dasharray: none;
   opacity: 0.9;
 }
@@ -152,6 +155,28 @@
   to {
     stroke-dashoffset: -24;
   }
+}
+/* A bright streak running along the whole conduit, core -> machine. */
+.conduit-comet {
+  stroke: #fff;
+  stroke-width: 2.4;
+  stroke-dasharray: 9 91;
+  stroke-dashoffset: 100;
+  opacity: 0.7;
+  filter: drop-shadow(0 0 4px var(--wire));
+  animation: conduit-comet 3s linear infinite;
+}
+.conduit.jarvis .conduit-comet {
+  stroke-width: 3.4;
+  stroke-dasharray: 14 86;
+}
+@keyframes conduit-comet {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.conduit-packet.idle {
+  opacity: 0.5;
 }
 .conduit-packet {
   fill: #fff;
@@ -264,8 +289,10 @@
   overflow: visible;
 }
 .emblem-ticks {
+  /* The emblem's user-space origin (0 0) is its centre; "50% 50%" would resolve
+     from that origin and swing the ring around a point off the emblem. */
   transform-box: view-box;
-  transform-origin: 50% 50%;
+  transform-origin: 0 0;
   animation: emblem-spin var(--spin) linear infinite;
 }
 .state-down .emblem-ticks {
@@ -287,8 +314,10 @@
   opacity: 0.4;
 }
 .emblem-sweep {
+  /* The emblem's user-space origin (0 0) is its centre; "50% 50%" would resolve
+     from that origin and swing the ring around a point off the emblem. */
   transform-box: view-box;
-  transform-origin: 50% 50%;
+  transform-origin: 0 0;
   opacity: 0;
 }
 .emblem-sweep path {
@@ -509,6 +538,7 @@
 @media (prefers-reduced-motion: reduce) {
   .conduit-ticks,
   .conduit-spine,
+  .conduit-comet,
   .strand-line,
   .core-synapse .ring,
   .emblem-ticks,
