@@ -468,6 +468,8 @@ def cmd_bench(app: App, args: argparse.Namespace) -> int:
 
 
 def cmd_smoke(app: App, args: argparse.Namespace) -> int:
+    from lai import diag, host
+
     app.require_proxy()
     model, peer = app.registry.resolve(args.model)
     context = smoke.SmokeContext(
@@ -477,7 +479,39 @@ def cmd_smoke(app: App, args: argparse.Namespace) -> int:
         prefill_timeout_s=args.timeout,
         is_peer=peer is not None,
     )
-    return 0 if smoke.run(context) else 1
+    started = time.monotonic()
+    ok = smoke.run(context)
+    diag.record_event(
+        "smoke_result",
+        args.model,
+        ok=ok,
+        duration_s=time.monotonic() - started,
+        summary="passed" if ok else "failed",
+        memory_mib=host.memory_snapshot(),
+    )
+    return 0 if ok else 1
+
+
+def cmd_diag(app: App, args: argparse.Namespace) -> int:
+    from lai import diag
+
+    since_s = diag.parse_since(args.since) if args.since else None
+    bundle = diag.collect_bundle(
+        app,
+        since_s=since_s,
+        limit=args.limit,
+        target=args.target,
+        failures_only=args.failures,
+        include_journal=not args.no_journal,
+    )
+    if args.save:
+        saved = diag.save_bundle(bundle)
+        term.info(f"saved {saved}")
+    if args.json:
+        print(json.dumps(bundle, indent=2))
+    else:
+        print(diag.format_markdown(bundle), end="")
+    return 0
 
 
 # ===========================================================================
@@ -964,6 +998,15 @@ def build_parser() -> argparse.ArgumentParser:
     smoke_cmd = add("smoke", cmd_smoke, "acceptance ladder; run before any client uses a model")
     smoke_cmd.add_argument("model")
     smoke_cmd.add_argument("--timeout", type=int, default=300, help="seconds for the long-prefill rung")
+
+    diag_cmd = add("diag", cmd_diag, "collect a read-only diagnostic bundle (services, VRAM, logs, events)")
+    diag_cmd.add_argument("--since", default="2h", help="event window, e.g. 30m, 2h, 1d (default: 2h)")
+    diag_cmd.add_argument("--limit", type=int, default=50, help="max recent events to include")
+    diag_cmd.add_argument("--target", help="filter events to one model id or unit")
+    diag_cmd.add_argument("--failures", action="store_true", help="include only failed events")
+    diag_cmd.add_argument("--no-journal", action="store_true", help="skip journalctl tails for down units")
+    diag_cmd.add_argument("--json", action="store_true", help="emit JSON instead of Markdown")
+    diag_cmd.add_argument("--save", action="store_true", help="also write a timestamped JSON bundle")
 
     ldr = add("ldr", cmd_ldr, "start Local Deep Research web UI on loopback (via bin/ldr)")
     ldr.add_argument("ldr_args", nargs=argparse.REMAINDER, help="extra arguments passed through to LDR")

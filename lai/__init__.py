@@ -12,6 +12,7 @@ Module map (each module's docstring has the details):
     stack       `lai stack`: companion Compose lifecycle, health probes, hotkey toggles
     smoke       `lai smoke`: live acceptance ladder for one model
     bench       synthetic chat workloads, measurements and history
+    diag        structured event log and read-only diagnostic bundles for AI triage
     cli         argument parsing and command handlers
 """
 

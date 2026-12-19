@@ -595,6 +595,22 @@ Run these on the desktop. AI Box can have different loopback listeners.
 If checks pass, open http://127.0.0.1:3100/ or run `bin/lai jarvis --desktop`.
 Inspect the user unit with `systemctl --user status lai-jarvis --no-pager`.
 
+### AI-readable diagnostic bundles (`lai diag`)
+
+`bin/lai diag` collects a single read-only snapshot (services, peers, RAM/VRAM
+by PCI address, registry drift and `lai check` findings, `llama-swap` log tail,
+`journalctl --user` tails for down units, known-error hints, and recent events
+from `~/.local/state/lai/events.jsonl`):
+
+```bash
+bin/lai diag                      # Markdown summary (last 2h of events)
+bin/lai diag --json --save        # JSON to stdout + saved timestamped file
+bin/lai diag --failures --since 1d
+```
+
+Secrets (Bearer tokens, `hf_...`, `sk-...`, `api_key=...`, `password=...`) are
+redacted before writing or printing, and prompt contents are never logged.
+
 ### Investigate stalled missions
 
 Run `bin/lai-agent-report` on the desktop under the JARVIS user. Set
