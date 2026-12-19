@@ -194,6 +194,7 @@ export function CodingSessionPanel({
   missionSyncVersion = 0,
   onNotify,
 }: CodingSessionPanelProps) {
+  const [watcherHealth, setWatcherHealth] = useState("Checking watcher…");
   const [opencodeUp, setOpencodeUp] = useState(false);
   const [sessions, setSessions] = useState<CodingSessionSummary[]>([]);
   const [missions, setMissions] = useState<Mission[]>([]);
@@ -270,6 +271,11 @@ export function CodingSessionPanel({
   const refreshList = useCallback(async () => {
     if (listInFlightRef.current) return;
     listInFlightRef.current = true;
+    void api.supervision().then(({last_poll, errors}) => {
+      const age = Math.max(0, Math.floor(Date.now() / 1000 - last_poll));
+      setWatcherHealth(!last_poll ? "Watcher starting" :
+        `Watcher ${age > 45 ? "delayed" : "poll"} ${age}s ago${errors ? " · read errors" : ""}`);
+    }).catch(() => setWatcherHealth("Watcher unavailable"));
     try {
       const [sessRes, projRes] = await Promise.all([api.codingSessions(), api.codingProjects()]);
       const liveSessions = sessRes.sessions.filter((s) => !deletedSessionIdsRef.current.has(s.id));
@@ -407,7 +413,7 @@ export function CodingSessionPanel({
     const visible = showHidden
       ? sessions
       : sessions.filter(
-          (s) => !s.hidden_at || Boolean(s.status?.type && s.status.type !== "idle") || permsBySession.has(s.id),
+          (s) => !s.hidden_at || s.watch?.alert || Boolean(s.status?.type && s.status.type !== "idle") || permsBySession.has(s.id),
         );
     if (!q) return visible;
     return visible.filter((s) => {
@@ -686,7 +692,7 @@ export function CodingSessionPanel({
               className={`pill ${permCount > 0 ? "crimson" : busy ? "amber" : "muted"}`}
               style={{ fontSize: 9, padding: "1px 6px", flexShrink: 0 }}
             >
-              {permCount > 0 ? "APPROVAL" : busy ? s.status?.type || "busy" : "idle"}
+              {permCount > 0 ? "APPROVAL" : s.watch ? s.watch.state : busy ? s.status?.type || "busy" : "idle"}
             </span>
             {s.hidden_at && (
               <span className="pill muted" style={{ fontSize: 9, padding: "1px 6px" }} title="Hidden from the chat">
@@ -709,6 +715,21 @@ export function CodingSessionPanel({
           </div>
         </div>
 
+        {s.watch && (
+          <div className="coding-session-meta" style={{flexWrap: "wrap"}}>
+            <span className={s.watch.alert ? "pill crimson" : "coding-meta-chip"}>
+              {s.watch.state} · {Math.floor(s.watch.age / 60)}m since progress
+            </span>
+            <button type="button" className="btn ghost sm" title="Read status again without resending"
+              onClick={(event) => {
+                event.stopPropagation();
+                void api.checkAgent(s.id).then(() => setError(null))
+                  .catch(() => setError("Could not schedule a check. Refresh the agent list."));
+              }}>
+              Check now · next {Math.max(0, Math.ceil(s.watch.next_check - Date.now() / 1000))}s
+            </button>
+          </div>
+        )}
         <div className="coding-session-meta">
           <span className="coding-meta-chip">
             <FolderGit2 size={10} />
@@ -762,6 +783,7 @@ export function CodingSessionPanel({
               <span className={`hud-dot ${opencodeUp ? "emerald" : "off"}`} />
               <div style={{ minWidth: 0 }}>
                 <div className="coding-list-brand">AGENTS</div>
+                <div className="coding-list-sub">{watcherHealth}</div>
                 <div className="coding-list-sub">
                   {opencodeUp
                     ? `${activeSessionCount} active · ${sessions.length} sessions`

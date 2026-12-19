@@ -219,6 +219,7 @@ class MissionOrchestrator:
         self.publish = publish
         self._turns: dict[str, dict[str, Any]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        self._coordinators: dict[str, asyncio.Lock] = {}
         self._wakeups: set[asyncio.Task[None]] = set()
 
     def _lock_for(self, mission_id: str) -> asyncio.Lock:
@@ -237,11 +238,17 @@ class MissionOrchestrator:
         on a slow model (COORDINATOR_TIMEOUT per round). Awaiting it there would
         stop permission alerts and completion notices for that long.
         """
+        name = f"coordinator-{mission_id}-{trigger}-{trigger_role}"
+        if trigger == "all_tasks_finished" and any(
+            job.get_name().startswith(f"coordinator-{mission_id}-{trigger}-") and not job.done()
+            for job in self._wakeups
+        ):
+            return
         task = asyncio.create_task(
             self._wake_coordinator_locked(
                 mission_id, trigger=trigger, trigger_role=trigger_role, detail=detail,
             ),
-            name=f"coordinator-{mission_id}-{trigger}",
+            name=name,
         )
         self._wakeups.add(task)
         task.add_done_callback(self._wakeups.discard)
@@ -261,7 +268,7 @@ class MissionOrchestrator:
     ) -> None:
         turn = self._begin_turn(mission_id, trigger=trigger, role=trigger_role)
         try:
-            async with self._lock_for(mission_id):
+            async with self._coordinators.setdefault(mission_id, asyncio.Lock()):
                 self._update_turn(turn, state="running")
                 try:
                     await self._wake_coordinator(
@@ -270,6 +277,11 @@ class MissionOrchestrator:
                 except asyncio.CancelledError:
                     raise
                 except Exception:
+                    mission = self.db.get_mission(mission_id)
+                    if mission and mission["status"] in ("reviewing", "running"):
+                        message = "Coordinator interrupted. Check the worker and review before continuing."
+                        self.db.update_mission(mission_id, status="awaiting_user", summary=message)
+                        self._post_debrief(self.db.get_mission(mission_id), message, failed=True, final=False)
                     logger.exception("Coordinator wakeup failed for mission %s (%s)", mission_id, trigger)
         finally:
             self._end_turn(turn)
@@ -364,7 +376,9 @@ class MissionOrchestrator:
         )
         return mission, task
 
-    async def _hold_for_text_question(self, session_id: str, mission_id: str, question: str) -> None:
+    async def _hold_for_text_question(
+        self, session_id: str, mission_id: str, question: str, attempt: str = ""
+    ) -> None:
         """A worker asked in plain text (`QUESTION:`) and stopped: it isn't done.
 
         Held as `waiting_input` (dependents stay locked) and J.A.R.V.I.S. is woken to answer;
@@ -373,6 +387,8 @@ class MissionOrchestrator:
         async with self._lock_for(mission_id):
             mission = self.db.get_mission(mission_id)
             task = self.db.get_mission_task_by_session(session_id)
+            if attempt and not self.db.current_attempt(session_id, attempt):
+                return
             if not mission or mission["status"] in ("aborted", "completed") or not task:
                 return
             if task["status"] not in _WORKING_TASK_STATUSES:
@@ -395,6 +411,7 @@ class MissionOrchestrator:
         last_text: str,
         changed_files: list[str],
         tool_errors: list[str],
+        attempt: str = "",
     ) -> bool:
         """Handle completion of an OpenCode session. Returns True if it belonged to a mission."""
         task = self.db.get_mission_task_by_session(session_id)
@@ -404,14 +421,18 @@ class MissionOrchestrator:
         mission_id = str(task["mission_id"])
         question = None if tool_errors else extract_worker_question(last_text)
         if question:
-            await self._hold_for_text_question(session_id, mission_id, question)
+            await self._hold_for_text_question(session_id, mission_id, question, attempt)
             return True
 
         async with self._lock_for(mission_id):
             mission = self.db.get_mission(mission_id)
             if not mission or mission["status"] in ("aborted", "completed"):
                 return True
-            task = self.db.get_mission_task_by_session(session_id) or task
+            if attempt and not self.db.current_attempt(session_id, attempt):
+                return True
+            task = self.db.get_mission_task_by_session(session_id)
+            if not task:
+                return True
             if task["status"] not in _WORKING_TASK_STATUSES:
                 return True  # already settled (in review, done, failed): a stale completion
 
@@ -433,9 +454,16 @@ class MissionOrchestrator:
                 completed_at=time.time(),
             )
 
-            # Immediately unlock any dependent DAG tasks or queued overflow tasks
+        # Immediately unlock any dependent DAG tasks or queued overflow tasks
+        try:
             dispatched = await self.missions.dispatch_ready(mission_id)
+        except Exception:
+            logger.exception("Dispatch after completion failed, queue will be checked again")
+            dispatched = []
+        async with self._lock_for(mission_id):
             mission = self.db.get_mission(mission_id) or mission
+            if mission["status"] in ("aborted", "completed"):
+                return True
             self._emit("mission_updated", {"mission": mission})
 
             tasks = mission.get("tasks") or []
@@ -461,6 +489,10 @@ class MissionOrchestrator:
             pass
 
         return True
+
+    def has_review(self, task):
+        name = f"coordinator-{task['mission_id']}-task_review-{task['role']}"
+        return any(not job.done() and job.get_name() == name for job in self._wakeups)
 
     def resume_review(self, task: dict[str, Any]) -> None:
         """Re-wake the coordinator for a task left in review, e.g. across a server restart."""

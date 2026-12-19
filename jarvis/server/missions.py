@@ -12,6 +12,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from jarvis.server import worktrees
 from jarvis.server.db import JarvisDB
 from jarvis.server.opencode import OpenCodeClient, OpenCodeError
@@ -480,7 +482,7 @@ class MissionManager:
             missions = (
                 [m for m in [self.db.get_mission(mission_id)] if m]
                 if mission_id
-                else self.db.list_missions(status="running", limit=20)
+                else self.db.list_missions(status="running", limit=-1)
             )
             if not missions:
                 return []
@@ -522,6 +524,7 @@ class MissionManager:
                     if task["status"] == "queued" and task not in ready:
                         self._set_wait_reason(task, dependency_wait_reason(task, tasks_by_role))
 
+                dispatch_failed = False
                 for task in ready:
                     try:
                         chosen_target = select_target_for_task(
@@ -536,6 +539,7 @@ class MissionManager:
                             jarvis_auto=jarvis_auto,
                         )
                     except MissionError as exc:
+                        dispatch_failed = True
                         self.db.update_mission_task(
                             task["id"],
                             status="failed",
@@ -563,11 +567,20 @@ class MissionManager:
                                 "role": task["role"],
                                 "mission_id": mission["id"],
                             },
+                            mission_task_id=task["id"],
                             thread_id=mission.get("thread_id"),
                             on_dispatched=self.on_session_dispatched,
                             registry_models=models,
                         )
-                    except (OpenCodeError, WorktreeError, ValueError, OSError) as exc:
+                    except (OpenCodeError, WorktreeError, ValueError, OSError, httpx.HTTPError) as exc:
+                        current = self.db.get_mission_task(task["id"])
+                        if not current or current["status"] != "queued":
+                            # Ownership was saved before send. A timeout does not imply rejection.
+                            if current and current["status"] == "running":
+                                busy_targets.add(chosen_target.upper())
+                                self._set_wait_reason(current, "Dispatch unconfirmed. Checking session.")
+                            continue
+                        dispatch_failed = True
                         self.db.update_mission_task(
                             task["id"],
                             status="failed",
@@ -578,6 +591,12 @@ class MissionManager:
                         continue
 
                     busy_targets.add(chosen_target.upper())
+                    # A slow prompt acknowledgement can arrive after a worker has already finished.
+                    current = self.db.get_mission_task(task["id"])
+                    if not current or current["status"] not in ("running", "queued"):
+                        continue
+                    if current["opencode_session_id"] not in ("", None, res.get("session_id")):
+                        continue
                     self.db.update_mission_task(
                         task["id"],
                         status="running",
@@ -600,6 +619,12 @@ class MissionManager:
                     })
 
                 refreshed = self.db.get_mission(mission["id"])
+                if refreshed and refreshed["status"] == "running":
+                    states = {item["status"] for item in refreshed["tasks"]}
+                    if dispatch_failed and states <= {"failed", "done", "queued", "aborted"}:
+                        refreshed = self.db.hold_mission(
+                            mission["id"], "Dispatch failed. Inspect worker errors before retrying.",
+                        )
                 if refreshed:
                     self._emit("mission_updated", {"mission": refreshed})
 
@@ -742,6 +767,8 @@ class MissionManager:
             actions.append(f"requeued_{role}")
 
         patch: dict[str, Any] = {}
+        if (retry_task or add_tasks) and mission["status"] == "awaiting_user" and not status:
+            patch["status"] = "running"
         if status:
             patch["status"] = status
             if status in ("completed", "failed", "aborted"):

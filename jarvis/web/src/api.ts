@@ -184,6 +184,10 @@ export const api = {
 
   codingProjects: () =>
     req<{ projects_root: string; projects: ProjectEntry[] }>("/api/coding/projects"),
+  supervision: () => req<{ last_poll: number; errors: number }>("/api/supervision"),
+  checkAgent: (sid: string) => req<{ ok: boolean }>(
+    `/api/supervision/${encodeURIComponent(sid)}/check`, { method: "POST" },
+  ),
   codingSessions: () =>
     req<{ opencode_up: boolean; sessions: CodingSessionSummary[]; permissions: CodingPermission[] }>(
       "/api/coding/sessions",
@@ -495,6 +499,7 @@ const EVENT_NAMES = [
     "mission_deleted",
     "coding_session_deleted",
     "coding_session_updated",
+    "agent_supervision",
     "coordinator_turns",
     "chat_turn_started",
     "chat_turn_live",

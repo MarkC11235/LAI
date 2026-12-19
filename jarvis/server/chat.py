@@ -17,6 +17,7 @@ import httpx
 from jarvis.server.config import ServerConfig
 from jarvis.server.db import JarvisDB
 from jarvis.server.telemetry import TelemetryCollector
+from jarvis.server.text_tool_calls import dsml_inspection, stream_prefix
 from jarvis.server.tools import (
     ToolRuntime,
     check_arguments,
@@ -585,6 +586,9 @@ async def stream_chat_turn(
                     # Prompt-reading progress chunks (and an early 0% chunk once a slot starts).
                     payload["return_progress"] = True
 
+                dsml = ""
+                finish_reason = None
+                deepseek = chosen_model == "deepseek-v41-flash-1214"
                 round_content: list[str] = []
                 round_reasoning: list[str] = []
                 pending_tool_calls: dict[int, dict[str, Any]] = {}
@@ -728,6 +732,7 @@ async def stream_chat_turn(
                         choices = chunk.get("choices") or []
                         if not choices:
                             continue
+                        finish_reason = choices[0].get("finish_reason") or finish_reason
                         delta = choices[0].get("delta") or {}
 
                         # Reasoning stream: llama.cpp uses reasoning_content; vLLM uses reasoning
@@ -752,6 +757,9 @@ async def stream_chat_turn(
                                 })
 
                         c_chunk = delta.get("content")
+                        if c_chunk and deepseek:
+                            last_visible = time.monotonic()
+                            c_chunk, dsml = stream_prefix(dsml + c_chunk)
                         if c_chunk:
                             if first_token_at is None:
                                 first_token_at = time.monotonic()
@@ -803,6 +811,33 @@ async def stream_chat_turn(
                 if last_tps is None and first_token_at is not None and round_tokens > 3:
                     dt = max(0.05, time.monotonic() - first_token_at)
                     last_tps = round(round_tokens / dt, 1)
+
+                if dsml and not aborted:
+                    # A native call takes precedence. Never infer a write from generated prose.
+                    suffix = dsml
+                    if dsml.startswith("<｜DSML｜") and "```" not in "".join(round_content):
+                        sid = dsml_inspection(dsml)
+                        offered = {schema["function"]["name"] for schema in tool_schemas}
+                        record = db.get_coding_session(sid) if sid else None
+                        if pending_tool_calls:
+                            suffix = ""
+                        elif (
+                            allow_tools and "inspect_coding_session" in offered
+                            and finish_reason in ("stop", "tool_calls")
+                            and record and record.get("thread_id") == thread_id
+                            and "<｜DSML｜" not in user_text
+                        ):
+                            pending_tool_calls[0] = {
+                                "id": f"inspect_{round_idx}", "name": "inspect_coding_session",
+                                "arguments": json.dumps({"session_id": sid}),
+                            }
+                            suffix = ""
+                        else:
+                            suffix = "\n[DeepSeek returned an unrecognized tool request. It did not run.]"
+                    if suffix:
+                        round_content.append(suffix)
+                        all_content.append(suffix)
+                        yield _sse("content_delta", {"delta": suffix})
 
                 if aborted or not pending_tool_calls or not allow_tools:
                     break

@@ -359,3 +359,77 @@ Search and research failures are covered in
 ~/llama.cpp/build-new/bin/           llama-server, llama-bench, llama-cli
 ~/bin/llama-swap, ~/bin/lai          binaries on PATH
 ```
+
+### Investigate stalled missions
+
+Run `bin/lai-agent-report` on the desktop under the JARVIS user. Set
+`LAI_JARVIS_DB` if the service uses a custom database. This read-only snapshot
+groups tasks by temporary mission number. The last five columns flag a
+session ID, matching coding record, stored error, wait reason, and literal
+`Completed.` summary. A flag is 1 when present. Record age is not a worker
+heartbeat. See [supervision investigation](jarvis-stalls.md).
+
+### Agent supervision
+
+See [the rollout checklist](jarvis-supervision-implementation.md). After the
+JARVIS-only restart, the Agents panel shows watcher health and per-session
+progress. **Check now** requests an observation on the next poll. Alerts are
+advisory. Check the worker before sending another instruction. Lack of visible
+progress can also mean a long tool call or prompt processing.
+
+`bin/lai-agent-report` now appends a wait category inferred from the queued
+task's stored reason. On upgraded databases it also prints watch states,
+observation age and alert flags. HTTP health alone does not verify agent
+progress. The authenticated HUD reads `/api/supervision` and can request
+a check with `POST /api/supervision/{sid}/check`.
+
+For one session, run the following on the desktop with its exact OpenCode ID.
+
+```bash
+.venv-jarvis/bin/python host-setup/inspect-agent.py ses_EXACT_ID
+```
+
+This reads JARVIS ownership and OpenCode observations without starting services
+or sending prompts. It prints message metadata, provider error types, tool
+counts and indicators for raw DeepSeek markup. Missing diff data is unknown.
+A user message alone does not establish why generation stopped.
+
+The inspector compares the recorded provider and model with the installed
+LAI config, the worktree's live OpenCode provider catalogue and the proxy's
+model list. An unavailable or malformed catalogue yields `unknown`. A listed
+model can still fail during generation. If the installed config includes the
+model but the live catalogue omits it, check for stale service configuration
+or project overrides before retrying.
+
+After two minutes without progress, an idle worker with only user messages
+since dispatch triggers an alert and a live catalogue check. The HUD check
+button refreshes that check. Busy sessions retain the five-minute threshold.
+The report labels watches with a matching task as `task-linked`. A
+`mission-only` watch has a mission reference but no matching task. This can
+happen after reassignment. Neither label establishes whether a worker is busy.
+
+JARVIS checks the live OpenCode catalogue before creating a coding session
+or sending a follow-up with an explicit or tracked model. A confirmed missing
+model, missing provider or disconnected provider blocks the send. An unknown
+catalogue allows the send for compatibility with older servers.
+
+When the installed config and proxy both list a model missing from live
+OpenCode, wait until other OpenCode work is idle. On the desktop run
+`systemctl --user restart lai-opencode.service` and repeat the exact session
+inspection above. This affects all OpenCode sessions. It does not restart
+llama-swap or replay the saved prompts. Check service and project config if
+the route is still missing. Before resuming work, verify the worker remains
+idle and no assistant turn has arrived.
+
+The report uses `role-reassigned` when a watch has no matching task and
+another session owns the same role in the same mission. This label alone
+does not authorize closing the old session. JARVIS rechecks cached model
+visibility on startup. Use the current mission task's direct coding session
+composer for a single follow-up after confirming the route and idle state.
+
+For a stalled, reassigned watch JARVIS checks whether a newer tracked worker
+took over the same mission role after the last observed progress. It stops
+monitoring the previous attempt only if no task still owns it, the session
+is idle with only user messages, no pending questions or approvals, and
+OpenCode returns an empty diff. JARVIS records the transition in agent events
+and leaves the session and worktree intact.

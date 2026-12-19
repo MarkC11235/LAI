@@ -27,7 +27,7 @@ from jarvis.server.db import JarvisDB
 from jarvis.server.media import MediaError, MediaManager
 from jarvis.server.metrics import collect_swap_activity
 from jarvis.server.missions import MissionError, MissionManager
-from jarvis.server.opencode import OpenCodeClient, OpenCodeError
+from jarvis.server.opencode import OpenCodeClient, OpenCodeError, check_model_route
 from jarvis.server.orchestrator import MissionOrchestrator
 from jarvis.server.telemetry import TelemetryCollector, resolve_coding_model, resolve_unload_target
 from jarvis.server.tools import ToolRuntime, coding
@@ -335,6 +335,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         publish=hub.publish,
     )
     watcher.orchestrator = orchestrator
+    watcher.traffic = traffic
     access_token = _load_or_create_secret(cfg.secret_file)
 
     _refresh_task: asyncio.Task[None] | None = None
@@ -385,6 +386,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         finally:
             telemetry_task.cancel()
             watcher_task.cancel()
+            await watcher.shutdown()
             orchestrator.cancel_pending()
             if _refresh_task is not None and not _refresh_task.done():
                 _refresh_task.cancel()
@@ -1088,11 +1090,27 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         root = str(settings["projects_root"])
         return {"projects_root": root, "projects": opencode.list_projects(root)}
 
+    @app.get("/api/supervision")
+    async def supervision():
+        return watcher.snapshot()
+
+    @app.post("/api/supervision/{sid}/check")
+    async def check_agent(sid: str):
+        if not watcher.request_check(sid):
+            raise HTTPException(status_code=404, detail="No active watch")
+        return {"ok": True}
+
     @app.get("/api/coding/sessions")
     async def coding_list_sessions() -> dict[str, Any]:
-        tracked = db.list_coding_sessions()
+        tracked = db.list_coding_sessions(limit=-1)
+        watches = watcher.snapshot()["sessions"]
+        tracked = [t for i,t in enumerate(tracked) if i < 50 or t["opencode_session_id"] in watches]
         up = await opencode.healthy()
         if not up:
+            for t in tracked:
+                t["id"] = t["opencode_session_id"]
+                t["status"] = {"type": "unknown"}
+                t["watch"] = watches.get(t["id"])
             return {"opencode_up": False, "sessions": tracked, "permissions": []}
         dirs = [str(r["project_dir"]) for r in tracked if r.get("project_dir")]
         statuses = await opencode.get_all_statuses(dirs)
@@ -1104,6 +1122,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             sid = t["opencode_session_id"]
             by_id[sid] = {
                 "id": sid,
+                "watch": watches.get(sid),
                 "title": t["title"],
                 "project_dir": t["project_dir"],
                 "repo_dir": t.get("repo_dir") or "",
@@ -1198,23 +1217,22 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             model_id = tracked["model_id"] if tracked else None
         try:
             await opencode.ensure_running()
-            baseline = 0
-            try:
-                detail = await opencode.get_session_detail(session_id, directory=directory)
-                baseline = len(detail.get("messages") or [])
-            except httpx.HTTPError:
-                pass
-            res = await opencode.send_prompt(
-                session_id, body.prompt, directory=directory, model_id=model_id, async_mode=True,
-            )
-            watcher.mark_dispatched(
+            await check_model_route(opencode, model_id, directory)
+            detail = await opencode.observe_session(session_id, directory=directory)
+            messages = detail["messages"]
+            accepted = watcher.mark_dispatched(
                 session_id=session_id,
                 project_dir=directory or "",
                 thread_id=tracked.get("thread_id") if tracked else None,
                 title=str((tracked or {}).get("title") or session_id),
                 model_id=str(model_id or ""),
-                baseline_msg_count=baseline,
+                baseline_msg_count=len(messages),
+                baseline_id=messages[-1].get("info", {}).get("id", "") if messages else "",
             )
+            res = await opencode.send_prompt(
+                session_id, body.prompt, directory=directory, model_id=model_id, async_mode=True,
+            )
+            accepted()
             return {"ok": True, "response": res}
         except (OpenCodeError, httpx.HTTPError) as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -1388,7 +1406,10 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     @app.post("/api/missions/{mission_id}/abort")
     async def api_abort_mission(mission_id: str) -> dict[str, Any]:
         try:
-            return await missions.abort_mission(mission_id)
+            result = await missions.abort_mission(mission_id)
+            for sid in result.get("aborted_sessions", []):
+                watcher.unwatch(sid)
+            return result
         except MissionError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

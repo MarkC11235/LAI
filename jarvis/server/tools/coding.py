@@ -8,11 +8,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import httpx
-
 from jarvis.server import checks, worktrees
 from jarvis.server.db import JarvisDB
-from jarvis.server.opencode import OpenCodeClient, OpenCodeError
+from jarvis.server.opencode import OpenCodeClient, OpenCodeError, check_model_route
 from jarvis.server.telemetry import effective_target_models, resolve_coding_model, resolve_target_key
 from jarvis.server.worktrees import WorktreeError
 
@@ -71,6 +69,7 @@ async def open_coding_session(
     thread_id: str | None = None,
     on_dispatched: Callable[..., Any] | None = None,
     registry_models: list[dict[str, Any]] | None = None,
+    mission_task_id: str = "",
     avoid_local_gpu: bool = False,
     online_peers: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
@@ -125,12 +124,12 @@ async def open_coding_session(
 
     try:
         await opencode.ensure_running()
+        await check_model_route(opencode, model_id, session_dir)
         created = await opencode.create_session(session_dir, title=title)
         sid = str(created.get("id") or "")
         if not sid:
             raise OpenCodeError("OpenCode returned a session without an id")
 
-        await opencode.send_prompt(sid, task, directory=session_dir, model_id=model_id, async_mode=True)
     except Exception:
         if wt_info:
             with contextlib.suppress(WorktreeError):
@@ -158,8 +157,17 @@ async def open_coding_session(
         mission_id=mission_id,
         role=role,
     )
+    if mission_id and mission_task_id:
+        owner = db.get_mission_task(mission_task_id)
+        if not owner or owner["mission_id"] != mission_id or owner["status"] != "queued":
+            raise OpenCodeError("Task changed before dispatch")
+        db.update_mission_task(owner["id"], status="running", opencode_session_id=sid,
+                               resolved_target=resolved_target, model_id=model_id,
+                               worktree_dir=record["worktree_dir"] or "",
+                               branch_name=record["branch_name"] or "", error="", wait_reason="")
+    accepted = None
     if on_dispatched:
-        on_dispatched(
+        accepted = on_dispatched(
             session_id=sid,
             project_dir=session_dir,
             thread_id=thread_id,
@@ -167,6 +175,10 @@ async def open_coding_session(
             model_id=model_id,
             baseline_msg_count=0,
         )
+    # Once sending begins the remote outcome may be unknown. Retain the worktree and ownership.
+    await opencode.send_prompt(sid, task, directory=session_dir, model_id=model_id, async_mode=True)
+    if callable(accepted):
+        accepted()
     return {
         "ok": True,
         "session_id": sid,
@@ -324,7 +336,9 @@ async def inspect_coding_session(
 ) -> dict[str, Any]:
     sid, directory, _tracked = resolve_coding_session(db, args, thread_id=thread_id)
     await opencode.ensure_running()
-    detail = await opencode.get_session_detail(sid, directory=directory)
+    observe = (opencode.observe_session if hasattr(type(opencode), "observe_session")
+               else opencode.get_session_detail)
+    detail = await observe(sid, directory=directory)
     compact_msgs = []
     for msg in detail["messages"][-8:]:
         info = msg.get("info") or {}
@@ -350,8 +364,13 @@ async def inspect_coding_session(
             elif st.get("output"):
                 entry["output"] = str(st["output"])[:500]
             tool_bits.append(entry)
+        error = info.get("error")
         compact_msgs.append({
             "role": info.get("role"),
+            "finish": info.get("finish"),
+            "error_type": (error.get("name", "unknown") if isinstance(error, dict)
+                           else ("unknown" if error else None)),
+            "raw_tool_markup": any("<｜DSML｜" in text for text in text_bits),
             "text": "\n".join(text_bits)[:1600],
             "tools": tool_bits[-10:],
         })
@@ -371,7 +390,7 @@ async def inspect_coding_session(
         "status": detail["status"],
         "pending_permissions": detail["permissions"],
         "pending_questions": [compact_question(q) for q in detail.get("questions") or []],
-        "changed_files": changed,
+        "changed_files": changed if detail.get("diffs_available", True) else None,
         "recent_messages": compact_msgs,
     }
 
@@ -421,16 +440,27 @@ async def send_to_coding_session(
                 resolved_target = str(matched.get("device") or "ALL").upper()
             elif "/" in model_id:
                 resolved_target = resolve_target_key(model_id.split("/", 1)[0], registry_models)
-    await opencode.ensure_running()
-    baseline = 0
-    try:
-        detail = await opencode.get_session_detail(sid, directory=directory)
-        baseline = len(detail.get("messages") or [])
-    except httpx.HTTPError:
-        pass
+    await check_model_route(opencode, model_id, directory)
+    observe = (opencode.observe_session if hasattr(type(opencode), "observe_session")
+               else opencode.get_session_detail)
+    detail = await observe(sid, directory=directory)
+    messages = detail.get("messages") or []
+    accepted = None
+    if on_dispatched:
+        accepted = on_dispatched(
+            session_id=sid,
+            project_dir=directory or "",
+            thread_id=thread_id or (tracked.get("thread_id") if tracked else None),
+            title=(tracked.get("title") if tracked else sid),
+            model_id=str(model_id or ""),
+            baseline_msg_count=len(messages),
+            baseline_id=messages[-1].get("info", {}).get("id", "") if messages else "",
+        )
     res = await opencode.send_prompt(
         sid, prompt, directory=directory, model_id=model_id, async_mode=True,
     )
+    if callable(accepted):
+        accepted()
     if tracked and model_id and model_id != tracked.get("model_id"):
         db.upsert_coding_session(
             opencode_session_id=sid,
@@ -438,15 +468,6 @@ async def send_to_coding_session(
             project_dir=tracked["project_dir"],
             model_id=model_id,
             thread_id=tracked.get("thread_id"),
-        )
-    if on_dispatched:
-        on_dispatched(
-            session_id=sid,
-            project_dir=directory or "",
-            thread_id=thread_id or (tracked.get("thread_id") if tracked else None),
-            title=(tracked.get("title") if tracked else sid),
-            model_id=str(model_id or ""),
-            baseline_msg_count=baseline,
         )
     return {
         "ok": True,

@@ -13,6 +13,15 @@ from typing import Any
 from jarvis.server.config import DEFAULT_USER_SETTINGS
 
 SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS agent_watches (
+    sid TEXT PRIMARY KEY, attempt TEXT NOT NULL, state TEXT NOT NULL,
+    updated REAL NOT NULL, data TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_events (
+    id INTEGER PRIMARY KEY, sid TEXT NOT NULL, attempt TEXT NOT NULL,
+    state TEXT NOT NULL, created REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -448,16 +457,17 @@ class JarvisDB:
         role: str,
         content: str = "",
         *,
+        message_id: str = "",
         reasoning: str = "",
         tool_calls: list[dict[str, Any]] | None = None,
         images: list[str] | None = None,
         meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        msg_id = uuid.uuid4().hex[:14]
+        msg_id = message_id or uuid.uuid4().hex[:14]
         now = time.time()
         with self._connect() as conn:
             conn.execute(
-                "INSERT INTO messages "
+                "INSERT OR IGNORE INTO messages "
                 "(id, thread_id, role, content, reasoning, tool_calls_json, "
                 "images_json, meta_json, created_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -605,6 +615,53 @@ class JarvisDB:
             "created_at": created_at,
             "updated_at": now,
         }
+
+    def current_attempt(self, sid, attempt):
+        with self._connect() as conn:
+            return bool(conn.execute("SELECT 1 FROM agent_watches WHERE sid=? AND attempt=?",
+                                     (sid, attempt)).fetchone())
+
+    def watches(self):
+        with self._connect() as conn:
+            return [json.loads(row[0]) for row in conn.execute("SELECT data FROM agent_watches")]
+
+    def save_watch(self, data, *, replace=False, finish=False, notice="", retire_reassigned=False):
+        sid, attempt, state = data["session_id"], data["attempt"], data["state"]
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            old = conn.execute("SELECT attempt,state FROM agent_watches WHERE sid=?", (sid,)).fetchone()
+            if not replace and (not old or old[0] != attempt):
+                return False
+            # Recheck ownership inside the same transaction as closing the watch.
+            if retire_reassigned and (
+                not finish or replace or not conn.execute("""
+                    SELECT 1 FROM coding_sessions prev
+                    JOIN mission_tasks t ON t.mission_id=prev.mission_id AND t.role=prev.role
+                    JOIN coding_sessions successor ON successor.opencode_session_id=t.opencode_session_id
+                      AND successor.mission_id=t.mission_id AND successor.role=t.role
+                    WHERE prev.opencode_session_id=? AND prev.role!='' AND prev.mission_id!=''
+                      AND successor.created_at>prev.created_at AND successor.created_at>?
+                      AND NOT EXISTS (SELECT 1 FROM mission_tasks WHERE opencode_session_id=?)
+                """, (sid, data["progress"], sid)).fetchone()
+            ):
+                return False
+            if notice and conn.execute("SELECT 1 FROM threads WHERE id=?", (data["thread_id"],)).fetchone():
+                meta = json.dumps({"proactive": True, "kind": "agent_supervision", "session_id": sid})
+                conn.execute(
+                    "INSERT INTO messages (id,thread_id,role,content,reasoning,tool_calls_json,images_json,"
+                    "meta_json,created_at) VALUES (?,?, 'assistant',?, '', '[]','[]',?,?)",
+                    (uuid.uuid4().hex, data["thread_id"], notice, meta, time.time()),
+                )
+            if finish:
+                conn.execute("DELETE FROM agent_watches WHERE sid=?", (sid,))
+            else:
+                conn.execute("INSERT OR REPLACE INTO agent_watches VALUES (?,?,?,?,?)",
+                             (sid, attempt, state, time.time(), json.dumps(data)))
+            if not old or tuple(old) != (attempt, state) or finish:
+                conn.execute("INSERT INTO agent_events(sid,attempt,state,created) VALUES (?,?,?,?)",
+                             (sid, attempt, state, time.time()))
+                conn.execute("DELETE FROM agent_events WHERE id <= last_insert_rowid()-5000")
+            return True
 
     def list_coding_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._connect() as conn:
@@ -1074,6 +1131,25 @@ class JarvisDB:
             if m:
                 result.append(m)
         return result
+
+    def hold_mission(self, mission_id: str, reason: str):
+        """Commit a visible intervention and its thread notice together, once."""
+        now = time.time()
+        with self._connect() as conn:
+            changed = conn.execute(
+                "UPDATE missions SET status='awaiting_user',summary=?,updated_at=? "
+                "WHERE id=? AND status IN ('running','reviewing')", (reason, now, mission_id),
+            ).rowcount
+            if changed:
+                conn.execute(
+                    "INSERT INTO messages (id,thread_id,role,content,reasoning,tool_calls_json,"
+                    "images_json,meta_json,created_at) "
+                    "SELECT ?,thread_id,'assistant',?,'','[]','[]',?,? FROM missions "
+                    "WHERE id=? AND thread_id IN (SELECT id FROM threads)",
+                    (uuid.uuid4().hex, reason, json.dumps({"kind": "mission_attention",
+                     "mission_id": mission_id, "proactive": True}), now, mission_id),
+                )
+        return self.get_mission(mission_id)
 
     def update_mission(self, mission_id: str, **fields: Any) -> dict[str, Any] | None:
         allowed = {

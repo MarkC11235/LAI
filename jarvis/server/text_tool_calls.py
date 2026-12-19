@@ -89,3 +89,28 @@ def split_text_tool_calls(content: str) -> tuple[list[dict[str, Any]], str]:
         for i, c in enumerate(found)
     ]
     return calls, "".join(remaining).strip()
+
+
+_DSML_INSPECT = re.compile(
+    r'<｜DSML｜ calls>\s*<｜DSML｜ invoke name="inspect_coding_session">\s*'
+    r'<｜DSML｜ parameter name="session_id" string="true">(ses_[a-zA-Z0-9_-]{8,100})'
+    r'</｜DSML｜ parameter>\s*</｜DSML｜ invoke>\s*</｜DSML｜ calls>\s*'
+)
+
+
+def dsml_inspection(block: str) -> str | None:
+    """Accept exactly one complete inspection, never general instructions embedded in text."""
+    match = _DSML_INSPECT.fullmatch(block)
+    return match.group(1) if match else None
+
+
+def stream_prefix(text: str) -> tuple[str, str]:
+    """Keep a possible DSML suffix across arbitrary SSE boundaries."""
+    marker = "<｜DSML｜"
+    start = text.find(marker)
+    if start >= 0:
+        return text[:start], text[start:]
+    for n in range(min(len(marker)-1, len(text)), 0, -1):
+        if text.endswith(marker[:n]):
+            return text[:-n], text[-n:]
+    return text, ""

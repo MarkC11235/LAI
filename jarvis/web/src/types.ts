@@ -364,6 +364,7 @@ export interface ChatMessage {
 }
 
 export interface CodingSessionSummary {
+  watch?: { state: string; age: number; observed: number; next_check: number; alert: boolean };
   id: string;
   title: string;
   project_dir: string;

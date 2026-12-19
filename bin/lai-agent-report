@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Read-only JARVIS mission snapshot. No prompts, titles, paths, raw errors or session IDs."""
+
+import os
+import sqlite3
+import time
+from pathlib import Path
+
+
+def report(db):
+    now = time.time()
+    numbers = {}
+    print(
+        "Coding sessions and missions:",
+        *db.execute(
+            "SELECT (SELECT count(*) FROM coding_sessions), (SELECT count(*) FROM missions)"
+        ).fetchone(),
+    )
+    print("Mission states:", dict(db.execute("SELECT status,count(*) FROM missions GROUP BY status")))
+    print("Task states:", dict(db.execute("SELECT status,count(*) FROM mission_tasks GROUP BY status")))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_watches'").fetchone():
+        print("Watch states:", dict(db.execute("SELECT state,count(*) FROM agent_watches GROUP BY state")))
+        for state, observed, progress, alert, link in db.execute("""
+            SELECT state,json_extract(data,'$.observed'),json_extract(data,'$.progress'),
+                   json_extract(data,'$.alerted'),
+                   CASE WHEN EXISTS (SELECT 1 FROM mission_tasks WHERE opencode_session_id=w.sid)
+                             THEN 'task-linked'
+                        WHEN EXISTS (
+                            SELECT 1 FROM coding_sessions c JOIN mission_tasks t
+                              ON t.mission_id=c.mission_id AND t.role=c.role
+                            WHERE c.opencode_session_id=w.sid AND c.role!=''
+                              AND t.opencode_session_id!='' AND t.opencode_session_id!=w.sid
+                        ) THEN 'role-reassigned'
+                        WHEN EXISTS (SELECT 1 FROM coding_sessions
+                                     WHERE opencode_session_id=w.sid AND coalesce(mission_id,'') != '')
+                             THEN 'mission-only'
+                        ELSE 'no-mission' END
+            FROM agent_watches w ORDER BY updated DESC
+        """):
+            age = int(now - observed) if observed else "unknown"
+            print(f"{link} · {state} · last_read_s={age} progress_age_s={int(now - progress)} alert={alert}")
+    print("Active missions. Age is time since task record update, not proof of inactivity.")
+    print("mission state turns task age_min session tracked error wait generic_done wait_category")
+    for row in db.execute("""
+        SELECT m.id, m.status, m.coordinator_turns, m.max_turns, t.status, t.updated_at,
+               coalesce(t.opencode_session_id,'') != '', c.id IS NOT NULL,
+               coalesce(t.error,'') != '', coalesce(t.wait_reason,'') != '',
+               coalesce(t.result_summary,'') = 'Completed.',
+               CASE WHEN t.status != 'queued' OR coalesce(t.wait_reason,'')='' THEN '-'
+                    WHEN lower(t.wait_reason) LIKE 'ready, but%' THEN 'no-machine'
+                    WHEN lower(t.wait_reason) LIKE 'ready,%' THEN 'capacity'
+                    ELSE 'dependency' END
+        FROM missions m LEFT JOIN mission_tasks t ON t.mission_id=m.id
+        LEFT JOIN coding_sessions c ON c.opencode_session_id=t.opencode_session_id
+        WHERE m.status IN ('running','reviewing') OR t.status IN
+          ('running','in_review','waiting_input','waiting_permission')
+        ORDER BY m.id,t.created_at
+    """):
+        mid, state, turns, cap, task, stamp, *flags = row
+        key = numbers.setdefault(mid, len(numbers) + 1)
+        print(key, state, f"{turns}/{cap}", task or "-", int((now - stamp) / 60) if stamp else "-", *flags)
+
+
+if __name__ == "__main__":
+    path = Path(os.environ.get("LAI_JARVIS_DB", "~/.local/share/lai-jarvis/jarvis.db")).expanduser()
+    try:
+        with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as conn:
+            conn.execute("BEGIN")
+            report(conn)
+    except sqlite3.Error as exc:
+        raise SystemExit(f"Cannot read JARVIS database. Check LAI_JARVIS_DB ({exc})") from exc

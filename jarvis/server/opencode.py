@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import subprocess
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -16,6 +17,18 @@ from lai.render import OPENCODE_PROVIDER
 
 class OpenCodeError(RuntimeError):
     """Raised when OpenCode is unavailable or returns an unexpected response."""
+
+
+async def check_model_route(client: OpenCodeClient, model_id: str | None, directory: str | None) -> None:
+    """Reject confirmed catalogue misses before taking ownership of a new attempt."""
+    if not model_id or not hasattr(type(client), "model_visibility"):
+        return
+    visibility = await client.model_visibility(model_id, directory=directory)
+    if visibility in ("model missing", "provider missing", "provider disconnected"):
+        raise OpenCodeError(
+            f"OpenCode {visibility} for {OPENCODE_PROVIDER}/{model_id} in this project. "
+            "No prompt sent. Check the installed config and refresh lai-opencode when idle."
+        )
 
 
 class OpenCodeClient:
@@ -252,6 +265,67 @@ class OpenCodeClient:
             return resp.json()
         except ValueError:
             return {"accepted": True}
+
+    async def model_visibility(self, model_id: str, directory: str | None = None) -> str:
+        """Inspect the LAI route in this project's live OpenCode catalogue."""
+        try:
+            response = await self._get_client().get("/provider", params=self._params(directory), timeout=5)
+            response.raise_for_status()
+            data = response.json()
+        except (httpx.HTTPError, ValueError, OSError):
+            return "unknown"
+        providers = data.get("all") if isinstance(data, dict) else None
+        if not isinstance(providers, list) or not all(
+            isinstance(p, dict) and isinstance(p.get("id"), str) for p in providers
+        ):
+            return "unknown"
+        provider = next((p for p in providers if p["id"] == OPENCODE_PROVIDER), None)
+        if provider is None:
+            return "provider missing"
+        models = provider.get("models")
+        if not isinstance(models, dict):
+            return "unknown"
+        if model_id not in models:
+            return "model missing"
+        connected = data.get("connected")
+        if isinstance(connected, list) and all(isinstance(key, str) for key in connected):
+            return "connected" if OPENCODE_PROVIDER in connected else "provider disconnected"
+        return "listed"
+
+    async def observe_session(self, session_id: str, directory: str | None = None):
+        """Strict reads for decisions. Only a missing session itself counts as lost."""
+        client = self._get_client()
+        params = self._params(directory)
+        session = await client.get(f"/session/{session_id}", params=params, timeout=8)
+        session.raise_for_status()
+        if session.json().get("id") != session_id:
+            raise OpenCodeError("Unexpected session identity")
+
+        async def read(path, shape):
+            response = await client.get(path, params=params, timeout=8)
+            if not response.is_success:
+                raise OpenCodeError(f"Observation unavailable ({response.status_code})")
+            data = response.json()
+            if not isinstance(data, shape):
+                raise OpenCodeError("Invalid observation")
+            return data
+
+        messages, permissions, questions = await asyncio.gather(
+            read(f"/session/{session_id}/message", list), read("/permission", list), read("/question", list)
+        )
+        statuses = await read("/session/status", dict)
+        def relevant(items):
+            return [p for p in items if (p.get("sessionID") or p.get("session_id")) == session_id]
+        status = statuses.get(session_id, {"type": "idle"})
+        if not isinstance(status, dict) or not status.get("type"):
+            raise OpenCodeError("Invalid status")
+        diffs = None
+        if status["type"] == "idle":
+            with contextlib.suppress(OpenCodeError, httpx.HTTPError, ValueError):
+                diffs = await read(f"/session/{session_id}/diff", list)
+        return dict(session=session.json(), messages=messages, status=status,
+                    permissions=relevant(permissions),
+                    questions=relevant(questions), diffs=diffs or [], diffs_available=diffs is not None)
 
     async def get_session_detail(self, session_id: str, directory: str | None = None) -> dict[str, Any]:
         params = self._params(directory)

@@ -481,6 +481,10 @@ export function App() {
             voiceRef.current?.speakText(summary);
           }
         }
+      } else if (ev === "agent_supervision") {
+        notify(`${payload.title || "Agent"} · ${payload.state}`, payload.alert ? "error" : "ok");
+        void syncFromServer();
+        void syncAgentActivity();
       } else if (ev === "coding_session_updated") {
         // Hidden from or shown in the chat on some device.
         setMissionSyncVersion((v) => v + 1);
