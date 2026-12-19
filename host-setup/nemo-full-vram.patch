@@ -158,10 +158,32 @@ index 9968b71..043f141 100644
 
  private:
 diff --git a/tools/nemo_serve.cpp b/tools/nemo_serve.cpp
-index b78f27e..7331787 100644
+index b78f27e..7c23784 100644
 --- a/tools/nemo_serve.cpp
 +++ b/tools/nemo_serve.cpp
-@@ -353,6 +353,7 @@ int main(int argc, char** argv) {
+@@ -204,6 +204,21 @@ struct Server {
+         u["prompt_tokens_details"] = {{"cached_tokens", r.cached_tokens}};
+         return u;
+     }
++
++    static ojson timings(const nemo::GenResult& r) {
++        const int prompt_n = std::max(0, r.prompt_tokens - r.cached_tokens);
++        const double prompt_tps = (r.ttft_ms > 0.0 && prompt_n > 0) ? 1000.0 * prompt_n / r.ttft_ms : 0.0;
++        const double decode_tps = (r.decode_ms > 0.0 && r.completion_tokens > 1) ? 1000.0 * (r.completion_tokens - 1) / r.decode_ms : 0.0;
++        return {
++            {"cache_n", r.cached_tokens},
++            {"prompt_n", prompt_n},
++            {"prompt_ms", r.ttft_ms},
++            {"prompt_per_second", prompt_tps},
++            {"predicted_n", r.completion_tokens},
++            {"predicted_ms", r.decode_ms},
++            {"predicted_per_second", decode_tps},
++        };
++    }
+ };
+
+ // Streams a request's tokens: text deltas (UTF-8 complete), stop strings with hold-back.
+@@ -353,6 +368,7 @@ int main(int argc, char** argv) {
              else if (a == "--sessions") opt.sessions = std::stoi(next());
              else if (a == "--ctx") opt.ctx = std::stoi(next());
              else if (a == "--kv-gb") opt.kv_gb = std::stod(next()), kv_set = true;
@@ -169,3 +191,22 @@ index b78f27e..7331787 100644
              else if (a == "--no-vision") opt.vision = false;
              else if (a == "--vram-gb") opt.vram_gb = std::stod(next());
              else if (a == "--split") opt.split = std::stoi(next());
+@@ -501,7 +517,7 @@ int main(int argc, char** argv) {
+                 }
+                 return json_reply(res, 200,
+                                   {{"id", rid}, {"object", chat ? "chat.completion" : "text_completion"}, {"created", created}, {"model", S.name},
+-                                   {"choices", ojson::array({choice})}, {"usage", Server::usage(gen->res)}});
++                                   {"choices", ojson::array({choice})}, {"usage", Server::usage(gen->res)}, {"timings", Server::timings(gen->res)}});
+             }
+             res.set_header("Cache-Control", "no-cache");
+             res.set_chunked_content_provider(
+@@ -531,7 +547,8 @@ int main(int argc, char** argv) {
+                         chunk(chat ? ojson::object() : ojson(""), gen->finish);
+                         if (include_usage) {
+                             const std::string s = sse({{"id", rid}, {"object", obj}, {"created", created}, {"model", S.name},
+-                                                       {"choices", ojson::array()}, {"usage", Server::usage(gen->res)}});
++                                                       {"choices", ojson::array()}, {"usage", Server::usage(gen->res)},
++                                                       {"timings", Server::timings(gen->res)}});
+                             sink.write(s.data(), s.size());
+                         }
+                     }
