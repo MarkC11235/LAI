@@ -427,6 +427,58 @@ def qwen4_35b(card: str, level: str) -> Model:
 
 
 # ===========================================================================
+# Muse Glimmer 1.5 30B (dense ~27.9B text + ~1.8B vision), official QAT INT4
+# ===========================================================================
+
+# Recommended sampling from Meta / model card.
+MUSE_GLIMMER_SAMPLER = {
+    "temp": 1.0,
+    "top_p": 0.95,
+    "top_k": 64,
+    "min_p": 0.0,
+    "presence_penalty": 0.0,
+    "repeat_penalty": 1.0,
+}
+
+
+def muse_glimmer_30b(card: str) -> Model:
+    """One instance per B70 (SYCL0 + SYCL1) so two 30B agents never stall
+    each other's prefills. Start with parallel=1; measure --parallel 2 later."""
+    return Model(
+        id=f"muse-glimmer-15-30b-c{card[-1]}",
+        name=f"Muse Glimmer 1.5 30B · INT4 Q4_K · DFlash · {card}",
+        arch="muse-glimmer",
+        # b11783 (SETTINGS.llama_server) fails with "unknown pre-tokenizer type:
+        # 'inkling2'". b12973 loads the text model + DFlash cleanly, but rejects
+        # mmproj ("unknown projector type: muse-glimmer-1.5"), so vision is off.
+        llama_server=HOME / "llama.cpp-master/build-inkling/bin/llama-server",
+        weights="Muse-Glimmer-1.5-30B/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+        vision=False,
+        context=131072,
+        parallel=1,
+        max_output=32768,
+        # Measured 19,184 MiB on 0000:07:00.0 at -c 131072 with DFlash.
+        vram_gb=20,
+        device=card,
+        ttl=3600,
+        tools=True,
+        reasoning_field="reasoning_content",
+        sampler=MUSE_GLIMMER_SAMPLER,
+        extra_args=[
+            "-md",
+            str(HOME / "models/Muse-Glimmer-1.5-30B/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf"),
+            "--spec-type",
+            "draft-dflash",
+        ],
+        notes=(
+            "Official Meta QAT INT4 GGUF, text-only (b12973 lacks the "
+            "muse-glimmer-1.5 vision projector). DFlash measured 72.3 tok/s vs "
+            "32.7 tok/s without it (~4.8 s cold load, 19.2 GiB VRAM)."
+        ),
+    )
+
+
+# ===========================================================================
 # Inkling 2 Mini (MoE, 26.4B / 3.4B active, middle 12 layers looped 3x), Q5_K_M
 # ===========================================================================
 
@@ -664,6 +716,8 @@ MODELS: list[Model] = [
     GLM53_FLASH,
     qwen4_35b("SYCL0", "high"),
     qwen4_35b("SYCL1", "high"),
+    muse_glimmer_30b("SYCL0"),
+    muse_glimmer_30b("SYCL1"),
     INKLING2_MINI,
     NANBEIGE43_3B,
     QWEN_IMAGE_21,

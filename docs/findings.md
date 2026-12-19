@@ -723,7 +723,7 @@ and pass all 5/5 `lai smoke` rungs over Tailscale:
 
 Notes:
 - On `mark-Victus`, `cpu_moe_layers=36` OOM'd by 436 MiB on the compute buffer; `38` used 4,918 MiB
-  at 32k; `39` freed ~553 MiB and landed 64k cleanly at 5,164 MiB.
+  at 32k (508 tok/s prefill @ 20k); `39` freed ~553 MiB and landed 64k cleanly at 5,164 MiB.
 - On `mark-HP`, `32k` used 6,318 MiB (814 tok/s prefill, 37.6 tok/s decode) and `64k` used 7,122 MiB.
   Because `UD-IQ2_XXS` is a 2-bit quant, J.A.R.V.I.S.'s fleet scheduler classifies `hp/qwen4-35b` as
   Tier 2 (helper) while `SYCL1` and `VICTUS` Q4_K_XL are Tier 1.
@@ -1070,3 +1070,25 @@ follow-up. All agents start together. 16 sessions, `--vram-gb 32`.
   trial timeout; the retry loaded normally in 15 s.
 
 The 16-agent wave and the corrected follow-up remain unmeasured.
+
+## 2026-12-19 — Muse Glimmer 1.5 30B on one Arc Pro B70
+
+Official Meta QAT INT4 GGUF (`meta-models/Muse-Glimmer-1.5-30B-GGUF`,
+`Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf` + `dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf`).
+Single card (`SYCL1` / `0000:07:00.0`), `-c 131072 --parallel 1 -ngl 99 --jinja`,
+temperature 1.0, top_p 0.95, top_k 64.
+
+- `llama.cpp` `b11783` (`SETTINGS.llama_server`) failed to load with
+  `unknown pre-tokenizer type: 'inkling2'`. Pinned to `b12973`
+  (`~/llama.cpp-master/build-inkling/bin/llama-server`).
+- `b12973` loaded the text model cleanly but rejected the vision projector
+  (`unknown projector type: muse-glimmer-1.5`), so `vision=False` for now.
+
+| Config (165-token prompt) | Cold load | VRAM (`0000:07:00.0`) | Decode | Prefill | Draft acceptance |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Text-only, no DFlash (256 gen) | 3.7 s | 16,565 MiB | 32.7 tok/s | 455 tok/s | — |
+| Text-only + DFlash (512 gen) | 4.8 s | 19,184 MiB | **72.3 tok/s** | 435 tok/s | 65.3% (338/518, mean 2.95) |
+
+Both `muse-glimmer-15-30b-c0` and `muse-glimmer-15-30b-c1` are enabled with
+DFlash and `vram_gb=20`, giving two independent 128K-context instances across
+the two B70s. `bin/lai smoke muse-glimmer-15-30b-c1` passed.

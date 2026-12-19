@@ -19,6 +19,8 @@ ROUTING_KEYS = {
     "glm53-flash",
     "qwen4-35b-c0",
     "qwen4-35b-c1",
+    "muse-glimmer-15-30b-c0",
+    "muse-glimmer-15-30b-c1",
     "nanbeige43-3b-c0",
     "qwen-image-21",
     "z-image-turbo",

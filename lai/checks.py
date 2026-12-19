@@ -77,6 +77,7 @@ ARCH_MIN_BUILD = {
     "qwen4exp": 10664,
     "inkling2_loop": 12973,  # first build verified here; b11783 lacks the arch
     "glm5-next": 11279,  # GLM-5.3-Flash support (#27773)
+    "muse-glimmer": 12973,  # b11783 fails with unknown pre-tokenizer 'inkling2'
 }
 
 
