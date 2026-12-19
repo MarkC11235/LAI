@@ -149,6 +149,13 @@ export interface RegistryModel {
   notes: string;
 }
 
+export interface VoiceServiceStatus {
+  name: string;
+  port: number;
+  role: string;
+  up: boolean;
+}
+
 export interface PeerTelemetry {
   key: string;
   id: string;
@@ -157,6 +164,9 @@ export interface PeerTelemetry {
   up: boolean;
   loaded_models: string[];
   cards?: Record<string, number>;
+  /** "voice": a Settings.voice_peers node (no LLMs); "compute": a llama-swap peer. */
+  role?: "compute" | "voice";
+  voice_services?: VoiceServiceStatus[];
 }
 
 export interface GpuTelemetry {
@@ -223,6 +233,8 @@ export interface TopologyNode {
   cpu_threads?: number | null;
   cards: TopologyCard[];
   extra_models?: string[];
+  kind?: "main" | "compute" | "voice";
+  voice_services?: VoiceServiceStatus[];
 }
 
 export interface TopologyEdge {

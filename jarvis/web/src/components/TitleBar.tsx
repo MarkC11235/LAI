@@ -51,12 +51,25 @@ function machineDots(telemetry: TelemetrySnapshot | null): MachineDot[] {
         ? "llama-swap online"
         : "llama-swap down",
   };
-  const peers = (telemetry.peers ?? []).map<MachineDot>((p) => ({
-    key: p.key,
-    label: p.label || p.id,
-    state: !p.up ? "down" : p.loaded_models.length ? "busy" : "up",
-    detail: !p.up ? "Unreachable" : p.loaded_models.length ? p.loaded_models.join(", ") : "Idle",
-  }));
+  const peers = (telemetry.peers ?? []).map<MachineDot>((p) => {
+    if (p.role === "voice") {
+      const services = p.voice_services ?? [];
+      return {
+        key: p.key,
+        label: p.label || p.id,
+        state: p.up ? "up" : "down",
+        detail: !p.up
+          ? "Voice node unreachable"
+          : `Voice node · ${services.map((s) => `${s.name} ${s.up ? "up" : "down"}`).join(", ")}`,
+      };
+    }
+    return {
+      key: p.key,
+      label: p.label || p.id,
+      state: !p.up ? "down" : p.loaded_models.length ? "busy" : "up",
+      detail: !p.up ? "Unreachable" : p.loaded_models.length ? p.loaded_models.join(", ") : "Idle",
+    };
+  });
   return [local, ...peers];
 }
 

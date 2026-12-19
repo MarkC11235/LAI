@@ -11,12 +11,32 @@ import contextlib
 import os
 import threading
 import time
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from jarvis.server.voice import CHATTERBOX_PORT, PIPER_PORT, SPEACHES_PORT, peer_service_url
 from lai import paths, registry, stack
 from lai.proxy import Proxy, parse_running
+
+# What a voice node (Settings.voice_peers) serves, probed directly: it runs no
+# llama-swap, so there is no /running or /metrics to read.
+VOICE_SERVICES = (
+    ("Speaches", SPEACHES_PORT, "/health", "Whisper STT, Kokoro"),
+    ("Piper", PIPER_PORT, "/v1/models", "J.A.R.V.I.S. voice"),
+    ("Chatterbox", CHATTERBOX_PORT, "/health", "voice clone"),
+)
+
+
+def voice_node_label(name: str, url: str) -> str:
+    """'mark-Victus' for https://mark-victus.<tailnet>: the hosts/ registry's spelling
+    (MagicDNS names are lowercase), else the bare hostname, else the voice-peer name."""
+    host = (urllib.parse.urlparse(url).hostname or "").split(".")[0]
+    for registry_file in sorted(paths.HOSTS_DIR.glob("*.py")):
+        if host and registry_file.stem.lower() == host.lower():
+            return registry_file.stem
+    return host or name
 
 
 def _read_int(path: Path) -> int | None:
@@ -581,6 +601,7 @@ class TelemetryCollector:
             "cards": dict(getattr(pm, "cards", {}) or {}),
             # RAM/CPU from the peer llama-swap's /metrics; empty if it has none.
             "host": peer_host,
+            "role": "compute",
         }
         service_row = {
             "name": f"peer:{pm.key}",
@@ -593,6 +614,39 @@ class TelemetryCollector:
                 if peer_up
                 else f"{pm.label} · unreachable"
             ),
+        }
+        return peer_state, service_row
+
+    @staticmethod
+    def _probe_voice_node(name: str, url: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        label = voice_node_label(name, url)
+
+        def probe(service: tuple[str, int, str, str]) -> dict[str, Any]:
+            svc_name, port, path, role = service
+            ok = Proxy(peer_service_url(url, port)).request(path, timeout=3.0).ok
+            return {"name": svc_name, "port": port, "role": role, "up": ok}
+
+        with ThreadPoolExecutor(max_workers=len(VOICE_SERVICES)) as pool:
+            services = list(pool.map(probe, VOICE_SERVICES))
+        up = any(svc["up"] for svc in services)
+        peer_state = {
+            "key": name,
+            "id": name.upper(),
+            "label": label,
+            "url": url.rstrip("/"),
+            "up": up,
+            "loaded_models": [],  # serves no LLMs
+            "cards": {},
+            "host": {},
+            "role": "voice",
+            "voice_services": services,
+        }
+        listed = ", ".join(f"{svc['name']} {'up' if svc['up'] else 'down'}" for svc in services)
+        service_row = {
+            "name": f"peer:{name}",
+            "url": url.rstrip("/"),
+            "up": up,
+            "detail": f"{label} · voice node · {listed}",
         }
         return peer_state, service_row
 
@@ -643,12 +697,20 @@ class TelemetryCollector:
 
         if include_services:
             with self._services_lock:
-                reg_peers = registry.load(paths.registry_file()).peers
-                max_workers = max(2, len(reg_peers) + 2)
+                reg = registry.load(paths.registry_file())
+                reg_peers = reg.peers
+                compute_keys = {pm.key for pm in reg_peers}
+                # A name in both maps is shown once, as the compute peer.
+                voice_nodes = [
+                    (name, url) for name, url in reg.settings.voice_peers.items()
+                    if name not in compute_keys
+                ]
+                max_workers = max(2, len(reg_peers) + len(voice_nodes) + 2)
                 with ThreadPoolExecutor(max_workers=max_workers) as pool:
                     rows_fut = pool.submit(stack.collect_status, proxy, jarvis_port=self.jarvis_port)
                     dns_fut = pool.submit(stack.tailscale_dns_name)
                     peer_futs = [pool.submit(self._probe_peer, pm) for pm in reg_peers]
+                    peer_futs += [pool.submit(self._probe_voice_node, n, u) for n, u in voice_nodes]
 
                     rows = rows_fut.result()
                     dns_name = dns_fut.result()

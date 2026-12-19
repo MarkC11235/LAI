@@ -3710,6 +3710,59 @@ def test_build_topology_places_models_and_status() -> None:
     assert {s["id"]: s["up"] for s in early["services"]}["searxng"] is None
 
 
+def test_voice_node_is_drawn_with_its_services() -> None:
+    from jarvis.server.topology import build_topology
+
+    services = [
+        {"name": "Speaches", "port": 8001, "role": "Whisper STT, Kokoro", "up": True},
+        {"name": "Piper", "port": 8003, "role": "J.A.R.V.I.S. voice", "up": True},
+        {"name": "Chatterbox", "port": 8004, "role": "voice clone", "up": False},
+    ]
+    snapshot = {
+        "swap_up": True,
+        "services": [],
+        "gpus": [],
+        "peers": [{"key": "victus", "id": "VICTUS", "label": "mark-Victus",
+                   "url": "https://mark-victus.tail1234.ts.net", "up": True, "loaded_models": [],
+                   "cards": {}, "host": {}, "role": "voice", "voice_services": services}],
+        "host": {},
+    }
+    topo = build_topology(snapshot, [], hostname="marks-desktop")
+    _local, victus = topo["nodes"]
+    assert victus["kind"] == "voice" and victus["role"] == "Voice node" and victus["up"] is True
+    assert victus["label"] == "mark-Victus" and victus["cards"] == []
+    assert victus["link"] == "tailscale :8001 :8003 :8004"
+    assert victus["voice_services"] == services
+    # J.A.R.V.I.S. calls it directly, not through llama-swap.
+    assert {"from": "jarvis", "to": "node:victus", "label": "voice"} in topo["edges"]
+    assert not any(e["from"] == "llama-swap" and e["to"] == "node:victus" for e in topo["edges"])
+
+
+def test_voice_node_probe_reports_each_service(monkeypatch) -> None:
+    from jarvis.server import telemetry as tm
+    from lai.proxy import Response
+
+    seen: list[str] = []
+
+    def fake_request(self, path, **_kw):
+        seen.append(self.base_url + path)
+        return Response(502 if ":8004" in self.base_url else 200, "")
+
+    monkeypatch.setattr(tm.Proxy, "request", fake_request)
+    state, row = tm.TelemetryCollector._probe_voice_node("victus", "https://mark-victus.tail1234.ts.net")
+    assert state["role"] == "voice" and state["up"] is True and state["loaded_models"] == []
+    assert state["label"] == "mark-Victus"  # spelled as hosts/mark-Victus.py, not the lowercase DNS name
+    assert {s["name"]: s["up"] for s in state["voice_services"]} == {
+        "Speaches": True, "Piper": True, "Chatterbox": False,
+    }
+    assert sorted(seen) == [
+        "https://mark-victus.tail1234.ts.net:8001/health",
+        "https://mark-victus.tail1234.ts.net:8003/v1/models",
+        "https://mark-victus.tail1234.ts.net:8004/health",
+    ]
+    assert row["name"] == "peer:victus" and "Chatterbox down" in row["detail"]
+
+
 def test_traffic_from_slots_activity_and_jarvis_calls(monkeypatch) -> None:
     import asyncio
     import json as _json

@@ -230,6 +230,12 @@ LLMs and isn't a mission target. Its RTX 4050 runs:
    Settings → Voice. Each `/api/voice/stt` reply has `node` and `model` fields,
    and each `/api/voice/tts` reply an `X-Voice-Node` header (`victus` or `local`).
 
+**In the HUD:** a voice node shows as its own machine, labelled with its
+`hosts/` registry name (mark-Victus). It appears in the title bar dots, Systems →
+Machines and the Architecture map, with Speaches, Piper and Chatterbox each
+marked up or down. J.A.R.V.I.S. probes each service directly every telemetry
+refresh; the map draws the link from J.A.R.V.I.S., since llama-swap isn't involved.
+
 **Failover:** a connection failure, a timeout or a 502/503/504 moves on to the
 next node. A failed node is skipped for 60 s, so a sleeping laptop adds at most
 one 3 s connect timeout a minute, not one per request. Any other HTTP error

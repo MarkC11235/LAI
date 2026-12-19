@@ -79,6 +79,32 @@ def _node_id(key: str) -> str:
     return f"node:{key}"
 
 
+def _voice_node(peer: dict[str, Any]) -> dict[str, Any]:
+    """A voice node (Settings.voice_peers): no LLM cards, its voice services instead."""
+    services = list(peer.get("voice_services") or [])
+    ports = " ".join(f":{svc['port']}" for svc in services)
+    return {
+        "id": _node_id(peer["key"]),
+        "key": peer["key"],
+        "kind": "voice",
+        "label": peer.get("label") or peer["key"],
+        "role": "Voice node",
+        "up": bool(peer.get("up")),
+        "link": f"tailscale {ports}".strip(),
+        "url": peer.get("url"),
+        "cpu": None,
+        "cpu_pct": None,
+        "cpu_threads": None,
+        "ram_used_gb": None,
+        "ram_total_gb": None,
+        "swap_used_gb": None,
+        "swap_total_gb": None,
+        "cards": [],
+        "extra_models": [],
+        "voice_services": services,
+    }
+
+
 def build_topology(
     snapshot: dict[str, Any],
     models: list[dict[str, Any]],
@@ -129,6 +155,7 @@ def build_topology(
     nodes: list[dict[str, Any]] = [{
         "id": _node_id("local"),
         "key": "local",
+        "kind": "main",
         "label": hostname,
         "role": "Main node",
         "up": snapshot.get("swap_up", False),
@@ -144,6 +171,9 @@ def build_topology(
     }]
 
     for peer in snapshot.get("peers") or []:
+        if peer.get("role") == "voice":
+            nodes.append(_voice_node(peer))
+            continue
         loaded = list(peer.get("loaded_models") or [])
         # Stale numbers from an unreachable peer would mislead: show none.
         peer_host = (peer.get("host") or {}) if peer.get("up") else {}
@@ -165,6 +195,7 @@ def build_topology(
         nodes.append({
             "id": _node_id(peer["key"]),
             "key": peer["key"],
+            "kind": "compute",
             "label": peer.get("label") or peer["key"],
             "role": "Compute peer",
             "up": bool(peer.get("up")),
@@ -184,6 +215,10 @@ def build_topology(
 
     edges = [{"from": a, "to": b, "label": label} for a, b, label in EDGES]
     for node in nodes:
+        if node.get("kind") == "voice":
+            # J.A.R.V.I.S. calls a voice node directly; llama-swap isn't involved.
+            edges.append({"from": "jarvis", "to": node["id"], "label": "voice"})
+            continue
         edges.append({
             "from": "llama-swap",
             "to": node["id"],

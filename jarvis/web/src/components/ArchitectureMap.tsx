@@ -94,7 +94,8 @@ function nodeHeight(n: TopologyNode, badges: AgentBadge[]): number {
   const base = 50;
   const cards = Math.max(1, n.cards.length) * CARD_ROW;
   const ram = n.ram_total_gb ? 22 : 0;
-  const extra = n.extra_models && n.extra_models.length > 0 ? 18 : 0;
+  const extra =
+    (n.extra_models && n.extra_models.length > 0 ? 18 : 0) + (n.voice_services && n.voice_services.length > 0 ? 18 : 0);
   return base + cards + ram + extra + agentBlockHeight(n, badges) + 8;
 }
 
@@ -517,14 +518,14 @@ export function ArchitectureDiagram({
               {n.link}
             </text>
             <text x={b.x + 14} y={b.y + 38} className="arch-sub">
-              {clip(n.cpu ?? (n.up ? "llama-swap reachable" : "unreachable"), 60)}
+              {clip(n.cpu ?? (!n.up ? "unreachable" : n.kind === "voice" ? "voice services reachable" : "llama-swap reachable"), 60)}
             </text>
             {(n.cards.length > 0 ? n.cards : [null]).map((c, i) => {
               const rowY = y + i * CARD_ROW;
               if (!c) {
                 return (
                   <text key="none" x={b.x + 14} y={rowY + 16} className="arch-sub">
-                    No GPU cards in its registry
+                    {n.kind === "voice" ? "Serves no LLMs: its GPU runs J.A.R.V.I.S.'s voice" : "No GPU cards in its registry"}
                   </text>
                 );
               }
@@ -568,6 +569,14 @@ export function ArchitectureDiagram({
                 parts.push(
                   <text key="extra" x={b.x + 14} y={y + 12} className="arch-sub">
                     {clip(`also loaded: ${n.extra_models.join(", ")}`, 60)}
+                  </text>,
+                );
+                y += 18;
+              }
+              if (n.voice_services && n.voice_services.length > 0) {
+                parts.push(
+                  <text key="voice" x={b.x + 14} y={y + 12} className="arch-sub">
+                    {clip(`serving: ${n.voice_services.map((s) => `${s.name} ${s.up ? "✓" : "✗"}`).join("  ")}`, 60)}
                   </text>,
                 );
                 y += 18;
@@ -685,7 +694,10 @@ function Inspector({
     title = node.label;
     up = node.up;
     rows.push(["Role", node.role], ["Link", node.link]);
-    if (node.url) rows.push(["llama-swap", <code key="u">{node.url}</code>]);
+    if (node.url) rows.push([node.kind === "voice" ? "Voice" : "llama-swap", <code key="u">{node.url}</code>]);
+    for (const s of node.voice_services ?? []) {
+      rows.push([s.name, `${s.up ? "up" : "down"} · ${s.role} · :${s.port}`]);
+    }
     if (node.cpu) rows.push(["CPU", node.cpu]);
     if (node.ram_total_gb) {
       rows.push([
@@ -696,7 +708,7 @@ function Inspector({
           node.cpu_threads ? ` of ${node.cpu_threads} threads` : ""
         }`,
       ]);
-    } else if (node.key !== "local" && node.up) {
+    } else if (node.key !== "local" && node.kind !== "voice" && node.up) {
       rows.push(["Memory", "not reported (this peer's llama-swap has no /metrics)"]);
     }
     for (const c of node.cards) {

@@ -236,6 +236,7 @@ interface MachineCardProps {
 function MachineCard({ node, topo, telemetry, traffic, agents, busy, flash, onUnload, onInspectSession }: MachineCardProps) {
   const t = traffic?.nodes[node.id];
   const working = Boolean(t?.processing) || node.cards.some((c) => isGenerating(c.model_id, traffic));
+  const voice = node.kind === "voice";
   const loaded = node.cards.some((c) => c.model_id) || (node.extra_models?.length ?? 0) > 0;
   const state = !node.up ? "down" : working || loaded ? "busy" : "up";
   const host = telemetry?.host;
@@ -259,6 +260,18 @@ function MachineCard({ node, topo, telemetry, traffic, agents, busy, flash, onUn
 
       {!node.up ? (
         <div className="machine-empty">Unreachable{node.url ? ` · ${node.url}` : ""}</div>
+      ) : voice ? (
+        <div className="machine-section">
+          <div className="machine-section-label">Voice services</div>
+          {(node.voice_services ?? []).map((s) => (
+            <div key={s.name} className="machine-extra">
+              <span className="machine-gpu-model">
+                {s.name} · {s.role} · :{s.port}
+              </span>
+              <span className={`pill ${s.up ? "emerald" : "crimson"}`}>{s.up ? "Up" : "Down"}</span>
+            </div>
+          ))}
+        </div>
       ) : (
         <>
           <div className="machine-resources">
