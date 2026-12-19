@@ -59,3 +59,36 @@ def test_fp16_feed_into_fp32_graph_and_ints_untouched(tmp_path):
     int_sess = _identity_session(tmp_path, TensorProto.INT64)
     ints = run(int_sess, {"x": np.array([[7, 8, 9]], np.int64)})
     assert ints[0].dtype == np.int64
+
+
+def test_colocate_puts_graph_and_data_in_one_real_folder(tmp_path):
+    """The HF cache layout that newer ONNX Runtime rejects: two symlinks into
+    different blobs/ subfolders. After _colocate both are real files side by side."""
+    import os
+    import shutil
+
+    start = SRC.index("def _colocate(")
+    end = SRC.index("\n\n\n", start)
+    ns: dict = {"os": os, "shutil": shutil, "Path": Path}
+    exec(SRC[start:end], ns)  # our own source file
+    colocate = ns["_colocate"]
+
+    blobs = tmp_path / "hub/blobs"
+    (blobs / "e7").mkdir(parents=True)
+    (blobs / "02").mkdir(parents=True)
+    (blobs / "e7/graph").write_bytes(b"GRAPH")
+    (blobs / "02/data").write_bytes(b"DATA")
+    snap = tmp_path / "hub/snapshots/abc/onnx"
+    snap.mkdir(parents=True)
+    (snap / "m.onnx").symlink_to(blobs / "e7/graph")
+    (snap / "m.onnx_data").symlink_to(blobs / "02/data")
+
+    flat = tmp_path / "flat"
+    graph = colocate(str(snap / "m.onnx"), str(snap / "m.onnx_data"), "m.onnx", flat)
+    assert graph == str(flat / "m.onnx")
+    for name, body in (("m.onnx", b"GRAPH"), ("m.onnx_data", b"DATA")):
+        f = flat / name
+        assert not f.is_symlink() and f.read_bytes() == body
+    assert os.path.dirname(os.path.realpath(graph)) == os.path.dirname(os.path.realpath(flat / "m.onnx_data"))
+    # Idempotent: a second call keeps the same files.
+    assert colocate(str(snap / "m.onnx"), str(snap / "m.onnx_data"), "m.onnx", flat) == graph

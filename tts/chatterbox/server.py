@@ -12,6 +12,7 @@ import asyncio
 import io
 import os
 import re
+import shutil
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -98,8 +99,35 @@ def _download_onnx(name: str, dtype: str) -> str:
     filename = f"{name}{suffix}.onnx"
     token: str | bool = os.environ.get("HF_TOKEN") or False
     graph = hf_hub_download(MODEL_ID, subfolder="onnx", filename=filename, token=token)
-    hf_hub_download(MODEL_ID, subfolder="onnx", filename=f"{filename}_data", token=token)
-    return graph
+    data = hf_hub_download(MODEL_ID, subfolder="onnx", filename=f"{filename}_data", token=token)
+    return _colocate(graph, data, filename, ONNX_DIR)
+
+
+# Where each graph and its external-data file sit side by side (same volume as the
+# Hugging Face cache, so hard links work and nothing is downloaded twice).
+ONNX_DIR = Path(os.environ.get("CHATTERBOX_ONNX_DIR", "/root/.cache/huggingface/chatterbox-onnx"))
+
+
+def _colocate(graph: str, data: str, filename: str, folder: Path) -> str:
+    """Put a graph and its `<graph>_data` file in one real folder; return the graph path.
+
+    The Hugging Face cache keeps each file as a symlink into its own blobs/
+    subfolder, and newer ONNX Runtime refuses external data whose resolved path
+    is outside the graph's resolved folder ("External data path escapes model
+    directory"). Hard-link both into `folder`, or copy if links aren't possible.
+    """
+    folder.mkdir(parents=True, exist_ok=True)
+    for src, name in ((graph, filename), (data, f"{filename}_data")):
+        real = os.path.realpath(src)
+        dst = folder / name
+        if dst.exists() and os.path.samefile(dst, real):
+            continue
+        dst.unlink(missing_ok=True)
+        try:
+            os.link(real, dst)
+        except OSError:
+            shutil.copyfile(real, dst)
+    return str(folder / filename)
 
 
 _active_provider = "cpu"

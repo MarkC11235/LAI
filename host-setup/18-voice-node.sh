@@ -94,19 +94,27 @@ wait_http() {  # name url tries container
   docker logs --tail 40 "$4" >&2 || true
   exit 1
 }
-echo "== waiting for the services (first Chatterbox start downloads ~1.6 GB of fp16 weights)"
+echo "== waiting for Speaches and Piper"
 wait_http "Speaches" "http://127.0.0.1:8001/health" 150 speaches
 wait_http "Piper" "http://127.0.0.1:8003/v1/models" 45 jarvis-tts
+
+# Before waiting on Chatterbox, so a Chatterbox problem can't leave Whisper uninstalled.
+echo "== installing Speaches models (Whisper turbo is ~1.6 GB the first time)"
+for model in "$STT_MODEL" "$KOKORO_MODEL"; do
+  reply="$(curl -sS -m 1800 -w ' HTTP %{http_code}' -X POST "http://127.0.0.1:8001/v1/models/$model")"
+  case "$reply" in
+    *" HTTP 200"|*" HTTP 201") echo "   $model: installed" ;;
+    *) echo "FAIL: Speaches would not install $model: $reply" >&2; exit 1 ;;
+  esac
+done
+
+echo "== waiting for Chatterbox (first start downloads ~2.1 GB of weights)"
 wait_http "Chatterbox" "http://127.0.0.1:8004/health" 600 jarvis-chatterbox
 cb_health="$(curl -fsS http://127.0.0.1:8004/health)"
 echo "   chatterbox: $cb_health"
 if ! grep -q '"backend":"onnxruntime-cuda"' <<<"${cb_health// /}"; then
   echo "WARN: Chatterbox is not on CUDA. Check: docker logs jarvis-chatterbox | grep -i cuda"
 fi
-
-echo "== pulling Speaches models"
-curl -fsS -X POST "http://127.0.0.1:8001/v1/models/$STT_MODEL" >/dev/null
-curl -fsS -X POST "http://127.0.0.1:8001/v1/models/$KOKORO_MODEL" >/dev/null
 
 echo "== verifying the containers publish on loopback only"
 # Ask Docker what each container publishes, rather than listing every socket on the
