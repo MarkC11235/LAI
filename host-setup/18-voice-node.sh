@@ -134,7 +134,7 @@ end=$(date +%s.%N)
 echo "   transcript: $transcript"
 echo "   warm STT: $(awk "BEGIN {printf \"%.2f\", $end - $start}") s"
 
-echo "== GPU memory with the voice stack loaded (record this; hosts/mark-Victus.py reserves ~1 GB)"
+echo "== GPU memory with the voice stack loaded (hosts/mark-Victus.py reserves ~1.1 GB; run voice-compare.sh for a peak)"
 nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader
 nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader || true
 

@@ -32,8 +32,8 @@ services:
               capabilities: [gpu]
     environment:
       LOG_LEVEL: info
-      # Keep the models loaded: the ~1 GB they hold is reserved in
-      # hosts/mark-Victus.py (cards={"CUDA0": 4.6}).
+      # Keep the models loaded: the ~1.1 GB they hold (measured) is reserved in
+      # hosts/mark-Victus.py (cards={"CUDA0": 4.45}).
       WHISPER__TTL: "-1"
       # int8 weights, fp16 compute: less VRAM than float16. Not measured yet
       # against float16 on the RTX 4050.

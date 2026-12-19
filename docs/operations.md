@@ -227,9 +227,11 @@ one 3 s connect timeout a minute, not one per request. Any other
 HTTP error comes back as is. Keep the main box's `compose.yaml` voice
 containers running: they're the last fallback.
 
-**VRAM:** `hosts/mark-Victus.py` reserves ~1 GB of the RTX 4050 for Speaches
-(`cards={"CUDA0": 4.6}`), runs `qwen4-35b` at 32k, and disables the models
-that fill the card alone. Both figures are estimates until measured.
+**VRAM:** Speaches measured 1,130 MiB on the RTX 4050, so
+`hosts/mark-Victus.py` leaves 4.45 GiB for LLMs (`cards={"CUDA0": 4.45}`). It
+runs `qwen4-35b` at 32k (4.4 GB, an estimate until loaded beside Speaches) and
+disables the models that fill the card alone. Compare nodes with
+`bash host-setup/voice-compare.sh` (STT medians, Kokoro, peer VRAM).
 
 ## Benchmarking
 

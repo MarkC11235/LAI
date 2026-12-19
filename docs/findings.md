@@ -728,6 +728,32 @@ Notes:
   Because `UD-IQ2_XXS` is a 2-bit quant, J.A.R.V.I.S.'s fleet scheduler classifies `hp/qwen4-35b` as
   Tier 2 (helper) while `SYCL1` and `VICTUS` Q4_K_XL are Tier 1.
 
+### Voice node on `mark-Victus` (2026-12-19)
+
+`compose.voice-node.yaml` via `host-setup/18-voice-node.sh`: Speaches `latest-cuda`
+(`WHISPER__COMPUTE_TYPE=int8_float16`, `faster-distil-whisper-medium.en` + Kokoro preloaded),
+Docker 29.1.3 (Ubuntu package), NVIDIA Container Toolkit 1.20.3, RTX 4050 Laptop.
+
+- Piper said "All systems are online, sir." and Whisper on CUDA transcribed it back exactly.
+  Warm STT took **0.27 s** for the ~2 s clip, measured on Victus itself (no network).
+- Speaches held 582 MiB of VRAM after one short transcription, before Kokoro had run. After an
+  ~8 s clip and one Kokoro line it held **1,130 MiB** (1,150 / 6,141 MiB on the card), more than
+  the ~1 GB first reserved. `hosts/mark-Victus.py` now leaves 4.45 GiB for LLMs
+  (5,724 MiB usable − 1,150).
+- `host-setup/voice-compare.sh` from the main box, same Piper clip (~8 s, 22 words), warm,
+  median of 3:
+
+  | Speaches | STT median | Runs |
+  |---|---:|---|
+  | Desktop, CPU (`int8`, 8 threads) | 1.76 s | 1.73 / 1.76 / 1.79 |
+  | Victus, CUDA, over tailnet HTTPS | **0.40 s** | 0.40 / 0.40 / 0.40 |
+
+  Identical transcripts. Desktop load during the run wasn't recorded; the compose comment's
+  ~0.2–0.4 s for the CPU path is unexplained against 1.76 s here. Kokoro on Victus: 0.80 s for
+  "Kokoro check, sir." (first call, may include load).
+- Not yet measured: `victus/qwen4-35b` at 32k (estimated 4.4 GB) loaded beside Speaches,
+  through its long smoke rung.
+
 ---
 
 ## Methodology lessons

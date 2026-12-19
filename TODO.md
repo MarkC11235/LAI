@@ -12,8 +12,10 @@ them to jobs that take load off the desktop instead.
       setting with fallback for debriefs and other short calls.
 - [x] (2026-12-19, code only) Phase 2: J.A.R.V.I.S. voice failover Victus → local
       (`Settings.voice_peers`), `compose.voice-node.yaml`, `host-setup/18-voice-node.sh`.
-- [ ] Run `host-setup/18-voice-node.sh` on Victus; record warm STT time + GPU memory in findings and
-      replace the VRAM estimates in `hosts/mark-Victus.py`; smoke `victus/qwen4-35b` beside Speaches.
+- [x] (2026-12-19) Voice node live on Victus: 0.40 s STT vs 1.76 s on the desktop CPU; Speaches
+      1,130 MiB VRAM, so `CUDA0` is now 4.45 in `hosts/mark-Victus.py`.
+- [ ] Restart `lai-jarvis`, confirm HUD STT reports `node: victus`; smoke `victus/qwen4-35b` (32k,
+      est. 4.4 GB) beside Speaches.
 - [ ] Voice-peer health in `lai stack status` / Architecture map; try a bigger Whisper on Victus.
 - [ ] Phase 3: design spike for running review checks on Victus (sandboxing, round-trip cost);
       only if Phase 0 shows checks compete with the swarm.

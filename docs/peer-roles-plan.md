@@ -92,7 +92,7 @@ and never competes with the swarm.
 5. **Tests:** unit tests for the fallback order (helper online, helper
    offline, neither). Finish with `pytest && ruff check .`
 
-## Phase 2: voice on Victus (code done 2026-12-19, not yet deployed)
+## Phase 2: voice on Victus (deployed 2026-12-19)
 
 **Goal:** faster STT/TTS, a bigger Whisper if it's free, and 8 CPU threads back
 on the desktop.
@@ -108,21 +108,21 @@ Built:
   connection errors, timeouts and 502/503/504, plus a 60 s cooldown for a failed
   node. STT replies carry `node`, TTS replies `X-Voice-Node`.
 - `compose.voice-node.yaml` and `host-setup/18-voice-node.sh` for Victus.
-- `hosts/mark-Victus.py`: ~1 GB reserved for Speaches (`CUDA0: 4.6`),
+- `hosts/mark-Victus.py`: ~1.1 GB reserved for Speaches (`CUDA0: 4.45`, measured),
   `qwen4-35b` at 32k, other models `enabled=False`.
 
 Still to do:
-1. Run script 18 on Victus. Record the warm STT time, GPU memory and the
-   desktop baseline in `docs/findings.md`, then replace the two VRAM estimates
-   in `hosts/mark-Victus.py`.
-2. Load `victus/qwen4-35b` beside Speaches and run its long smoke rung (a load
+1. ~~Run script 18 on Victus and measure.~~ Done: 0.40 s STT over the tailnet
+   vs 1.76 s on the desktop CPU, 1,130 MiB VRAM (docs/findings.md).
+2. Restart `lai-jarvis` and confirm a HUD push-to-talk reports `node: victus`.
+3. Load `victus/qwen4-35b` beside Speaches and run its long smoke rung (a load
    that succeeds doesn't prove it fits).
-3. Try `large-v3-turbo` or a larger English Whisper if VRAM allows. A larger
+4. Try `large-v3-turbo` or a larger English Whisper if VRAM allows. A larger
    model only on Victus would mean the desktop fallback transcribes with a
    different model.
-4. Chatterbox: CPU image only. A CUDA build only if TTS turns out to be the
+5. Chatterbox: CPU image only. A CUDA build only if TTS turns out to be the
    slow part.
-5. Show voice-peer health in `lai stack status` and the Architecture map (not
+6. Show voice-peer health in `lai stack status` and the Architecture map (not
    built yet).
 
 ## Phase 3: test and build runner on Victus (design spike first)

@@ -20,10 +20,11 @@ SETTINGS = Settings(
     # 6141 MiB total; the display runs on the AMD iGPU (PRIME on-demand).
     # Largest load measured: 5724 MiB (Bonsai PTQ1_0, -ngl 52). One more layer
     # needed ~230 MiB more and failed, so usable is between the two: 5.6.
-    # Victus is a voice node first (docs/peer-roles-plan.md): ~1.0 GB of that is
-    # left for Speaches' Whisper + Kokoro on CUDA (compose.voice-node.yaml).
-    # An estimate: replace with nvidia-smi under load.
-    cards={"CUDA0": 4.6},
+    # Victus is a voice node first (docs/peer-roles-plan.md): Speaches (Whisper +
+    # Kokoro on CUDA, compose.voice-node.yaml) measured 1130 MiB process / 1150 MiB
+    # card after an ~8 s clip and a Kokoro line (582 MiB before Kokoro ran).
+    # 5724 MiB usable - 1150 ≈ 4.45 GiB left for an LLM (docs/findings.md).
+    cards={"CUDA0": 4.45},
     default_model="qwen4-35b",
     small_model="qwen4-35b",
     # No searxng MCP here yet: it needs Docker and node on this machine, so
@@ -48,7 +49,7 @@ QWEN_THINKING_SAMPLER = {
 # tool calls, so every smoke rung exercises something real.
 QWEN3_TINY = Model(
     id="qwen3-0.6b",
-    # Off: Victus is a voice node first, and this doesn't fit beside Speaches (~1 GB).
+    # Off: Victus is a voice node first, and this doesn't fit beside Speaches (~1.1 GB).
     enabled=False,
     name="Qwen3-0.6B Q8_0 · CUDA0 · plumbing test",
     weights="Qwen3-0.6B/Qwen3-0.6B-Q8_0.gguf",
@@ -70,7 +71,7 @@ QWEN3_TINY = Model(
 #   q8_0 KV, -ub 512, -ngl 99: 5.3 GiB, 30.8 t/s decode. <- this entry
 QWEN35_9B = Model(
     id="qwen35-9b",
-    # Off: Victus is a voice node first, and this doesn't fit beside Speaches (~1 GB).
+    # Off: Victus is a voice node first, and this doesn't fit beside Speaches (~1.1 GB).
     enabled=False,
     name="Qwen3.5-9B IQ4_XS · CUDA0",
     weights="Qwen3.5-9B/Qwen3.5-9B-IQ4_XS.gguf",
@@ -97,7 +98,7 @@ QWEN35_9B = Model(
 #   -t 6 / 8 / 12: 9.0 / 8.6 / 7.8 t/s. One thread per physical core.
 BONSAI_27B = Model(
     id="bonsai-27b",
-    # Off: Victus is a voice node first, and this doesn't fit beside Speaches (~1 GB).
+    # Off: Victus is a voice node first, and this doesn't fit beside Speaches (~1.1 GB).
     enabled=False,
     name="Ternary Bonsai 2 27B PQ2_0 · 44/64 layers on CUDA0 · fork",
     weights="Ternary-Bonsai-2-27B/Ternary-Bonsai-2-27B-PQ2_0.gguf",
@@ -134,7 +135,7 @@ BONSAI_27B = Model(
 #                   decode 24.0 t/s with 31.5k tokens in context.     <- this entry
 QWEN36_MOE = Model(
     id="qwen36-moe",
-    # Off: Victus is a voice node first, and this doesn't fit beside Speaches (~1 GB).
+    # Off: Victus is a voice node first, and this doesn't fit beside Speaches (~1.1 GB).
     enabled=False,
     name="Qwen3.6-35B-A3B IQ4_XS · experts of 34/40 layers in RAM",
     weights="Qwen3.6-35B-A3B/Qwen3.6-35B-A3B-UD-IQ4_XS.gguf",
