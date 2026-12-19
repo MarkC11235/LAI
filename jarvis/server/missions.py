@@ -141,6 +141,29 @@ def is_dual_card_loaded(loaded_models: list[str], models: list[dict[str, Any]]) 
     return False
 
 
+def target_capacity(target: str, effective_targets: dict[str, str], models: list[dict[str, Any]]) -> int:
+    """How many agents may work on a target at once.
+
+    A nemo model gives every session the full context (`parallel` is its session
+    count), so it takes that many agents. A llama.cpp model's slots split its
+    context, so its target keeps one agent, as before.
+    """
+    meta = next((m for m in models if str(m.get("id")) == effective_targets.get(target)), None)
+    if meta and meta.get("engine") == "nemo":
+        return max(1, int(meta.get("parallel") or 1))
+    return 1
+
+
+def busy_by_capacity(
+    active_targets: list[str], effective_targets: dict[str, str], models: list[dict[str, Any]]
+) -> set[str]:
+    """Targets whose agent count has reached their capacity."""
+    counts: dict[str, int] = {}
+    for target in active_targets:
+        counts[target.upper()] = counts.get(target.upper(), 0) + 1
+    return {t for t, n in counts.items() if n >= target_capacity(t, effective_targets, models)}
+
+
 def select_target_for_task(
     complexity: str,
     requested_target: str,
@@ -495,11 +518,12 @@ class MissionManager:
                 settings, models, last_user_message_at=self.db.last_user_message_at(), now=time.time(),
             )
             active_tasks = self.db.list_active_mission_tasks()
-            busy_targets = {
+            active_targets = [
                 str(t.get("resolved_target") or "").upper()
                 for t in active_tasks
                 if t.get("resolved_target")
-            }
+            ]
+            busy_targets = busy_by_capacity(active_targets, eff_targets, models)
             busy_with = {
                 str(t.get("resolved_target") or "").upper(): str(t.get("role") or "a task")
                 for t in active_tasks
@@ -577,7 +601,8 @@ class MissionManager:
                         if not current or current["status"] != "queued":
                             # Ownership was saved before send. A timeout does not imply rejection.
                             if current and current["status"] == "running":
-                                busy_targets.add(chosen_target.upper())
+                                active_targets.append(chosen_target.upper())
+                                busy_targets = busy_by_capacity(active_targets, eff_targets, models)
                                 self._set_wait_reason(current, "Dispatch unconfirmed. Checking session.")
                             continue
                         dispatch_failed = True
@@ -590,7 +615,8 @@ class MissionManager:
                         )
                         continue
 
-                    busy_targets.add(chosen_target.upper())
+                    active_targets.append(chosen_target.upper())
+                    busy_targets = busy_by_capacity(active_targets, eff_targets, models)
                     # A slow prompt acknowledgement can arrive after a worker has already finished.
                     current = self.db.get_mission_task(task["id"])
                     if not current or current["status"] not in ("running", "queued"):
