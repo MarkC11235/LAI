@@ -121,6 +121,7 @@ def test_parser_knows_every_command():
     for argv in (["ls"], ["list"], ["check"], ["gen", "--dry-run"], ["up"], ["down"], ["restart"],
                  ["status"], ["ps"], ["service"], ["ui"], ["logs", "-f"], ["load", "a"], ["unload"],
                  ["run", "a", "--port", "8081"], ["env"], ["smoke", "a", "--timeout", "600"],
+                 ["bench", "a"], ["bench", "history"], ["bench", "compare", "a", "b"],
                  ["ldr"], ["ldr", "--", "--debug"],
                  ["opencode"], ["opencode", "/tmp", "--port", "4097", "--serve", "--no-auth"],
                  ["opencode", "--show-password"], ["opencode", "--set-password"],
@@ -425,3 +426,24 @@ MODELS = [
     assert argv[0].endswith("gen/sd-env.sh")
     assert argv[argv.index("--listen-port") + 1] == "8082"
 
+
+
+def test_bench_registry_configuration(app, monkeypatch):
+    from lai import bench
+    from lai.proxy import Response
+
+    monkeypatch.setattr(app.proxy, "running", lambda: Response(200, '{"running":[]}'))
+    monkeypatch.setattr(app.host, "llama_build", lambda *args: 12974)
+
+    def run(proxy, config):
+        assert proxy is app.proxy
+        assert config["weights"] == "a.gguf"
+        assert config["context"] == 65536
+        assert config["device"] == "SYCL1"
+        assert config["build"] == 12974
+        assert not config["resident"]
+        return 0
+
+    monkeypatch.setattr(bench, "run", run)
+    args = cli.build_parser().parse_args(["bench", "a"])
+    assert args.handler(app, args) == 0

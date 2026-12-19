@@ -65,6 +65,8 @@ bin/ldr                                            # only when doing research
 | `lai load <id>` | Load a model now | Waits up to `health_timeout_s` |
 | `lai unload [id]` | Free VRAM now, instead of after the idle TTL | Always before `llama-bench` |
 | `lai logs [-f]` | Proxy and backend output | |
+| `lai bench <id>` | Live synthetic chat benchmark | Loads the model. See [profiles](#benchmarking) |
+| `lai bench history` / `lai bench compare <a> <b>` | Read saved results | Offline |
 | `lai smoke <id> [--timeout S]` | Acceptance ladder | Raise `--timeout` for CPU-offloaded models |
 | `lai env` | Run the environment wrapper with `--version` | Fails → no llama.cpp model can start |
 | `lai run <id> [--port P]` | Run one model's generated command in the foreground | Bypasses the proxy; errors reach the terminal |
@@ -202,6 +204,56 @@ To add another PC as a remote `llama-swap` peer (see [compute-nodes-plan.md](com
 Models on a peer are addressed as `<peer>/<model-id>` (e.g. `hp/qwen35-9b`), and peer reachability appears in `lai ls`, `lai status`, `lai stack status`, and J.A.R.V.I.S. **Systems** (the **Architecture** map shows each node's cards, loaded models, RAM, running agents, and live request traffic).
 
 ## Benchmarking
+
+Use a quiet workstation with enough available RAM and VRAM. Registry benchmarks
+load the requested model through llama-swap and leave it subject to its normal
+TTL. A different resident model or unverifiable idle slots block the run.
+This check does not reserve the GPUs against clients connecting later.
+
+```bash
+lai bench qwen4-35b-c1
+lai bench qwen38-flash-next --profile agent --runs 1
+lai bench history
+lai bench compare <earlier-run-id> <later-run-id>
+```
+
+| Profile | Work per run |
+|---|---|
+| `quick` (default) | Approximately 4K prompt tokens and up to 512 generated tokens |
+| `agent` | Quick plus 32K and a changed final instruction on the same prefix. Once per profile, assemble a mock tool call, replay its result and test a generated arithmetic expression without executing arbitrary code. |
+| `full` | Agent plus a near-128K request and a disconnect followed by a fresh request. Optionally use `--switch-to <other-id>` to unload the primary, try another local llama.cpp model, unload it and replay conversation history on the primary. |
+
+There are three measured repetitions by default after one short warmup.
+Unsupported context sizes are skipped. Allow room for output at the context
+limit. Tokenization varies by server, so check actual counts. The prompt uses
+seeded color words and a changing tag to limit reuse across samples.
+Temperature is zero. The default requests `enable_thinking=false` through
+`chat_template_kwargs`. Use `--thinking default` to omit this extension.
+A server can ignore or override request settings. The socket timeout is
+`--timeout 900` seconds. A failed switch can leave the second model resident.
+
+For a standalone local server, pass its exact model ID and loopback HTTP
+root, without `/v1`. Start and stop the server separately. This path sends
+no credentials and does not query llama-swap or manage other processes.
+
+```bash
+lai bench candidate --url http://127.0.0.1:18080 --context 131072 --revision "engine build, quant, draft settings"
+```
+
+Reports under `~/.local/share/lai/bench/` belong to the current home directory
+(the AI box and host may have different homes). Versioned JSON contains
+measurements, settings and check outcomes. Prompts and answers stay in memory.
+Load time measures a nonresident llama.cpp backend reaching upstream health,
+with no attempt to flush filesystem caches. TTFT includes reasoning or tool
+output. Elapsed seconds end at the final SSE marker. Rates are tokens/s.
+Prefill uses server timings for evaluated tokens. Decode falls back to a
+stream estimate when possible. Missing values show as `-`. Inspect actual
+output lengths and cache hits before interpreting median elapsed changes.
+Peak memory samples every half second cover the whole machine, with RAM
+based on MemAvailable and Intel xe VRAM keyed by PCI address when accessible.
+Short spikes can be missed. Compare reports from similar background loads.
+
+### Standalone llama.cpp microbenchmarks
 
 Free the cards first, then run `llama-bench` through oneAPI:
 

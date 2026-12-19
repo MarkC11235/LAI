@@ -101,6 +101,8 @@ lai smoke <id>             # before any client uses it
 | `lai check` | Validate the registry |
 | `lai gen [--dry-run]` | Generate configs (`--dry-run` shows a diff and writes nothing) |
 | `lai smoke <id>` | Acceptance ladder |
+| `lai bench <id> [--profile quick\|agent\|full]` | Measure chat latency, throughput and memory. See [benchmarking](docs/operations.md#benchmarking). |
+| `lai bench history` / `lai bench compare <a> <b>` | List saved runs or compare two run IDs |
 | `lai env` / `lai run <id>` | Bisect a backend that dies at startup |
 | `lai up` / `down` / `restart` / `service` / `ui` | Proxy lifecycle |
 | `lai jarvis [--desktop \| --desktop-toggle]` | Unified J.A.R.V.I.S. HUD server (`:3100`) & Electron app (`Super+Alt+J`) |

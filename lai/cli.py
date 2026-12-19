@@ -407,6 +407,60 @@ def cmd_env(app: App, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_bench(app: App, args: argparse.Namespace) -> int:
+    from lai import bench
+
+    try:
+        if args.target in ("history", "compare"):
+            if len(args.ids) != (2 if args.target == "compare" else 0):
+                raise LaiError("use bench history or bench compare <run-a> <run-b>")
+            bench.history(args.ids)
+            return 0
+        if args.ids or args.runs < 1 or args.timeout < 1:
+            raise LaiError("expected one model and positive runs and timeout")
+        config = dict(model=args.target, runs=args.runs, profile=args.profile,
+                      timeout=args.timeout, thinking=args.thinking)
+        if args.switch_to and (args.url or args.profile != "full"):
+            raise LaiError("--switch-to requires a full registry benchmark")
+        if not args.url and (args.revision or args.context is not None):
+            raise LaiError("--context and --revision require --url")
+        if args.url:
+            from urllib.parse import urlsplit
+            url = urlsplit(args.url)
+            if (url.scheme != "http" or url.hostname not in ("127.0.0.1", "localhost", "::1")
+                    or url.username is not None or url.path.strip("/") or url.query or url.fragment):
+                raise LaiError("use a loopback HTTP root URL without credentials")
+            if not url.port:
+                raise LaiError("specify a loopback HTTP port")
+            proxy = Proxy(args.url.rstrip("/"))
+            config.update(engine=args.revision or "unknown", direct=True,
+                          context=4096 if args.context is None else args.context)
+        else:
+            model = app.registry.get(args.target)
+            if not model.enabled or model.modality != "text":
+                raise LaiError("benchmark requires an enabled text model")
+            proxy = app.proxy
+            resident = bench.check_idle(proxy, model.id)
+            if args.switch_to:
+                other = app.registry.get(args.switch_to)
+                if (other.id == model.id or not other.enabled or other.modality != "text"
+                        or other.engine != "llama.cpp" or model.engine != "llama.cpp"):
+                    raise LaiError("switch requires two different enabled llama.cpp text models")
+                config["switch_to"] = other.id
+            config.update(engine=model.engine, context=model.slot_context, weights=model.weights,
+                          device=model.device, direct=False, resident=resident,
+                          cards=app.registry.settings.cards, ubatch=model.ubatch,
+                          load_mode=model.load_mode, kv_type=model.kv_type)
+            if model.engine == "llama.cpp":
+                wrapper = paths.wrapper_path(app.gen_dir, model.id if model.llama_server else None)
+                config["build"] = app.host.llama_build(model.llama_server, wrapper)
+        if config["context"] < 4096:
+            raise LaiError("need at least 4096 tokens of context")
+        return bench.run(proxy, config)
+    except (OSError, ValueError) as exc:
+        raise LaiError(f"benchmark: {exc}") from exc
+
+
 def cmd_smoke(app: App, args: argparse.Namespace) -> int:
     app.require_proxy()
     model, peer = app.registry.resolve(args.model)
@@ -888,6 +942,18 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--port", type=int, default=DEFAULT_RUN_PORT)
 
     add("env", cmd_env, "test the oneAPI/conda environment wrapper on its own")
+
+    bench_cmd = add("bench", cmd_bench, "measure chat performance, list history or compare runs")
+    bench_cmd.add_argument("target", metavar="MODEL|history|compare")
+    bench_cmd.add_argument("ids", nargs="*", metavar="RUN")
+    bench_cmd.add_argument("--profile", choices=("quick", "agent", "full"), default="quick")
+    bench_cmd.add_argument("--runs", type=int, default=3)
+    bench_cmd.add_argument("--timeout", type=int, default=900)
+    bench_cmd.add_argument("--thinking", choices=("off", "default"), default="off")
+    bench_cmd.add_argument("--url", help="standalone loopback HTTP server root")
+    bench_cmd.add_argument("--context", type=int, help="standalone context limit")
+    bench_cmd.add_argument("--switch-to", help="full only: unload, try another idle model, then return")
+    bench_cmd.add_argument("--revision", help="standalone engine and weight revision")
 
     smoke_cmd = add("smoke", cmd_smoke, "acceptance ladder; run before any client uses a model")
     smoke_cmd.add_argument("model")

@@ -104,6 +104,23 @@ class Proxy:
         path = "/api/models/unload" + (f"/{urllib.parse.quote(model_id)}" if model_id else "")
         return self.request(path, method="POST", timeout=60)
 
+    def chat_events(self, body: dict, timeout: float) -> Iterator[dict]:
+        """Yield OpenAI chat events and require the SSE completion marker."""
+        req = urllib.request.Request(
+            self.base_url + "/v1/chat/completions", json.dumps(body).encode(),
+            {"Content-Type": "application/json", "Accept": "text/event-stream"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as reply:
+            for line in reply:
+                if not line.startswith(b"data:"):
+                    continue
+                data = line[5:].strip()
+                if data == b"[DONE]":
+                    return
+                if data:
+                    yield json.loads(data)
+        raise LaiError("stream ended without [DONE]")
+
     def stream_logs(self) -> Iterator[str]:
         with urllib.request.urlopen(self.base_url + "/logs/stream", timeout=None) as reply:
             for line in reply:

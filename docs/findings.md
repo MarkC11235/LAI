@@ -756,3 +756,41 @@ Notes:
 | vLLM acceptance at 4 drafts versus the cookbook's 93–96% | Unexplained gap |
 | Tensor split for a model that needs both cards but fits in VRAM | Never measured |
 | The oneAPI/OpenCL version warning | Possible prefill cost |
+
+## 2026-12-18 — First proxied chat benchmarks
+
+Dual B70 desktop, llama-swap v249, configured llama.cpp b12974 (70b9b7359).
+Use the unchanged registry settings for Qwen4 UD-Q4_K_XL with Q8_0 Engram
+on SYCL1 and Flash-Next UD-IQ4_XS on both cards. Each model ran alone.
+Run `lai bench <id>` then `lai bench <id> --profile agent --runs 1` with
+the model unloaded before each profile. Requested thinking off, temperature
+zero, one stream, one warmup. All measured generations reached 512 tokens.
+
+| Quick profile, median of three | Prompt / cached | Fresh prefill t/s | Decode t/s | First token s | Total s |
+|---|---:|---:|---:|---:|---:|
+| qwen4-35b-c1 | 4088 / 13 | 2700.23 | 81.61 | 1.55 | 7.85 |
+| qwen38-flash-next | 4078 / 0 | 1173.22 | 36.79 | 3.53 | 17.42 |
+
+| Agent profile, single pair | Prompt / cached | Fresh prefill t/s | Decode t/s | First token s | Total s |
+|---|---:|---:|---:|---:|---:|
+| Qwen4 32K | 32762 / 13 | 2023.46 | 77.65 | 16.23 | 22.81 |
+| Qwen4 follow-up | 32771 / 30710 | 1410.71 | 77.67 | 1.47 | 8.05 |
+| Flash-Next 32K | 32751 / 0 | 967.74 | 35.31 | 33.92 | 48.39 |
+| Flash-Next follow-up | 32760 / 30699 | 674.79 | 35.75 | 14.07 | 28.37 |
+
+Both follow-ups evaluated 2,061 fresh tokens. Flash-Next reported about
+3.05 s of prefill against 14.07 s until the first streamed token. The
+cause of that gap is unknown. Repeat this pair before tuning cache policy.
+The older IQ3_XXS result in the handoff used different weights and unknown
+prompts, so no speedup can be inferred.
+
+Agent profile load to health was 10.27 s for Qwen4 and 45.31 s for
+Flash-Next. The OS page cache was left intact. GLM was deferred with
+43.6 GiB available RAM and swap full given its roughly 42 GiB of host
+experts alone.
+
+Both agent runs passed the mock tool round trip and arithmetic coding tests.
+Peak system-wide MiB (RAM / PCI 03:00.0 / PCI 07:00.0) were
+21,523 / 1,118 / 27,904 for Qwen4 and 26,770 / 32,180 / 32,339 for
+Flash-Next. An active slot was observed immediately after the Flash-Next
+agent run, so concurrent client traffic cannot be excluded.

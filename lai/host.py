@@ -7,6 +7,7 @@ so tests substitute a fake and the rules stay pure functions of the registry.
 from __future__ import annotations
 
 import glob
+import json
 import os
 import re
 import subprocess
@@ -73,3 +74,71 @@ class Host:
             if build is not None:
                 return build
         return None
+
+
+def _xe_memory(node: Path) -> tuple[int, int]:
+    """Return total and used bytes across local VRAM regions (Linux xe_drm.h)."""
+    import array
+    import fcntl
+    import struct
+
+    # DRM_IOCTL_XE_DEVICE_QUERY, query 1 (MEM_REGIONS), x86-64 Linux.
+    query = struct.Struct("=QIIQQQ")
+    with node.open("rb") as device:
+        def regions(size=0, address=0):
+            request = query.pack(0, 1, size, address, 0, 0)
+            return query.unpack(fcntl.ioctl(device, 0xC0286440, request))[2]
+
+        size = regions()
+        data = array.array("B", [0]) * size
+        regions(size, data.buffer_info()[0])
+    # Eight-byte header followed by drm_xe_mem_region entries.
+    total = used = 0
+    for kind, capacity, allocated in struct.iter_unpack("=H6xQQ64x", data[8:]):
+        if kind == 1:
+            total += capacity
+            used += allocated
+    return total, used
+
+
+def memory_snapshot() -> dict[str, int]:
+    """System-wide memory in MiB, keyed by PCI address rather than mutable SYCL order."""
+    import struct
+
+    result = {}
+    try:
+        fields = {s.split(":")[0]: int(s.split()[1]) for s in Path("/proc/meminfo").read_text().splitlines()}
+        result["ram"] = (fields["MemTotal"] - fields["MemAvailable"]) // 1024
+    except (OSError, KeyError, ValueError):
+        pass
+    for node in Path("/sys/class/drm").glob("renderD*"):
+        device = node / "device"
+        try:
+            if (device / "driver").resolve().name == "xe":
+                total, used = _xe_memory(Path("/dev/dri") / node.name)
+                if total:
+                    result[device.resolve().name] = used // 2**20
+        except (OSError, struct.error):
+            continue
+    return result
+
+def save_benchmark(directory: Path, report: dict) -> None:
+    """Keep the last complete checkpoint readable during a long benchmark."""
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / (report["id"] + ".json")
+    temp = target.with_suffix(".tmp")
+    temp.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
+    temp.replace(target)
+
+
+def benchmark_history(directory: Path, ids: list[str]):
+    from lai import LaiError
+
+    paths = {p.stem: p for p in directory.glob("*.json")}
+    for key in ids or sorted(paths, reverse=True):
+        if key not in paths:
+            raise LaiError(f"unknown benchmark {key}")
+        report = json.loads(paths[key].read_text())
+        if not isinstance(report, dict) or report.get("schema") != 1 or report.get("id") != key:
+            raise LaiError(f"unsupported benchmark file {key}")
+        yield report

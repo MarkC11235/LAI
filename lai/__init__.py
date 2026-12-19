@@ -11,6 +11,7 @@ Module map (each module's docstring has the details):
     proxy       llama-swap HTTP client and process control
     stack       `lai stack`: companion Compose lifecycle, health probes, hotkey toggles
     smoke       `lai smoke`: live acceptance ladder for one model
+    bench       synthetic chat workloads, measurements and history
     cli         argument parsing and command handlers
 """
 
