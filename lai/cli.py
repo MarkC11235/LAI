@@ -154,7 +154,7 @@ def cmd_check(app: App, args: argparse.Namespace) -> int:
     return 1 if checks.has_errors(findings) else 0
 
 
-def cmd_gen(app: App, args: argparse.Namespace) -> int:
+def cmd_gen(app: App, args: argparse.Namespace, *, restart_hint: bool = True) -> int:
     _say_registry(app)
     findings = checks.run(app.registry, app.host)
     _print_findings(findings, len(app.registry.active()))
@@ -185,7 +185,7 @@ def cmd_gen(app: App, args: argparse.Namespace) -> int:
     else:
         _install_opencode(opencode_dest, opencode_text)
 
-    if swap_config_changed:
+    if swap_config_changed and restart_hint:
         print()
         term.info("proxy config changed: `lai restart` to apply")
     return 0
@@ -349,6 +349,12 @@ def cmd_run(app: App, args: argparse.Namespace) -> int:
 
 
 def foreground_argv(app: App, model: Model, port: int) -> list[str]:
+    if model.engine == "nemo":
+        return render.nemo_argv(model, app.registry.settings, app.gen_dir, str(port))
+    if model.engine == "xe-serve":
+        return render.xe_argv(model, app.registry.settings, str(port))
+    if model.engine == "strata":
+        return render.strata_argv(model, app.gen_dir, str(port))
     if model.engine == "vllm":
         launcher = paths.vllm_launcher(app.gen_dir, model.id)
         if not launcher.exists():
@@ -1058,7 +1064,9 @@ def _write_if_changed(path: Path, content: str, *, executable: bool) -> bool:
 def _remove_stale_launchers(gen_dir: Path, current: set[Path]) -> None:
     for launcher in [
         *gen_dir.glob("vllm-*.sh"),
+        *gen_dir.glob("strata-*.json"),
         *gen_dir.glob("llama-env-*.sh"),
+        *gen_dir.glob("nemo-env-*.sh"),
         *gen_dir.glob("sd-env*.sh"),
     ]:
         if launcher not in current:

@@ -9,6 +9,7 @@ network. `artifacts()` is the whole output of `lai gen`; cli.py only writes it.
     gen/sd-env.sh          environment wrapper every sd-server starts through (when sd.cpp enabled)
     gen/sd-env-<id>.sh     the same, for a model with its own sd_server binary
     gen/vllm-<id>.sh       container launcher per engine="vllm" model
+    gen/strata-<id>.json   native server settings per engine="strata" model
     gen/opencode.json      client config, installed to Settings.opencode_config
     gen/mcpo.json          MCP-to-HTTP bridge config for Open WebUI (when MCPs exist)
 
@@ -26,7 +27,7 @@ import shlex
 from dataclasses import dataclass
 from pathlib import Path
 
-from lai import yamlout
+from lai import LaiError, yamlout
 from lai.host import Host
 from lai.paths import REPO_ROOT, TEMPLATES_DIR, sd_wrapper_path, vllm_launcher, wrapper_path
 from lai.registry import Registry
@@ -57,10 +58,19 @@ def artifacts(registry: Registry, host: Host, gen_dir: Path) -> list[Artifact]:
            if m.engine == "llama.cpp" and m.llama_server
     ]
     files += [
+        Artifact(nemo_wrapper(gen_dir, m), env_wrapper(settings, m.nemo_server), executable=True)
+        for m in registry.active()
+        if m.engine == "nemo" and m.nemo_server
+    ]
+    files += [
         Artifact(vllm_launcher(gen_dir, m.id), vllm_launcher_script(m, settings), executable=True)
         for m in registry.active()
         if m.engine == "vllm"
     ]
+    for model in registry.active():
+        if model.engine == "strata":
+            config = strata_config(model, settings)
+            files.append(Artifact(gen_dir / f"strata-{model.id}.json", json.dumps(config, indent=2) + "\n"))
     sd_models = [m for m in registry.active() if m.engine == "sd.cpp"]
     if any(m.sd_server is None for m in sd_models):
         files.append(Artifact(sd_wrapper_path(gen_dir), sd_env_wrapper(settings), executable=True))
@@ -239,6 +249,8 @@ def swap_model_entry(model: Model, settings: Settings, host: Host, gen_dir: Path
     if model.notes:
         entry["description"] = model.notes
     entry["cmd"] = backend_command(model, settings, host, gen_dir)
+    if model.engine in ("strata", "xe-serve", "nemo"):
+        entry["checkEndpoint"] = "/health"
     if model.engine == "sd.cpp" and model.sd_check_endpoint:
         entry["checkEndpoint"] = model.sd_check_endpoint
     env = effective_env(model, settings)
@@ -266,8 +278,79 @@ def swap_model_entry(model: Model, settings: Settings, host: Host, gen_dir: Path
     return entry
 
 
+def strata_config(model: Model, settings: Settings) -> dict:
+    """Native two-card Flash-Next profile from the December 2026 IQ4_XS trial."""
+    root = model.strata_root
+    src = root / "src"
+    data = settings.model_dir / model.strata_data
+    if not model.ple:
+        raise LaiError("Strata Flash-Next requires the PLE shard")
+    return {
+        "engine": "strata", "backend": "sycl", "model_name": model.id,
+        "gpu": [0, 1], "host": "127.0.0.1",
+        "exe": str(src / "engine/sycl/serve/strata-sycl-native.sh"),
+        "cwd": str(src), "tokenizer": str(data / "pack/tokenizer"),
+        "env": {
+            "STRATA_SYCL_BIN": str(root / "build/strata"),
+            "ONEAPI_DEVICE_SELECTOR": "level_zero:*", "STRATA_STAGE_TRIM": "1",
+            "STRATA_VERIFY_NO_HOST": "0", "SYCL_CACHE_PERSISTENT": "1",
+        },
+        "args": [
+            "--pack", str(data / "pack"), "--native", str(settings.model_dir / model.weights),
+            "--ple-gguf", str(settings.model_dir / model.ple),
+            "--expert-profile", str(src / "terminal/data/expert-profile-sycl.bin"),
+            "--mtp", str(data / "rt"), "--max-context", str(model.slot_context), *model.extra_args,
+        ],
+        "sampling": model.sampler,
+    }
+
+
+def strata_argv(model: Model, gen_dir: Path, port: str) -> list[str]:
+    root = model.strata_root
+    return [
+        str(root / "env/bin/python"), str(root / "src/terminal/serve/server.py"),
+        "--engine", "strata", "--offline", "--config", str(gen_dir / f"strata-{model.id}.json"),
+        "--host", "127.0.0.1", "--port", port,
+    ]
+
+
+def xe_argv(model: Model, settings: Settings, port: str) -> list[str]:
+    root = model.xe_root
+    if root is None:
+        raise LaiError("xe-serve needs xe_root")
+    data = (settings.model_dir / model.weights).parent.parent
+    return [
+        str(root / "xe-serve"), "serve", "--model", str(root / model.id),
+        "--engram-dir", str(data / "engram"), "--kernels", str(root / "kernels"),
+        "--served-model-name", model.id, "--host", "127.0.0.1", "--port", port,
+        "--no-update-check", "--max-seq", str(model.slot_context),
+        "--moe-hot-profile", str(root / f"{model.id}.xeh1"), *model.extra_args,
+    ]
+
+
+def nemo_wrapper(gen_dir: Path, model: Model) -> Path:
+    """nemo_serve starts through the same oneAPI wrapper as a SYCL llama-server."""
+    return gen_dir / f"nemo-env-{model.id}.sh"
+
+
+def nemo_argv(model: Model, settings: Settings, gen_dir: Path, port: str) -> list[str]:
+    if model.nemo_server is None:
+        raise LaiError("nemo needs nemo_server")
+    return [
+        str(nemo_wrapper(gen_dir, model)), "--model", str((settings.model_dir / model.weights).parent),
+        "--served-name", model.id, "--host", "127.0.0.1", "--port", port,
+        "--sessions", str(model.parallel), "--ctx", str(model.slot_context), *model.extra_args,
+    ]
+
+
 def backend_command(model: Model, settings: Settings, host: Host, gen_dir: Path) -> str:
-    """The `cmd` block: wrapper + server args, or the vLLM launcher."""
+    """The foreground backend command with llama-swap's literal port macro."""
+    if model.engine == "nemo":
+        return shell_join(nemo_argv(model, settings, gen_dir, "${PORT}"))
+    if model.engine == "xe-serve":
+        return shell_join(xe_argv(model, settings, "${PORT}"))
+    if model.engine == "strata":
+        return shell_join(strata_argv(model, gen_dir, "${PORT}"))
     if model.engine == "vllm":
         return f"{vllm_launcher(gen_dir, model.id)} ${{PORT}}"
     if model.engine == "sd.cpp":

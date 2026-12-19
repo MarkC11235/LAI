@@ -13,6 +13,9 @@ from lai import LaiError, checks, paths, registry
 # this set should be a deliberate edit to this test, never a side effect.
 ROUTING_KEYS = {
     "qwen38-flash-next",
+    "qwen38-flash-next-strata",
+    "deepseek-v41-flash-1214",
+    "mistral-5-nano",
     "glm53-flash",
     "qwen4-35b-c0",
     "qwen4-35b-c1",

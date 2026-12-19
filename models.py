@@ -217,6 +217,64 @@ QWEN38_FLASH_NEXT = Model(
 )
 
 
+DEEPSEEK_FLASH_1214 = Model(
+    id="deepseek-v41-flash-1214",
+    name="DeepSeek V4.1 Flash 1214 · EXL3 2.5 · dual B70",
+    engine="xe-serve",
+    xe_root=REPO_ROOT / ".lai-local/ds1214",
+    weights="DeepSeek-V4.1-Flash-1214/exl3-2.5/model-00001-of-00041.safetensors",
+    context=131072,
+    max_output=32768,
+    vram_gb=59,
+    ttl=600,
+    tools=True,
+    vision=False,
+    reasoning_field="reasoning_content",
+    extra_args=[
+        "--pp", "auto", "--devices", "all", "--vram-reserve-mb", "1536",
+        "--moe-host-gb", "28", "--dspark", "5",
+    ],
+    notes="Both B70s, 28 GiB host cache and NVMe offload. Prepare with host setup 15 and 16.",
+)
+
+# Native SYCL Strata, both B70s. Host setup 13 and 14 prepare the 4-bit pack.
+# Serial draft depth 4 won the isolated trial. See docs/findings.md.
+QWEN38_FLASH_NEXT_STRATA = Model(
+    id="qwen38-flash-next-strata",
+    name="Flash-Next IQ4_XS · Strata MTP 4 · dual B70 · text",
+    engine="strata",
+    weights=QWEN38_FLASH_NEXT.weights,
+    ple=QWEN38_FLASH_NEXT.weights.replace("-00001-of-00004", "-00004-of-00004"),
+    context=131072,
+    max_output=QWEN38_FLASH_NEXT.max_output,
+    vram_gb=62,
+    ttl=600,
+    tools=True,
+    vision=False,
+    reasoning_field="reasoning_content",
+    sampler={"temperature": 0.6, "top_p": 0.95, "top_k": 20, "repetition_penalty": 1.05},
+    extra_args=[
+        "--expert-cache",
+        "auto",
+        "--stream-experts",
+        "--prefill",
+        "4096",
+        "--spec",
+        "4",
+        "--spec-min-p",
+        "0.5",
+        "--kv",
+        "fp16",
+        "--vram-reserve-mib",
+        "1024",
+        "--pipeline-windows",
+        "0",
+        "--kv-resident",
+        "32768",
+    ],
+)
+
+
 # ===========================================================================
 # GLM-5.3-Flash 320B-A18B (arch glm5-next), UD-IQ2_XXS, both cards + host RAM
 # ===========================================================================
@@ -551,12 +609,54 @@ WAN22_T2V = Model(
     ),
 )
 
+# NemoChonkXe2 with the full-VRAM patch: every expert on the two B70s, so it runs
+# alone. Built and checked by host-setup/17-mistral-nano.sh build-full / check-full.
+# Each of the 16 sessions gets the full 128K context and shares one KV pool;
+# J.A.R.V.I.S. gives an agent per session (missions.target_capacity).
+# Settings and limits from the 2026-12-19 trials in docs/findings.md.
+MISTRAL_5_NANO = Model(
+    id="mistral-5-nano",
+    name="Mistral 5 Nano · NemoChonkXe2 full VRAM · dual B70 · 16 sessions",
+    engine="nemo",
+    nemo_server=REPO_ROOT / ".lai-local/nemo-full/build-aot/nemo_serve",
+    weights="mistral-5-nano/params.json",
+    context=131072,
+    parallel=16,
+    max_output=32768,
+    vram_gb=62,
+    ttl=600,
+    tools=True,
+    vision=False,
+    reasoning_field="reasoning_content",
+    env={"ONEAPI_DEVICE_SELECTOR": "level_zero:gpu"},
+    extra_args=[
+        "--gpus", "2", "--full-vram", "--no-vision",
+        # The stock layout pins a 49.6 GB host expert mirror and failed on its
+        # first request here; full VRAM holds every expert on the cards.
+        "--vram-gb", "32",
+        # Shared KV pool, ~5.2 KB per token: 3 GB holds 16 agents at 32K each.
+        "--kv-gb", "3",
+        # Engine defaults. With --swap-gb 0 the server aborted ("KV pool
+        # exhausted") under 8 concurrent 32K agents; swap lets it park a long
+        # session in host RAM instead. Not yet measured under that load.
+        "--prefix-cache-gb", "4",
+        "--swap-gb", "8",
+    ],
+    notes=(
+        "Native SYCL NemoChonkXe2, full VRAM, MTP. ~100 tok/s alone, ~490 tok/s "
+        "across 16 clients. Simultaneous long prompts are read one at a time."
+    ),
+)
+
 # ===========================================================================
 # The registry. Order is display order in `lai ls` and the opencode picker.
 # ===========================================================================
 
 MODELS: list[Model] = [
     QWEN38_FLASH_NEXT,
+    QWEN38_FLASH_NEXT_STRATA,
+    DEEPSEEK_FLASH_1214,
+    MISTRAL_5_NANO,
     GLM53_FLASH,
     qwen4_35b("SYCL0", "high"),
     qwen4_35b("SYCL1", "high"),

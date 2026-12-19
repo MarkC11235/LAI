@@ -794,3 +794,279 @@ Peak system-wide MiB (RAM / PCI 03:00.0 / PCI 07:00.0) were
 21,523 / 1,118 / 27,904 for Qwen4 and 26,770 / 32,180 / 32,339 for
 Flash-Next. An active slot was observed immediately after the Flash-Next
 agent run, so concurrent client traffic cannot be excluded.
+
+## 2026-12-18 — Strata, Flash-Next UD-IQ4_XS on both B70s
+
+Isolated native SYCL [Strata 4f07a6b182](https://github.com/Niko1221/Strata/tree/4f07a6b1821ddb9f367ed113d68341d7761b1ceb)
+with IntelLLVM 2026.2, JIT, text only. Four existing 87.24 GiB GGUF
+shards in total. The native pack requires `iq_pack.py --compat-bf16` for
+195 tensors. Across all conversions 264 were exact and 196 rounded.
+Expert and PLE bytes stayed unchanged. The separate Qwen Flash-Next MTP
+layer (31 tensors, 5,214,301,696 bytes) verified against the pinned
+de4b8e4d43b917e7706784d8bb445c9af86a3540 checkpoint. Only the drafter
+uses Q2_0 expert packing.
+
+Direct loopback server, one slot, automatic layer split, streaming experts
+with the SYCL profile, 4096 prefill chunk, 1024 MiB VRAM reserve and
+`--spec-min-p 0.5`. Use `--pipeline-windows 0` to vary draft depth in
+serial mode. [Upstream explains why](https://github.com/Niko1221/Strata/blob/4f07a6b1821ddb9f367ed113d68341d7761b1ceb/terminal/strata_control/intel_spec.py)
+the two-card pipeline effectively uses depth 2. All three initial runs
+passed non-streaming chat, the streamed mock tool round trip and arithmetic.
+Each reached upstream health in 36–38 s. The first generation can incur
+additional JIT time. All three processes exited cleanly and released VRAM.
+
+Reproduce in the AI box with the isolated trial files under
+`~/.local/share/lai/strata-trial/` (see `REPRODUCE.md` there). In an idle
+window run `python3 trial.py spec4-p0 3`, substituting `spec2-p0` or
+`spec2-p2` for the other settings. Each invokes `lai bench flash-next-strata`
+with a standalone loopback URL. Same seeded workload as the proxied
+llama.cpp baseline, requested thinking off and temperature zero. Medians
+of three 512-token outputs, no reported cache hits.
+
+| Draft depth / pipeline | Context / KV | Prompt | Prefill t/s | Decode t/s | First token s | Total s |
+|---|---|---:|---:|---:|---:|---:|
+| 2 serial | 32K int8 | 4076 | 1584.9 | 54.8 | 2.60 | 11.91 |
+| 4 serial | 32K int8 | 4078 | 1652.3 | 61.1 | 2.50 | 10.82 |
+| 2 pipelined | 32K int8 | 4076 | 1629.4 | 57.6 | 2.53 | 11.39 |
+
+With `python3 trial.py spec4-p0-long 3` the context limit and FP16 KV
+match the baseline. Strata kept 32,768 KV cells resident. No 128K prompt
+was tested. Cold load to health was 40.02 s. The server recorded stream
+cancellation and answered the next request correctly. Both the tool and
+coding checks passed, including after the long pair.
+
+| Workload | Prompt / cached | Output | Prefill t/s | Decode t/s | First token s | Total s |
+|---|---:|---:|---:|---:|---:|---:|
+| 4K quick, median of three | 4078 / 0 | 457, 512, 512 | 1004.4 | 63.8 | 4.09 | 12.02 |
+| 4K agent | 4078 / 0 | 455 | 999.4 | 65.1 | 4.11 | 11.07 |
+| 32K agent | 32751 / 0 | 512 | 1879.4 | 62.4 | 17.47 | 25.64 |
+| Follow-up | 32760 / 16384 | 512 | 1666.0 | 65.3 | 9.87 | 17.69 |
+
+Peak system RAM / PCI 03:00.0 / PCI 07:00.0 during the agent profile
+was 25,691 / 31,918 / 31,846 MiB. Strata warned about tight host RAM at
+startup. Shutdown returned GPU usage to 814 / 40 MiB. The 4K median
+first token was slower than llama.cpp despite faster decode. Two short
+outputs ended early. The long pair is a single observation, with less
+prefix reuse than llama.cpp. The servers have different templates and
+defaults, and the llama.cpp run used the proxy. No general quality or
+real-client conclusion follows from these synthetic checks.
+
+## 2026-12-18 — Isolated Strata proxy swap in aibox-lai
+
+Tested host setup scripts 13 and 14 in a temporary home inside the AI box,
+with the real read-only IQ4_XS shards, a clean Strata build at 4f07a6b182,
+and llama-swap v249 f94c94a on 127.0.0.1 port 19090. The proxy assigned
+19101 to llama.cpp and 19102 to Strata. Both passed backend health and
+reported 131072 via /props. The Strata route returned the expected color
+for a direct question and replayed history, passed the streamed mock tool
+and arithmetic checks, and recovered after disconnection. Both engines
+exited. GPU usage returned to the starting 1098 and 311 MiB.
+
+**The return-swap correctness test failed on the AI box's llama.cpp copy.**
+It returned repeated 3s on both sides of the swap, even for the direct
+question. The 512-token retry ended at the length limit. The failure was
+present before loading Strata. This was the container-local build-host
+binary with its bin directory on LD_LIBRARY_PATH. The desktop proxy had
+answered correctly in the earlier baseline test. Cause unresolved.
+The verifier reports incorrect content even when health, model ID and
+context agree.
+
+### Host verification on marks-desktop
+
+Mark ran `python3 host-setup/strata-trial.py verify` against the isolated
+host proxy. The baseline answered the synthetic history replay correctly
+both before and after Strata. Load through first completed reply took
+47.1 s for llama.cpp, 46.3 s for Strata and 49.1 s for llama.cpp on return.
+All three reported 131072 context tokens. Strata passed the streamed tool
+round trip, coding check and recovery after disconnect. The verifier unloaded
+the baseline successfully. The repeated digits seen inside the AI box did
+not recur on the host. This run did not exercise real JARVIS or OpenCode
+sessions or send a 128K prompt.
+
+## DeepSeek V4.1 Flash 1214 on xe-serve (2026-12-18)
+
+Two B70s, xe-serve 0.16.1 af54ae12c441, Mia-AiLab 2.5 bpw EXL3 with
+bundled DSpark, matching 1214 FP8 Engram on NVMe, automatic pipeline
+split and 1536 MiB VRAM reserve. Single samples with thinking off.
+Each coding run generated 80 warm-up tokens then 512 FIFO queue tokens.
+The six 32K configurations produced identical output hashes.
+
+| Host cache GiB | DSpark | Decode tok/s | Minimum available RAM GiB |
+|---:|---:|---:|---:|
+| 20 | 5 | 14.61 | 22.85 |
+| 28 | 3 | 15.54 | 14.88 |
+| 28 | 5 | 16.71 | 14.04 |
+| 28 | 7 | 15.40 | 13.99 |
+| 28 | 9 | 14.38 | 14.05 |
+| 32 | 5 | 17.92 | 10.09 |
+
+With 28 GiB and DSpark 5, saving the coding expert profile and restarting
+improved the repeated task to 30.83 tok/s. A new CSV coding task rose
+from 13.11 to 17.51 tok/s with the same output hash. Expert loading took
+about 13 seconds longer. Disabling DSpark with the same saved stage 1
+profile failed on a size mismatch. Use separate profiles for that test.
+
+The saved coding profile, 28 GiB cache and DSpark 5 handled the following
+uncached synthetic prompts at the indicated context limits. Times exclude
+model loading. These are capacity tests. The model questioned the request
+for a 500-item list and generation was capped at 96 tokens.
+
+| Limit | Prompt tokens | First token s | Prefill tok/s | Decode tok/s | Total s |
+|---:|---:|---:|---:|---:|---:|
+| 32768 | 4055 | 7.45 | 544.58 | 5.65 | 24.28 |
+| 32768 | 32599 | 27.79 | 1173.21 | 11.55 | 36.04 |
+| 65536 | 65239 | 50.06 | 1303.38 | 6.03 | 65.84 |
+| 131072 | 130775 | 85.22 | 1534.88 | 6.12 | 100.77 |
+
+Minimum sampled MemAvailable was 11.19 GiB at 64K and 9.36 GiB at 128K.
+Keep the 28 GiB cache for the 128K route. The 32 GiB cache was only
+tested at 32K. Concurrent desktop memory use can reduce this margin.
+
+The isolated llama-swap v249 route confirmed the model ID and effective
+131072-token context, parsed tool calls, passed a synthetic tool round trip
+and coding check, and completed 20031 input tokens in 22 seconds. The
+default high reasoning effort left the initial 50-token greeting empty
+despite HTTP 200. The xe-serve smoke rung now requires visible content and
+allows 512 tokens. A fresh load returned a greeting in 43 seconds.
+
+## 2026-12-19 — Mistral 5 Nano offline preparation
+
+The four original Mistral shards at snapshot
+`8b1fcd46eae2d962c3ccdab0d1dc929990ac2a07` matched local Hugging Face SHA-256
+metadata. [NemoChonkXe2](https://github.com/wiesion/NemoChonkXe2/tree/dcbb3461e6db5fc525a0512e2121c3019c1e27f0)
+built with oneAPI 2026.2 and AOT disabled in AI Box. Both core and layout
+tests passed. The planner accepted the 63.284 GB tensor catalogue. With
+simulated 31/32 GiB cards, 32768 context, no vision, W8 dense weights, FP8
+KV and MTP it estimated 49.63 GB pinned plus 2.68 GB other host allocations.
+The live server has a separate KV pool and memory limits. At this stage GPU kernel
+compatibility, peak memory, performance and tool behavior were unmeasured.
+
+## 2026-12-19 — Mistral 5 Nano stock and full-VRAM trials
+
+Same pinned engine revision and weights as above. Server model ID
+`mistral-5-nano` is local to the trial. Both variants used two B70s,
+31 decimal GB per card as the engine budget, 32K configured context, MTP,
+two scheduler slots and one active client. The scheduler rejected one
+slot. Requests used temperature zero and low reasoning. The prompts were
+short. This does not establish 32K retrieval or multi-client performance.
+
+The JIT server failed during inference. Ahead-of-time compilation for
+BMG-G31 hit vISA errors with ocloc 26.05 and succeeded with ocloc 26.44
+and IGC 2.44.5. The compiler packages were extracted locally. The main
+comparison used the installed Level Zero GPU runtime 26.05.37020.3.
+
+| Run | Ready | System RAM before → peak (MiB) | Increase | Result |
+| --- | ---: | ---: | ---: | --- |
+| Stock AOT | 27.1 s | 6361 → 56148 | 48.62 GiB | First inference failed |
+| Full VRAM AOT | 28.0 s | 5806 → 9841 | 3.94 GiB | All five smoke checks passed |
+| Full VRAM repeat | 29.0 s | 5734 → 9972 | 4.14 GiB | All five smoke checks passed |
+
+Sampled system-wide memory each second using total minus available.
+This includes unrelated processes and excludes reclaimable cache. The
+difference between the first two increases was 44.68 GiB. The engine
+reported 100% expert coverage on both variants, 29.22 and 28.21 GB of
+device allocations. The patch replaces the 49.63 GB pinned expert mirror
+with one 106.95 MB temporary buffer. Other host allocations remain.
+
+A trace of the stock failure reported out of device memory launching
+`embed_wide`. Disabling MTP and lowering the card budget to 27 GB still
+failed on first inference. A separate stock test with local compute
+runtime 26.44 tripped the low host memory guard during load. No successful
+stock decode rate or stock output was available for comparison. These
+observations do not isolate the exact driver failure.
+
+Full-VRAM trials passed cold and warm replies, a streamed tool call with a
+follow-up result, a restricted Python expression test and disconnect recovery.
+All three 512-token counting prompts had matching answer hashes across the
+first two runs. Server decode was 102.9–119.7 tokens/s on these repetitive
+prompts. Two of three longer code prompts reached the initial 1024-token cap.
+
+The third full-VRAM run reached readiness in 29.1 s. System RAM went from
+5768 to 9944 MiB. The short benchmark hashes matched both previous runs.
+At a 4096-token limit, all three code requests finished normally and parsed
+as Python with the requested function name. No generated programs were
+executed. Rates below are server-reported and include reasoning tokens.
+The separate arithmetic coding check passed on all three starts.
+
+| Python task | Generated tokens | First token | Decode tokens/s | Client elapsed |
+| --- | ---: | ---: | ---: | ---: |
+| Merge intervals | 696 | 82 ms | 103.9 | 6.77 s |
+| Topological sort | 2263 | 87 ms | 100.0 | 22.75 s |
+| CSV parsing | 1100 | 90 ms | 100.1 | 11.10 s |
+
+A negative trial capped at 22 decimal GB per card rejected placement on
+GPU 0 before serving. It did not fall back to pinning the expert mirror.
+No production integration or live OpenCode task was attempted in this trial.
+
+## 2026-12-19 — Mistral 5 Nano: 128K context, prefix cache and parallel clients
+
+Same pinned engine with the full-VRAM patch, two B70s, 31 decimal GB per card,
+131072-token context per session, MTP on, prefix cache 0.25 GB, swap 0, low
+reasoning, temperature 0. `host-setup/17-mistral-nano.sh bench-full`; reports
+in `.lai-local/mistral-5-nano/<case>-*/result.json`. Ready in 27–29 s each time;
+peak system RAM 9.9–10.7 GiB. Rates are server-reported and include reasoning
+tokens. One run per setting.
+
+Long prompts (`--case context`, 2 sessions, 1 GB KV). Each prompt hides three
+six-digit codes at 10%, 50% and 90% depth; all five sizes returned all three in
+order. The follow-up adds one turn to the same conversation.
+
+| Prompt tokens | First token | Decode tok/s | Follow-up first token | Follow-up decode |
+| ---: | ---: | ---: | ---: | ---: |
+| 7538 | 1.93 s | 91.2 | 0.10 s | 84.3 |
+| 15723 | 3.98 s | 108.9 | 0.09 s | 88.7 |
+| 32107 | 7.98 s | 99.7 | 0.10 s | 86.5 |
+| 64875 | 17.02 s | 104.3 | 0.10 s | 82.8 |
+| 130411 | 37.26 s | 95.8 | 0.11 s | 83.4 |
+
+Fresh prefill is about 3,500–3,900 tok/s, and decode does not fall off at
+128K. The run wrote every row but not its `complete` flag.
+
+KV pool size (`--case compare`, 1 GB vs 2 GB). After a 128K conversation, a
+different 64K prompt, then the 128K conversation again: with 1 GB the second
+visit re-read all 130411 tokens (36.96 s to first token); with 2 GB it was
+cached (0.05 s, 130410 cached). Other rows matched within noise, and all
+retrieval answers were correct in both. Sessions that take turns need a pool
+that holds all of their contexts (about 5.2 KB per token).
+
+Parallel clients (`--case parallel`, 16 sessions, 1 GB KV). Each client sends
+a short coding prompt with a 512-token cap, all released together; two waves
+per width.
+
+| Clients | Total tok/s | Median per client | Slowest first token |
+| ---: | ---: | ---: | ---: |
+| 1 | 89–90 | 91–92 | 0.11 s |
+| 2 | 134–136 | 68–69 | 0.11–0.15 s |
+| 4 | 233–242 | 59–61 | 0.14–0.17 s |
+| 8 | 380 | 48 | 0.22–0.25 s |
+| 12 | 464–467 | 39–40 | 0.28 s |
+| 16 | 489–492 | 31 | 0.33–0.35 s |
+
+A third wave per width sent fresh ~4,040-token prompts that each hide one
+code. Every answer was correct at every width, but simultaneous long prompts
+are read one after another: the slowest first token was 1.0 s with one client,
+7.3 s with 8 and 16.2 s with 16.
+
+## 2026-12-19 — Mistral 5 Nano: concurrent coding agents (incomplete)
+
+`bench-full --case agents`: each agent has the same ~2.7K-token system prompt
+and tools, its own ~32K-token repository listing, then three turns: a
+`read_file` tool call, the tool result (answer checked), and a 512-token
+follow-up. All agents start together. 16 sessions, `--vram-gb 32`.
+
+- `--kv-gb 3` and `4` did not fit every expert on GPU 0 at the default
+  31 GB per card. `--kv-gb 3` fits at 32 GB.
+- With `--kv-gb 3`, prefix cache 0.25 GB and swap 0: 4 agents took 85 s
+  (first token up to 37.6 s, follow-up decode median 29.5 tok/s) and 8
+  agents 169 s (first token up to 77 s, follow-up decode median 14 tok/s).
+  Every tool call and answer was correct (12 of 12). The follow-up turn
+  omitted the tools, which the template renders into the first user message,
+  so it reused only the system prompt; this inflates those follow-up times.
+  The harness now sends tools on every turn.
+- With prefix cache 4 GB and swap 0 the server aborted with `KV pool
+  exhausted` during the 8-agent wave. The production entry enables
+  `--swap-gb 8`, which is not yet measured under this load.
+- The next start after that abort hung after layout for the full 15-minute
+  trial timeout; the retry loaded normally in 15 s.
+
+The 16-agent wave and the corrected follow-up remain unmeasured.

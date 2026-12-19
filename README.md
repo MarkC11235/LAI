@@ -6,7 +6,7 @@ against failures already measured on this hardware, generates the proxy,
 launcher and client configuration from it, and acceptance-tests each model
 before an agent is pointed at it.
 
-Two inference engines, llama.cpp (SYCL) and vLLM (XPU, in Docker), sit behind
+llama.cpp and Strata (SYCL), xe-serve (Level Zero) and vLLM (XPU, in Docker) sit behind
 one OpenAI-compatible endpoint. Models load on first request and swap on demand,
 so a client such as [opencode](https://opencode.ai) changes models mid-session
 without restarting anything.
@@ -89,6 +89,8 @@ $EDITOR models.py
 lai check && lai gen && lai restart
 lai smoke <id>             # before any client uses it
 ```
+
+For DeepSeek V4.1 Flash 1214, see [dual-GPU setup and activation](docs/operations.md#deepseek-on-xe-serve).
 
 ## Everyday commands
 

@@ -1,0 +1,171 @@
+diff --git a/src/engine/engine.cpp b/src/engine/engine.cpp
+index b9635dc..6cf842f 100644
+--- a/src/engine/engine.cpp
++++ b/src/engine/engine.cpp
+@@ -302,10 +302,12 @@ Engine::Engine(const std::vector<sycl::queue*>& queues, const std::string& model
+         for (auto& d : devs_) std::fprintf(stderr, " GPU%d %.2f / %.2f", d->index, plan_fixed_[size_t(d->index)] / 1e9, d->vram / 1e9);
+         std::fprintf(stderr, "\n");
+     }
+-    store_ = std::make_unique<ExpertStore>(devs_[0]->q->get_context(), cat_, ck_, opt_.mtp > 0);
+-    const auto ls = store_->load(opt_.load_threads);
+-    if (opt_.verbose)
+-        std::fprintf(stderr, "[engine] experts in pinned host memory: %.2f GB in %.1f s\n", ls.bytes / 1e9, ls.seconds);
++    store_ = std::make_unique<ExpertStore>(devs_[0]->q->get_context(), cat_, ck_, opt_.mtp > 0, opt_.full_vram);
++    if (!opt_.full_vram) {
++        const auto ls = store_->load(opt_.load_threads);
++        if (opt_.verbose)
++            std::fprintf(stderr, "[engine] experts in pinned host memory: %.2f GB in %.1f s\n", ls.bytes / 1e9, ls.seconds);
++    }
+     build_expert_tables();
+     fork_ = std::getenv("NEMO_FORK") != nullptr;  // measured: no gain (decode is bandwidth-bound)
+     if (fork_)
+@@ -875,6 +877,17 @@ double Engine::save_expert_profile() {
+ void Engine::build_expert_tables() {
+     load_expert_profile();
+     const uint64_t slot = store_->slot_bytes();
++    // One bounded transfer buffer, shared by every layer including the MTP head.
++    constexpr size_t batch = 32;
++    auto release = [&](uint8_t* ptr) { sycl::free(ptr, devs_[0]->q->get_context()); };
++    std::unique_ptr<uint8_t, decltype(release)> staging(nullptr, release);
++    if (opt_.full_vram) {
++        staging.reset(sycl::malloc_host<uint8_t>(batch * slot, *devs_[0]->q));
++        if (!staging) throw std::runtime_error("full-vram: cannot allocate staging buffer");
++        if (opt_.verbose)
++            std::fprintf(stderr, "[engine] full-vram: %.2f MB temporary expert staging, no host mirror\n",
++                         batch * slot / 1e6);
++    }
+     uint64_t cached_total = 0, layers_total = 0;
+     std::vector<const uint8_t*> table(512);
+     for (auto& dp : devs_) {
+@@ -951,6 +964,8 @@ void Engine::build_expert_tables() {
+             }
+             return m;
+         };
++        if (opt_.full_vram && slots_all < long(n_layers) * 512)
++            throw std::runtime_error("full-vram: insufficient space for all experts on GPU " + std::to_string(d.index));
+         place(slots_all);
+         // Staging slabs for batched prefill: 2 x (max uncached experts per layer), carved from the cache.
+         const bool stage = max_uncached() > 0 && prefill_enabled() && !opt_.alias_cache && !std::getenv("NEMO_NO_STAGE");
+@@ -976,17 +991,37 @@ void Engine::build_expert_tables() {
+             uint8_t* vram = nc > 0 ? d.dev<uint8_t>(size_t(nc) * slot) : nullptr;
+             b->cache_vram = vram;
+             b->uncached.clear();
+-            int vi = 0;
+-            for (int e = 0; e < 512; ++e) {
+-                const uint8_t* host = store_->expert(b->moe_ordinal, e);
+-                if (keep[size_t(l)][size_t(e)]) {
+-                    d.q->memcpy(vram + size_t(vi) * slot, host, slot);
+-                    table[size_t(e)] = vram + size_t(vi) * slot;
+-                    ++vi;
+-                    ++cached;
+-                } else {
+-                    b->uncached.push_back(e);
+-                    table[size_t(e)] = (opt_.alias_cache && nc > 0) ? vram + size_t(e % nc) * slot : host;
++            if (opt_.full_vram) {
++                const auto& refs = b == mtp_.get() ? cat_.mtp_experts : cat_.experts.at(b->moe_ordinal);
++                if (nc != 512 || refs.size() != 512)
++                    throw std::runtime_error("full-vram: incomplete layer");
++                for (size_t first = 0; first < refs.size(); first += batch) {
++                    for (size_t e = first; e < first + batch; ++e) {
++                        const auto& ref = refs[e];
++                        TensorInfo region;
++                        region.name = "expert " + std::to_string(e);
++                        region.shard = ref.shard;
++                        region.file_offset = ref.file_offset;
++                        region.nbytes = slot;
++                        read_tensor(ck_, region, staging.get() + (e - first) * slot);
++                        table[e] = vram + e * slot;
++                    }
++                    d.q->memcpy(vram + first * slot, staging.get(), batch * slot).wait_and_throw();
++                }
++                cached += nc;
++            } else {
++                int vi = 0;
++                for (int e = 0; e < 512; ++e) {
++                    const uint8_t* host = store_->expert(b->moe_ordinal, e);
++                    if (keep[size_t(l)][size_t(e)]) {
++                        d.q->memcpy(vram + size_t(vi) * slot, host, slot);
++                        table[size_t(e)] = vram + size_t(vi) * slot;
++                        ++vi;
++                        ++cached;
++                    } else {
++                        b->uncached.push_back(e);
++                        table[size_t(e)] = (opt_.alias_cache && nc > 0) ? vram + size_t(e % nc) * slot : host;
++                    }
+                 }
+             }
+             b->slot_table = d.dev<const uint8_t*>(512);
+diff --git a/src/engine/engine.hpp b/src/engine/engine.hpp
+index 1612a5b..4ead136 100644
+--- a/src/engine/engine.hpp
++++ b/src/engine/engine.hpp
+@@ -35,6 +35,7 @@ struct Mat;
+ class TpEngine;
+
+ struct EngineOptions {
++    bool full_vram = false;
+     int ctx = 8192;             // KV capacity (tokens)
+     double cache_gb = -1.0;     // per-GPU VRAM expert cache; < 0 = auto (fill free VRAM minus reserve)
+     double reserve_gb = 1.0;
+diff --git a/src/runtime/expert_store.cpp b/src/runtime/expert_store.cpp
+index f1a6fc0..e032652 100644
+--- a/src/runtime/expert_store.cpp
++++ b/src/runtime/expert_store.cpp
+@@ -23,20 +23,21 @@ ExpertLayout layout_of(const Checkpoint& ck, const ExpertRef& e) {
+
+ }  // namespace
+
+-ExpertStore::ExpertStore(sycl::context ctx, const Catalog& cat, const Checkpoint& ck, bool include_mtp)
++ExpertStore::ExpertStore(sycl::context ctx, const Catalog& cat, const Checkpoint& ck, bool include_mtp, bool device_only)
+     : ctx_(std::move(ctx)), cat_(cat), ck_(ck), include_mtp_(include_mtp && !cat.mtp_experts.empty()) {
+     experts_per_layer_ = int(cat.experts.at(0).size());
+     layout_ = layout_of(ck, cat.experts[0][0]);
+     // Every expert must share the in-slot layout so kernels can use fixed offsets.
+     auto check = [&](const ExpertRef& e) {
+         const ExpertLayout l = layout_of(ck, e);
+-        if (l.w1 != layout_.w1 || l.w1_scale != layout_.w1_scale || l.w2 != layout_.w2 || l.w2_scale != layout_.w2_scale)
++        if (l.bytes != layout_.bytes || l.w1 != layout_.w1 || l.w1_scale != layout_.w1_scale || l.w2 != layout_.w2 || l.w2_scale != layout_.w2_scale)
+             throw std::runtime_error("expert store: experts have different in-slot layouts");
+     };
+     for (const auto& layer : cat.experts)
+         for (const auto& e : layer) check(e);
+     for (const auto& e : cat.mtp_experts) check(e);
+
++    if (device_only) return;  // Validate the same layout without allocating a host mirror.
+     const int n_layers = int(cat.experts.size()) + (include_mtp_ ? 1 : 0);
+     const uint64_t layer_bytes = uint64_t(experts_per_layer_) * layout_.bytes;
+     const auto t0 = std::chrono::steady_clock::now();
+diff --git a/src/runtime/expert_store.hpp b/src/runtime/expert_store.hpp
+index 9968b71..043f141 100644
+--- a/src/runtime/expert_store.hpp
++++ b/src/runtime/expert_store.hpp
+@@ -32,7 +32,7 @@ struct LoadStats {
+
+ class ExpertStore {
+ public:
+-    ExpertStore(sycl::context ctx, const Catalog& cat, const Checkpoint& ck, bool include_mtp);
++    ExpertStore(sycl::context ctx, const Catalog& cat, const Checkpoint& ck, bool include_mtp, bool device_only = false);
+     ~ExpertStore();
+     ExpertStore(const ExpertStore&) = delete;
+     ExpertStore& operator=(const ExpertStore&) = delete;
+@@ -44,7 +44,7 @@ public:
+     int experts_per_layer() const { return experts_per_layer_; }
+     uint64_t slot_bytes() const { return layout_.bytes; }
+     const ExpertLayout& layout() const { return layout_; }
+-    uint8_t* expert(int layer, int e) const { return layer_ptrs_[layer] + uint64_t(e) * layout_.bytes; }
++    uint8_t* expert(int layer, int e) const { return layer_ptrs_.at(layer) + uint64_t(e) * layout_.bytes; }
+     uint64_t total_bytes() const { return uint64_t(layers()) * experts_per_layer_ * layout_.bytes; }
+
+ private:
+diff --git a/tools/nemo_serve.cpp b/tools/nemo_serve.cpp
+index b78f27e..7331787 100644
+--- a/tools/nemo_serve.cpp
++++ b/tools/nemo_serve.cpp
+@@ -353,6 +353,7 @@ int main(int argc, char** argv) {
+             else if (a == "--sessions") opt.sessions = std::stoi(next());
+             else if (a == "--ctx") opt.ctx = std::stoi(next());
+             else if (a == "--kv-gb") opt.kv_gb = std::stod(next()), kv_set = true;
++            else if (a == "--full-vram") opt.full_vram = true;
+             else if (a == "--no-vision") opt.vision = false;
+             else if (a == "--vram-gb") opt.vram_gb = std::stod(next());
+             else if (a == "--split") opt.split = std::stoi(next());

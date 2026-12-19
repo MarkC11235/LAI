@@ -436,8 +436,58 @@ def qwen4exp_constraints(model: Model, registry: Registry, host: Host) -> Iterab
 
 
 # ===========================================================================
-# Model rules: vLLM
+# Model rules: Strata and vLLM
 # ===========================================================================
+
+
+def xe_installation(model: Model, registry: Registry, host: Host) -> Iterable[Finding]:
+    root = model.xe_root
+    if root is None:
+        yield warn("Missing xe_root for xe-serve")
+        return
+    data = (registry.settings.model_dir / model.weights).parent.parent
+    for path in (
+        root / "xe-serve", root / "kernels/deepseek_v41_ops_bmg_g31.bin",
+        root / model.id / "engram_meta.safetensors",
+        root / model.id / "model-00041-of-00041.safetensors",
+        data / "engram/model-00047-of-00048.safetensors",
+        data / "engram/model-00048-of-00048.safetensors",
+    ):
+        if not host.exists(path):
+            yield warn(f"Missing {path}. Run host setup 15, 16 and deepseek-trial.py check.")
+
+
+def nemo_installation(model: Model, registry: Registry, host: Host) -> Iterable[Finding]:
+    if model.nemo_server is None:
+        yield warn("Missing nemo_server for nemo")
+        return
+    data = (registry.settings.model_dir / model.weights).parent
+    paths = [model.nemo_server, data / "tekken.json"]
+    paths += [data / f"consolidated-{i:05}-of-00004.safetensors" for i in range(1, 5)]
+    for path in paths:
+        if not host.exists(path):
+            yield warn(f"Missing {path}. Run host-setup/17-mistral-nano.sh build-full and check-full.")
+    if "--full-vram" not in model.extra_args:
+        # The stock build pins a 49.6 GB host expert mirror and failed its first
+        # inference here (docs/findings.md, 2026-12-19).
+        yield warn("nemo without --full-vram: the stock layout failed on this machine")
+
+
+def strata_installation(model: Model, registry: Registry, host: Host) -> Iterable[Finding]:
+    root = model.strata_root
+    data = registry.settings.model_dir / model.strata_data
+    for path in (
+        root / "build/strata", root / "env/bin/python", root / "src/terminal/serve/server.py",
+        root / "src/engine/sycl/serve/strata-sycl-native.sh",
+        root / "src/terminal/data/expert-profile-sycl.bin",
+        data / "pack/dense.bin", data / "pack/index.txt", data / "pack/native_experts.txt",
+        data / "pack/tokenizer/tokenizer.json", data / "rt/dense.bin", data / "rt/dense.txt",
+        data / "rt/experts.bin",
+    ):
+        if not host.exists(path):
+            yield warn(f"Strata file missing: {path}. Run host setup 13 and 14.")
+    if not model.ple or host.find(model.ple) is None:
+        yield warn("Strata needs a PLE shard for Flash-Next")
 
 
 def vllm_launcher_consistent(model: Model, registry: Registry, host: Host) -> Iterable[Finding]:
@@ -563,6 +613,9 @@ ENGINE_RULES: dict[str, tuple[ModelRule, ...]] = {
         qwen4exp_constraints,
     ),
     "vllm": (vllm_launcher_consistent,),
+    "strata": (strata_installation,),
+    "xe-serve": (xe_installation,),
+    "nemo": (nemo_installation,),
     "sd.cpp": (
         sd_modality_is_media,
         sd_companion_files_present,

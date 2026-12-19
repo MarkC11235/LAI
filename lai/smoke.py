@@ -78,7 +78,8 @@ def loads_and_completes(ctx: SmokeContext) -> str:
     response = ctx.proxy.chat(
         ctx.model.id,
         [{"role": "user", "content": "Say hello in five words."}],
-        max_tokens=50,
+        # Allow reasoning before the reply.
+        max_tokens=512 if ctx.model.engine in ("xe-serve", "nemo") else 50,
         timeout=ctx.settings.health_timeout_s,
     )
     if not response.ok:
@@ -91,12 +92,30 @@ def loads_and_completes(ctx: SmokeContext) -> str:
             )
         raise RungFailed(f"HTTP {response.status}: {response.text[:400]}", hint)
     content = (_message(response).get("content") or "").strip()
+    if ctx.model.engine in ("xe-serve", "nemo") and not content:
+        raise RungFailed(f"{ctx.model.engine} returned no visible answer to the greeting")
     return f"{time.monotonic() - started:.0f}s including cold load: {content[:60]!r}"
 
 
 def context_matches_client(ctx: SmokeContext) -> str:
     """opencode compacts at `slot_context`; the server truncates at its own n_ctx."""
-    if ctx.model.engine != "llama.cpp":
+    if ctx.model.engine == "xe-serve":
+        response = ctx.proxy.upstream(ctx.model.id, "/health", timeout=10)
+        if not response.ok:
+            raise RungFailed(f"xe-serve health returned {response.status}")
+        health = _json(response)
+        if health.get("model") != ctx.model.id or health.get("effective_max_seq") != ctx.model.slot_context:
+            raise RungFailed("xe-serve identity or effective context differs from registry")
+        return f"effective_max_seq={ctx.model.slot_context} == limit.context"
+    if ctx.model.engine == "nemo":
+        response = ctx.proxy.upstream(ctx.model.id, "/v1/models", timeout=10)
+        if not response.ok:
+            raise RungFailed(f"nemo /v1/models returned {response.status}")
+        served = (_json(response).get("data") or [{}])[0]
+        if served.get("id") != ctx.model.id or served.get("max_model_len") != ctx.model.slot_context:
+            raise RungFailed("nemo identity or max_model_len differs from registry")
+        return f"max_model_len={ctx.model.slot_context} == limit.context"
+    if ctx.model.engine not in ("llama.cpp", "strata"):
         raise RungSkipped("no /props on this engine; `lai check` compares --max-model-len instead")
     response = ctx.proxy.props(ctx.model.id)
     if not response.ok:

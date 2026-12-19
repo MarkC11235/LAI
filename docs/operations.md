@@ -412,6 +412,137 @@ Search and research failures are covered in
 ~/bin/llama-swap, ~/bin/lai          binaries on PATH
 ```
 
+## Flash-Next on Strata
+
+The desktop registry includes `qwen38-flash-next-strata` alongside
+`qwen38-flash-next` (llama.cpp). Strata uses both B70s, text and tools,
+FP16 KV and serial MTP depth 4. Use the llama.cpp ID for images.
+Switching back requires a reload. Existing client defaults stay unchanged.
+
+After [host setup](../host-setup/README.md#flash-next-strata-trial), stop
+the trial proxy and check that production clients are idle. Run on the host:
+
+```bash
+bin/lai check && bin/lai gen && bin/lai restart && bin/lai smoke qwen38-flash-next-strata
+```
+
+After smoke passes, select the Strata ID in JARVIS or
+`llamacpp/qwen38-flash-next-strata` in a fresh OpenCode session.
+To withdraw the route, remove the `QWEN38_FLASH_NEXT_STRATA,` line from
+the desktop `MODELS` list (keep its definition for the trial),
+then regenerate and restart during an idle window.
+
+## Isolated Strata trial
+
+Run [host setup 13 and 14](../host-setup/README.md#flash-next-strata-trial)
+first. Use the dedicated helper from the checkout. Its `gen` command writes
+only the trial directory. Leave `LAI_REGISTRY` unset for this procedure.
+
+| Command | Effect |
+|---|---|
+| `python3 host-setup/strata-trial.py check` | Check only the trial registry and prerequisites |
+| `python3 host-setup/strata-trial.py gen` | Generate private artifacts without installing a client config |
+| `python3 host-setup/strata-trial.py serve` | Run llama-swap in the foreground on 127.0.0.1 port 19090 |
+| `python3 host-setup/strata-trial.py verify` | Exercise baseline → Strata → baseline and unload the last model on success |
+| `python3 host-setup/strata-trial.py smoke qwen38-flash-next-strata` | Run the acceptance ladder against the test proxy |
+| `python3 host-setup/strata-trial.py bench qwen38-flash-next-strata --profile agent` | Benchmark the candidate through the test proxy |
+| `python3 host-setup/strata-trial.py unload qwen38-flash-next-strata` | Release the idle candidate on the test proxy |
+
+Pause JARVIS, OpenCode and other GPU clients for the whole trial. The host
+proxy on 9090 must be reachable with no models loaded. The helper checks
+this at startup and before test workloads. The two proxies cannot reserve
+GPUs against each other. Check that 19090 and backend ports starting at
+19101 are free. Use the same llama-swap version as production (tested v249).
+
+Start `serve` in one terminal and run `verify` in a second. Verification
+uses a short synthetic history, validates the responding ID, health and
+context, then exercises streamed tool arguments, arithmetic and cancellation
+recovery. It can take several minutes. Start with the trial proxy empty.
+The candidate serves text only and occupies both B70s. Its context limit is
+131072 with 32768 resident KV cells. The trial client endpoint is
+`http://127.0.0.1:19090/v1`. The baseline ID is `qwen38-flash-next`.
+
+Stop the foreground trial with Ctrl-C, including after a failed check.
+Confirm the children have exited and GPU memory is free before resuming
+production traffic. There is no production restart or default change.
+
+## DeepSeek on xe-serve
+
+The optional text and tools route `deepseek-v41-flash-1214` uses both B70s,
+a 28 GiB host cache, DSpark 5 and NVMe offload. It runs alone under
+llama-swap. Selecting it evicts other local models. Qwen defaults stay unchanged.
+
+After [host preparation](../host-setup/README.md#deepseek-v41-flash-1214-trial),
+wait for the desktop proxy to be idle. From the host checkout run
+
+```bash
+python3 host-setup/deepseek-trial.py check &&
+  bin/lai check && bin/lai gen && bin/lai restart &&
+  bin/lai smoke deepseek-v41-flash-1214
+```
+
+Select `deepseek-v41-flash-1214` in JARVIS or
+`llamacpp/deepseek-v41-flash-1214` in a new OpenCode session. The smoke test
+compares the upstream model ID and effective context with the registry.
+The engine writes its own expert profiles under
+`.lai-local/ds1214/deepseek-v41-flash-1214.xeh1.s{0,1}`. Keep profiles separate
+when switching between drafting enabled and disabled. The 10-minute idle
+timeout lets the engine release memory. The standalone trial's memory
+watchdog only runs in the trial. Check available RAM before using the route
+alongside memory-heavy applications.
+
+To withdraw this route, remove the `DEEPSEEK_FLASH_1214,` entry in
+`MODELS`, regenerate and restart during an idle window.
+
+### Isolated DeepSeek trial
+
+From the LAI checkout, run `python3 host-setup/deepseek-trial.py check` to
+check the prepared bundle and download. With production idle, use
+`python3 host-setup/deepseek-trial.py verify` for model identity, streaming
+chat, tool use and coding. See [host setup](../host-setup/README.md#deepseek-v41-flash-1214-trial)
+for prerequisites, limits and logs.
+
+## Mistral 5 Nano on NemoChonkXe2
+
+`mistral-5-nano` (engine `nemo`) runs NemoChonkXe2 with the full-VRAM patch:
+every expert on both B70s, text and tools, MTP, 16 sessions that each get the
+full 128K context and share one KV pool. It runs alone under llama-swap, so
+selecting it evicts other local models. Defaults stay unchanged.
+
+Build and check it with `host-setup/17-mistral-nano.sh build-full` and
+`check-full`. With production idle, run on the host:
+
+```bash
+host-setup/17-mistral-nano.sh check-full &&
+  bin/lai check && bin/lai gen && bin/lai restart &&
+  bin/lai smoke mistral-5-nano
+```
+
+The smoke test compares the served model ID and `max_model_len` with the
+registry. In OpenCode use `llamacpp/mistral-5-nano`.
+
+**Several agents at once.** J.A.R.V.I.S. puts one mission task per session on
+a target whose model is a `nemo` model, up to its `parallel` (16); other
+targets keep one task each. The model uses both cards, so it is the `ALL`
+target: choose it for `ALL` under Settings → Models, then give tasks the target
+`all` (automatic placement leaves `ALL` out because it evicts his model).
+Long prompts that arrive together are read one after another, so agents that
+start together wait for each other's first prefill.
+
+To withdraw the route, remove `MISTRAL_5_NANO,` from `MODELS`, regenerate and
+restart during an idle window.
+
+### Isolated Mistral trial
+
+`host-setup/17-mistral-nano.sh verify-full` runs the smoke checks on a private
+port while production is idle. `bench-full --case context|compare|parallel|agents`
+runs the workloads in `host-setup/nano_bench.py`; `agents` starts 4, 8 and 16
+coding agents together (`--agent-ctx 8192|16384|32768`, `--sessions`, `--kv`).
+`NEMO_VRAM_GB` (default 31) and `NEMO_PREFIX_GB` (default 0.25) override the
+per-card budget and prefix cache. Reports go to
+`.lai-local/mistral-5-nano/<case>-*/` with the server command in `memory.json`.
+The trial stops if the production proxy loads a model.
+
 ## Desktop health and recovery
 
 Run these on the desktop. AI Box can have different loopback listeners.

@@ -23,3 +23,6 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .venv/
+
+# Workstation-local engine, kernels and trial reports
+/.lai-local/

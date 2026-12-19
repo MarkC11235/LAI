@@ -16,8 +16,8 @@ from typing import Literal
 
 HOME = Path.home()
 
-Engine = Literal["llama.cpp", "vllm", "sd.cpp"]
-ENGINES: tuple[str, ...] = ("llama.cpp", "vllm", "sd.cpp")
+Engine = Literal["llama.cpp", "vllm", "sd.cpp", "strata", "xe-serve", "nemo"]
+ENGINES: tuple[str, ...] = ("llama.cpp", "vllm", "sd.cpp", "strata", "xe-serve", "nemo")
 
 Modality = Literal["text", "image", "video"]
 MODALITIES: tuple[str, ...] = ("text", "image", "video")
@@ -179,6 +179,27 @@ class Model:
     e.g. {"GGML_SYCL_SPARSE_FA": "1"}. They do not reach a vLLM container; put
     those in its launcher's `docker run -e`."""
 
+    xe_root: Path | None = None
+    """Prepared xe-serve bundle. Contains xe-serve, kernels/, a staged directory
+    named after the routing key and writable expert profiles. For this engine
+    weights points to the first EXL3 shard, with engram/ beside its directory.
+    extra_args carries the measured offload and drafting settings."""
+
+    # --- Strata (engine="strata", native SYCL Flash-Next) --------------------------
+    strata_root: Path = HOME / "strata/4f07a6b182"
+    """Pinned source, env and build directories. The engine runs in the foreground."""
+    strata_data: str = "strata/flash-next-iq4-xs"
+    """Prepared pack/ and rt/ relative to Settings.model_dir. weights names GGUF
+    shard one and ple names the shard containing the n-gram table. extra_args
+    carries Strata engine flags and sampler supplies the JSON sampling defaults."""
+
+    # --- NemoChonkXe2 (engine="nemo", native SYCL Mistral 5 Nano) -------------------------
+    nemo_server: Path | None = None
+    """The nemo_serve binary (built by host setup 17). weights names params.json in
+    the model directory; the server is given that directory. It starts through the
+    oneAPI wrapper. `parallel` is its --sessions: each session gets the full
+    `context`, and the KV pool (--kv-gb in extra_args) is shared between them."""
+
     # --- vLLM (engine="vllm") -----------------------------------------------------------
     launcher: str | None = None
     """Bash body of the generated gen/vllm-<id>.sh. llama-swap runs it with the
@@ -230,5 +251,8 @@ class Model:
     @property
     def slot_context(self) -> int:
         """Context available to a single request: llama-server divides `context`
-        evenly across `parallel` slots. This, not `context`, is opencode's limit."""
+        evenly across `parallel` slots. This, not `context`, is opencode's limit.
+        nemo sessions each get the whole context."""
+        if self.engine == "nemo":
+            return self.context
         return self.context // max(1, self.parallel)
