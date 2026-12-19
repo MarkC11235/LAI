@@ -606,9 +606,9 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         reg = registry.load(paths.registry_file())
         diag_app = SimpleNamespace(
             registry=reg,
-            host=Host(paths.gen_dir() / "llama-env.sh"),
+            host=Host(reg.settings, paths.ENV_WRAPPER),
             proxy=Proxy(cfg.swap_base_url),
-            gen_dir=paths.gen_dir(),
+            gen_dir=paths.GEN_DIR,
         )
         return diag.collect_bundle(
             diag_app,

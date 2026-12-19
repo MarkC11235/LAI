@@ -119,6 +119,15 @@ def test_fastapi_auth_and_settings_endpoints(tmp_path: Path, monkeypatch):
     assert client.get("/api/diagnostics").status_code == 401
     assert client.get("/api/diagnostics/markdown").status_code == 401
 
+    # Also test authenticated /api/diagnostics and /api/diagnostics/markdown
+    auth_headers = {"Authorization": f"Bearer {token}"}
+    d_resp = client.get("/api/diagnostics", headers=auth_headers)
+    assert d_resp.status_code == 200, d_resp.text
+    assert d_resp.json()["schema"] == 1
+    dm_resp = client.get("/api/diagnostics/markdown", headers=auth_headers)
+    assert dm_resp.status_code == 200, dm_resp.text
+    assert "# LAI Diagnostics" in dm_resp.json()["markdown"]
+
     def broken_registry():
         raise TypeError("unexpected keyword xe_root")
 

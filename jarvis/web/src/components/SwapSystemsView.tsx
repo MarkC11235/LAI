@@ -768,7 +768,18 @@ export function SwapSystemsView({
                 void api
                   .getDiagnosticsMarkdown({ since: "2h" })
                   .then(async (res) => {
-                    await navigator.clipboard.writeText(res.markdown);
+                    if (navigator.clipboard?.writeText) {
+                      await navigator.clipboard.writeText(res.markdown);
+                    } else {
+                      const ta = document.createElement("textarea");
+                      ta.value = res.markdown;
+                      ta.style.position = "fixed";
+                      ta.style.opacity = "0";
+                      document.body.appendChild(ta);
+                      ta.select();
+                      document.execCommand("copy");
+                      ta.remove();
+                    }
                     setDiagCopied(true);
                     window.setTimeout(() => setDiagCopied(false), 2000);
                   })

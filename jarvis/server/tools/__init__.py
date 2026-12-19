@@ -600,9 +600,9 @@ class ToolRuntime:
         reg = registry.load(paths.registry_file())
         diag_app = SimpleNamespace(
             registry=reg,
-            host=Host(paths.gen_dir() / "llama-env.sh"),
+            host=Host(reg.settings, paths.ENV_WRAPPER),
             proxy=Proxy(self.config.swap_base_url),
-            gen_dir=paths.gen_dir(),
+            gen_dir=paths.GEN_DIR,
         )
         bundle = diag.collect_bundle(
             diag_app,
