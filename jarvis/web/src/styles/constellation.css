@@ -104,10 +104,14 @@
 }
 
 /* Machine cards */
-.constellation-machine {
+/* The wrap is centred on the machine's point; chips hang off it without moving the card. */
+.constellation-machine-wrap {
   position: absolute;
   transform: translate(-50%, -50%);
   z-index: 2;
+}
+.constellation-machine {
+  width: 100%;
   display: flex;
   flex-direction: column;
   gap: 5px;
@@ -192,6 +196,189 @@
   font-family: var(--font-mono);
   font-size: 9.5px;
   color: var(--text-dim);
+}
+
+/* Traffic: dashes moving core -> machine while it generates; speed from its t/s. */
+.constellation-link .link-flow {
+  stroke: #ffd27a;
+  stroke-width: 2;
+  stroke-dasharray: 2 12;
+  opacity: 0.9;
+  animation: constellation-flow var(--flow, 1.6s) linear infinite;
+}
+.constellation-link.jarvis .link-flow {
+  stroke: var(--core-color);
+  stroke-width: 2.4;
+}
+@keyframes constellation-flow {
+  to {
+    stroke-dashoffset: -14;
+  }
+}
+
+/* Agent strands: one per active agent, coloured by state. */
+.constellation-strand {
+  --strand: var(--amber);
+}
+.constellation-strand.state-review {
+  --strand: var(--cyan);
+}
+.constellation-strand.state-approval,
+.constellation-strand.state-question {
+  --strand: var(--crimson);
+}
+.constellation-strand path {
+  fill: none;
+  stroke-linecap: round;
+}
+.constellation-strand .strand-line {
+  stroke: var(--strand);
+  stroke-width: 1.2;
+  opacity: 0.45;
+}
+.constellation-strand .strand-flow {
+  stroke: var(--strand);
+  stroke-width: 1.6;
+  stroke-dasharray: 1 16;
+  opacity: 0.95;
+  animation: constellation-flow-strand 2.2s linear infinite;
+}
+.constellation-strand.state-approval .strand-flow,
+.constellation-strand.state-question .strand-flow {
+  /* Waiting on you: a slow blink instead of flow. */
+  stroke-dasharray: none;
+  animation: constellation-blink 1.6s ease-in-out infinite;
+}
+@keyframes constellation-flow-strand {
+  to {
+    stroke-dashoffset: -17;
+  }
+}
+@keyframes constellation-blink {
+  0%,
+  100% {
+    opacity: 0.25;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+/* His particles: answers flowing back to the core. */
+.jarvis-particles circle {
+  fill: var(--core-color);
+  filter: drop-shadow(0 0 4px var(--core-color));
+}
+
+/* Label riding his link. */
+.constellation-jarvis-label {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  z-index: 2;
+  max-width: 220px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--core-color) 45%, transparent);
+  background: rgba(4, 10, 16, 0.88);
+  backdrop-filter: blur(3px);
+  pointer-events: none;
+  text-align: center;
+}
+.constellation-jarvis-label-main {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: var(--core-color);
+  white-space: nowrap;
+}
+.constellation-jarvis-label-turn {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.constellation-jarvis-label-turn.queued {
+  color: var(--text-dim);
+}
+
+/* Agent chips, on the side of the card away from the core. */
+.constellation-chips {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+  width: max-content;
+  max-width: 240px;
+}
+.chips-below .constellation-chips {
+  top: calc(100% + 5px);
+}
+.chips-above .constellation-chips {
+  bottom: calc(100% + 5px);
+}
+.constellation-chip {
+  --strand: var(--amber);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 130px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--strand) 40%, transparent);
+  background: rgba(4, 10, 16, 0.9);
+  color: var(--text-main);
+  font-size: 10px;
+  cursor: pointer;
+}
+.constellation-chip:disabled {
+  cursor: default;
+}
+.constellation-chip:not(:disabled):hover {
+  border-color: var(--strand);
+}
+.constellation-chip.state-review {
+  --strand: var(--cyan);
+}
+.constellation-chip.state-approval,
+.constellation-chip.state-question {
+  --strand: var(--crimson);
+}
+.constellation-chip.more {
+  --strand: var(--text-dim);
+  color: var(--text-muted);
+  cursor: default;
+}
+.constellation-chip-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--strand);
+  box-shadow: 0 0 5px var(--strand);
+}
+.constellation-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.constellation-chip-state {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--strand);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .constellation-link .link-flow,
+  .constellation-strand .strand-flow {
+    animation: none;
+  }
+  .jarvis-particles {
+    display: none;
+  }
 }
 
 @media (max-width: 900px) {

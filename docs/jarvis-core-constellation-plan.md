@@ -1,6 +1,6 @@
 # J.A.R.V.I.S. core constellation plan
 
-Status: Phase 1 done (2026-12-19); Phases 2–3 planned. Conversation panel opens by default (decided). Frontend only (`jarvis/web/`), on
+Status: Phases 1–2 done (2026-12-19); Phase 3 planned. Conversation panel opens by default (decided). Frontend only (`jarvis/web/`), on
 the `jarvis-core` worktree branch. Follows
 [jarvis-ui-refresh-plan.md](jarvis-ui-refresh-plan.md).
 

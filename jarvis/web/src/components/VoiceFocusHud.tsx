@@ -3,7 +3,6 @@ import { useEffect, useMemo, useRef, useState, type PointerEventHandler } from "
 import { Check, MessageSquare, Mic, MicOff, PanelRightClose, Plus, ShieldCheck, ShieldOff, X } from "lucide-react";
 import { CoreConstellation } from "./CoreConstellation";
 import { renderSafeMarkdown } from "../utils/markdown";
-import { ActiveAgentsStrip } from "./ActiveAgentsStrip";
 import { ToolHoloCard } from "./ToolCards";
 import type {
   ChatMessage,
@@ -196,7 +195,12 @@ export function VoiceFocusHud({
             sessions={codingSessions}
             permissions={codingPermissions}
             models={models}
+            coordinatorTurns={coordinatorTurns}
             coreHandlers={micButtonHandlers}
+            onInspectSession={(sid) => {
+              onClose();
+              onInspectCodingSession(sid);
+            }}
             onOpenMachine={
               onOpenMachine
                 ? (key) => {
@@ -218,22 +222,6 @@ export function VoiceFocusHud({
                     ? "HOLD SPEAK BUTTON OR SPACE TO TALK"
                     : "TAP SPEAK BUTTON OR CORE TO TALK")}
           </div>
-          <ActiveAgentsStrip
-            missions={missions}
-            sessions={codingSessions}
-            permissions={codingPermissions}
-          coordinatorTurns={coordinatorTurns}
-            models={models}
-            compact
-            onInspectSession={(sid) => {
-              onClose();
-              onInspectCodingSession(sid);
-            }}
-            onOpenAgentsTab={() => {
-              onClose();
-              onOpenAgentsTab();
-            }}
-          />
         </div>
 
         {!feedOpen && (
