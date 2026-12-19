@@ -12,7 +12,9 @@ httpx = pytest.importorskip("httpx")
 from jarvis.server import voice  # noqa: E402
 from jarvis.server.voice import VoiceEndpoint, VoicePool, build_routing, with_failover  # noqa: E402
 
-VICTUS = "https://mark-victus.tail1234.ts.net:9443"
+TURBO = "deepdml/faster-whisper-large-v3-turbo-ct2"
+
+VICTUS = "https://mark-victus.tail1234.ts.net"
 
 
 def _routing():
@@ -65,9 +67,9 @@ def test_unreachable_peer_fails_over_to_local(failure):
     pool = _routing().speaches
     tried: list[str] = []
 
-    async def attempt(url: str) -> str:
-        tried.append(url)
-        if "victus" in url:
+    async def attempt(ep: VoiceEndpoint) -> str:
+        tried.append(ep.url)
+        if "victus" in ep.url:
             raise failure
         return "ok"
 
@@ -82,8 +84,8 @@ def test_a_real_http_error_is_not_retried_elsewhere():
     pool = _routing().speaches
     tried: list[str] = []
 
-    async def attempt(url: str) -> str:
-        tried.append(url)
+    async def attempt(ep: VoiceEndpoint) -> str:
+        tried.append(ep.url)
         raise _status_error(400)
 
     with pytest.raises(httpx.HTTPStatusError):
@@ -94,8 +96,8 @@ def test_a_real_http_error_is_not_retried_elsewhere():
 def test_every_node_down_raises_the_last_error():
     pool = _routing().piper
 
-    async def attempt(url: str) -> str:
-        raise httpx.ConnectError(f"down: {url}")
+    async def attempt(ep: VoiceEndpoint) -> str:
+        raise httpx.ConnectError(f"down: {ep.url}")
 
     with pytest.raises(httpx.ConnectError, match=r"127\.0\.0\.1:8003"):
         asyncio.run(with_failover(pool, attempt))
@@ -105,6 +107,7 @@ class _FakeClient:
     """httpx.AsyncClient stand-in: Victus refuses connections, local answers."""
 
     seen: ClassVar[list[str]] = []
+    models: ClassVar[list[str]] = []
 
     def __init__(self, **_kw) -> None:
         pass
@@ -117,6 +120,8 @@ class _FakeClient:
 
     async def post(self, url: str, **_kw):
         _FakeClient.seen.append(url)
+        if url.endswith("/v1/audio/transcriptions"):
+            _FakeClient.models.append((_kw.get("data") or {}).get("model", ""))
         req = httpx.Request("POST", url)
         if "mark-victus" in url:
             raise httpx.ConnectError("no route to host", request=req)
@@ -127,11 +132,16 @@ class _FakeClient:
 
 def test_stt_and_tts_fall_back_to_local_when_victus_is_down(monkeypatch):
     _FakeClient.seen = []
+    _FakeClient.models = []
     monkeypatch.setattr(voice.httpx, "AsyncClient", _FakeClient)
     routing = _routing()
 
-    text, node = asyncio.run(voice.transcribe_with_failover(routing.speaches, b"RIFF....WAVE"))
-    assert (text, node) == ("hello sir", "local")
+    text, node, model = asyncio.run(
+        voice.transcribe_with_failover(routing.speaches, b"RIFF....WAVE", model=TURBO),
+    )
+    # Victus would have used the requested turbo model; local always uses its own.
+    assert (text, node, model) == ("hello sir", "local", voice.LOCAL_STT_MODEL)
+    assert _FakeClient.models == [TURBO, voice.LOCAL_STT_MODEL]
 
     audio, ctype, node = asyncio.run(
         voice.synthesize_routed(
@@ -170,3 +180,20 @@ def test_chatterbox_down_everywhere_falls_back_to_piper_on_victus(monkeypatch):
         "http://127.0.0.1:8004/v1/audio/speech",
         "https://mark-victus.tail1234.ts.net:8003/v1/audio/speech",
     ]
+
+
+def test_peer_answer_uses_the_requested_model(monkeypatch):
+    models: list[str] = []
+
+    class Client(_FakeClient):
+        async def post(self, url: str, **kw):
+            models.append((kw.get("data") or {}).get("model", ""))
+            req = httpx.Request("POST", url)
+            return httpx.Response(200, request=req, json={"text": "ok"})
+
+    monkeypatch.setattr(voice.httpx, "AsyncClient", Client)
+    text, node, model = asyncio.run(
+        voice.transcribe_with_failover(_routing().speaches, b"RIFF", model=TURBO),
+    )
+    assert (text, node, model) == ("ok", "victus", TURBO)
+    assert models == [TURBO]

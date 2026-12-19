@@ -341,15 +341,15 @@ def test_peer_warnings_fire_on_bad_key_url_collision_and_default(host_for):
     assert_warn(found, "small_model='bad/key/local' is a remote peer model")
 
 
-def test_voice_peer_must_name_a_peer(host_for):
-    reg = make_registry(make_model(id="local"), peers=(make_peer("hp"),), voice_peers=("victus",))
+def test_voice_peer_off_tailnet_warns(host_for):
+    reg = make_registry(make_model(id="local"), voice_peers={"victus": "http://192.168.1.60"})
     found = findings(reg, host_for(reg))
     assert messages(found, Severity.ERROR) == []
-    assert_warn(found, "voice_peers names 'victus', which is not in Settings.peers")
+    assert_warn(found, "voice peer 'victus' url 'http://192.168.1.60' is not https://")
 
 
-def test_known_voice_peer_is_clean(host_for):
-    reg = make_registry(make_model(id="local"), peers=(make_peer("hp"),), voice_peers=("hp",))
+def test_tailnet_voice_peer_is_clean(host_for):
+    reg = make_registry(make_model(id="local"), voice_peers={"victus": "https://mark-victus.tail1234.ts.net"})
     assert findings(reg, host_for(reg)) == []
 
 

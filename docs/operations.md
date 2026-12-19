@@ -203,35 +203,40 @@ To add another PC as a remote `llama-swap` peer (see [compute-nodes-plan.md](com
 
 Models on a peer are addressed as `<peer>/<model-id>` (e.g. `hp/qwen35-9b`), and peer reachability appears in `lai ls`, `lai status`, `lai stack status`, and J.A.R.V.I.S. **Systems** (the **Architecture** map shows each node's cards, loaded models, RAM, running agents, and live request traffic).
 
-### Voice on a peer (mark-Victus)
+### Voice node (mark-Victus)
 
-J.A.R.V.I.S. tries STT and TTS on each peer in `Settings.voice_peers`, in order,
-then on the local containers. Today that's `("victus",)`, with no backup peer
-before the main box. Each peer serves Speaches, Piper and (optionally)
-Chatterbox on the same ports as the main box, published over tailnet HTTPS
-(`https://<peer>.<tailnet>.ts.net:8001` and so on).
+J.A.R.V.I.S. tries STT and TTS on each node in `Settings.voice_peers` (name →
+tailnet URL), in order, then on the local containers. Today that's only
+`victus`. Victus is voice-only: it is not in `Settings.peers`, so it serves no
+LLMs and isn't a mission target. Its RTX 4050 runs:
 
-1. On the peer: `bash host-setup/18-voice-node.sh` (add `--chatterbox` for
-   Chatterbox, after copying `tts/voices/jarvis_ref.wav` over). It starts
-   `compose.voice-node.yaml`, smoke-tests Piper → Whisper, prints GPU memory,
-   and adds the `tailscale serve` rules.
-2. On the main box: `curl -s https://mark-victus.<tailnet>.ts.net:8001/health`,
-   then restart `lai-jarvis` so it rereads the registry.
-3. Check which node answered: each `/api/voice/stt` reply has a `node` field
-   and each `/api/voice/tts` reply an `X-Voice-Node` header (`victus` or
-   `local`).
+| Service | Port (loopback, and tailnet HTTPS) | On Victus | Local fallback |
+|---|---|---|---|
+| Speaches STT | 8001 | Whisper large-v3-turbo, CUDA | distil-medium.en, CPU |
+| Speaches Kokoro | 8001 | CUDA | CPU |
+| Piper | 8003 | CPU | CPU |
+| Chatterbox Turbo | 8004 | fp16, CUDA | q4, CPU (profile `chatterbox`) |
+
+1. On Victus: `bash host-setup/18-voice-node.sh`. It needs
+   `tts/voices/jarvis_ref.wav` copied from the main box first. It builds the
+   CUDA Chatterbox image, starts `compose.voice-node.yaml`, runs a Chatterbox →
+   Whisper round trip, prints GPU memory, and adds the `tailscale serve` rules.
+   Stop Victus's llama-swap (`systemctl --user disable --now llama-swap`): an
+   LLM wouldn't fit beside the voice stack.
+2. On the main box: `bash host-setup/voice-compare.sh`. It prints STT medians
+   per node and TTS timings for every voice, saves the same lines from each
+   voice to `~/voice-ab/` for listening, and reads the peer's GPU memory.
+3. Restart `lai-jarvis` so it rereads the registry. Pick the voice in HUD
+   Settings → Voice. Each `/api/voice/stt` reply has `node` and `model` fields,
+   and each `/api/voice/tts` reply an `X-Voice-Node` header (`victus` or `local`).
 
 **Failover:** a connection failure, a timeout or a 502/503/504 moves on to the
 next node. A failed node is skipped for 60 s, so a sleeping laptop adds at most
-one 3 s connect timeout a minute, not one per request. Any other
-HTTP error comes back as is. Keep the main box's `compose.yaml` voice
-containers running: they're the last fallback.
-
-**VRAM:** Speaches measured 1,130 MiB on the RTX 4050, so
-`hosts/mark-Victus.py` leaves 4.45 GiB for LLMs (`cards={"CUDA0": 4.45}`). It
-runs `qwen4-35b` at 32k (4.4 GB, an estimate until loaded beside Speaches) and
-disables the models that fill the card alone. Compare nodes with
-`bash host-setup/voice-compare.sh` (STT medians, Kokoro, peer VRAM).
+one 3 s connect timeout a minute, not one per request. Any other HTTP error
+comes back as is. The STT model in Settings applies to voice nodes; the local
+fallback always uses distil-medium.en (`voice.LOCAL_STT_MODEL`), which its
+container preloads. Keep the main box's `compose.yaml` voice containers
+running: they're the last fallback.
 
 ## Benchmarking
 

@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from jarvis.server.chat import stream_chat_turn
-from jarvis.server.config import ServerConfig, load_config
+from jarvis.server.config import DEFAULT_USER_SETTINGS, ServerConfig, load_config
 from jarvis.server.db import JarvisDB
 from jarvis.server.media import MediaError, MediaManager
 from jarvis.server.metrics import collect_swap_activity
@@ -1122,7 +1122,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             return {"text": "", "suspicious": False, "elapsed_ms": 0}
         settings = db.get_settings()
         chosen_model = (model or "").strip() or str(
-            settings.get("stt_model") or "Systran/faster-distil-whisper-medium.en",
+            settings.get("stt_model") or DEFAULT_USER_SETTINGS["stt_model"],
         )
         t0 = time.monotonic()
         try:

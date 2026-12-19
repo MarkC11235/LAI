@@ -14,9 +14,12 @@ them to jobs that take load off the desktop instead.
       (`Settings.voice_peers`), `compose.voice-node.yaml`, `host-setup/18-voice-node.sh`.
 - [x] (2026-12-19) Voice node live on Victus: 0.40 s STT vs 1.76 s on the desktop CPU; Speaches
       1,130 MiB VRAM, so `CUDA0` is now 4.45 in `hosts/mark-Victus.py`.
-- [ ] Restart `lai-jarvis`, confirm HUD STT reports `node: victus`; smoke `victus/qwen4-35b` (32k,
-      est. 4.4 GB) beside Speaches.
-- [ ] Voice-peer health in `lai stack status` / Architecture map; try a bigger Whisper on Victus.
+- [x] (2026-12-19, code only) Victus voice-only: Chatterbox fp16 + Whisper large-v3-turbo on its GPU;
+      Victus out of `Settings.peers`; `voice_peers` is a name → URL map.
+- [ ] Copy `jarvis_ref.wav` to Victus, rerun `host-setup/18-voice-node.sh`, run `voice-compare.sh`;
+      record VRAM + timings, listen to `~/voice-ab/`, pick the HUD voice.
+- [ ] Stop llama-swap on Victus; restart `lai-jarvis`; `lai gen && lai restart`; confirm `node: victus`.
+- [ ] Voice-node health in `lai stack status` / Architecture map.
 - [ ] Phase 3: design spike for running review checks on Victus (sandboxing, round-trip cost);
       only if Phase 0 shows checks compete with the swarm.
 - [ ] Phase 4: per-target scheduling mode (off / overflow); decide what happens to automatic tasks

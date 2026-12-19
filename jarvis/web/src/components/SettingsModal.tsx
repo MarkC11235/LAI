@@ -501,7 +501,7 @@ export function SettingsModal({ settings, models, onSave, onClose, focus = "" }:
                   setForm({ ...form, tts_engine: eng as "jarvis" | "kokoro" | "chatterbox", tts_voice: voice });
                 }}
               >
-                <option value="chatterbox:jarvis">J.A.R.V.I.S. (Chatterbox Turbo clone)</option>
+                <option value="chatterbox:jarvis">J.A.R.V.I.S. (Chatterbox Turbo clone, fp16 on the voice node)</option>
                 <option value="jarvis:jarvis">J.A.R.V.I.S. (Piper, F5-distilled)</option>
                 <option value="jarvis:jarvis-v1">J.A.R.V.I.S. (Piper v1)</option>
                 <option value="kokoro:bm_george">Kokoro · George (British male)</option>
@@ -512,9 +512,10 @@ export function SettingsModal({ settings, models, onSave, onClose, focus = "" }:
             <Field id="stt_model">
               <select
                 className="select"
-                value={form.stt_model ?? "Systran/faster-distil-whisper-medium.en"}
+                value={form.stt_model ?? "deepdml/faster-whisper-large-v3-turbo-ct2"}
                 onChange={(e) => setForm({ ...form, stt_model: e.target.value })}
               >
+                <option value="deepdml/faster-whisper-large-v3-turbo-ct2">Whisper Large v3 Turbo (voice node GPU, most accurate)</option>
                 <option value="Systran/faster-distil-whisper-medium.en">Distil-Whisper Medium (balanced, ~0.4 s)</option>
                 <option value="Systran/faster-distil-whisper-small.en">Distil-Whisper Small (faster, ~0.2 s)</option>
                 <option value="Systran/faster-whisper-base.en">Whisper Base (fastest, ~0.12 s)</option>

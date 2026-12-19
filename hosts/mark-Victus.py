@@ -5,6 +5,12 @@ workflow as models.py:  lai check && lai gen && lai restart && lai smoke <id>
 
 Starts with one tiny model to prove the plumbing (proxy, wrapper, CUDA build,
 opencode config) before anything that needs tuning for 6 GB of VRAM.
+
+Since 2026-12-19 Victus is J.A.R.V.I.S.'s voice node only (Whisper turbo, Kokoro
+and Chatterbox fp16 on the GPU; compose.voice-node.yaml). The main box no longer
+lists it in Settings.peers and its llama-swap should be stopped. The entries
+below keep their measurements for when it serves LLMs again; re-measure what
+fits beside the voice stack first (docs/findings.md).
 """
 
 from pathlib import Path

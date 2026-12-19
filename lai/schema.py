@@ -103,12 +103,13 @@ class Settings:
     # --- compute peers ----------------------------------------------------------
     peers: dict[str, Peer] = field(default_factory=dict)
     """Remote llama-swap compute nodes keyed by short peer id (e.g. 'hp')."""
-    voice_peers: tuple[str, ...] = ()
-    """Peer keys J.A.R.V.I.S. tries for STT/TTS, in order, before the local
-    containers (e.g. ('victus',)). Each peer serves Speaches, Piper and Chatterbox
-    on its tailnet host at the local ports (https :8001/:8003/:8004;
-    host-setup/18-voice-node.sh). Read by J.A.R.V.I.S. at startup; `lai gen`
-    renders nothing for it."""
+    voice_peers: dict[str, str] = field(default_factory=dict)
+    """Voice nodes J.A.R.V.I.S. tries for STT/TTS, in order, before the local
+    containers: name -> tailnet base URL (e.g. {'victus':
+    'https://mark-victus.<tailnet>.ts.net'}). Separate from `peers`: a voice
+    node need not serve LLMs. Each serves Speaches, Piper and Chatterbox at the
+    local ports over HTTPS (:8001/:8003/:8004; host-setup/18-voice-node.sh).
+    Read by J.A.R.V.I.S. at startup; `lai gen` renders nothing for it."""
 
     @property
     def base_url(self) -> str:

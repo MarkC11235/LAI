@@ -31,6 +31,10 @@ MODEL_ID = os.environ.get("CHATTERBOX_REPO_ID", "ResembleAI/chatterbox-turbo-ONN
 DTYPE = os.environ.get("CHATTERBOX_DTYPE", "q4")  # q4 (fast AVX-512 MatMulNBits) | q8 | fp16 | fp32
 ENCODER_DTYPE = os.environ.get("CHATTERBOX_ENCODER_DTYPE", "q8")  # runs once at startup
 DECODER_DTYPE = os.environ.get("CHATTERBOX_DECODER_DTYPE", "q4")  # q4 stays ~1.8s/clip on CPU
+# cpu (default) | cuda: the CUDA image (ORT_PACKAGE build arg) runs the LM and the
+# decoder on the GPU, where fp16 costs no more than q4 does on the CPU. The speech
+# encoder runs once at startup and always stays on the CPU.
+PROVIDER = os.environ.get("CHATTERBOX_PROVIDER", "cpu").strip().lower()
 REF_WAV = Path(os.environ.get("CHATTERBOX_REF_WAV", "/app/voices/jarvis_ref.wav"))
 CPU_THREADS = int(os.environ.get("OMP_NUM_THREADS", "8"))
 MAX_NEW_TOKENS = int(os.environ.get("CHATTERBOX_MAX_TOKENS", "512"))
@@ -98,12 +102,40 @@ def _download_onnx(name: str, dtype: str) -> str:
     return graph
 
 
-def _make_session(onnx_path: str) -> ort.InferenceSession:
+_active_provider = "cpu"
+
+
+def _make_session(onnx_path: str, *, cpu_only: bool = False) -> ort.InferenceSession:
+    global _active_provider
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = CPU_THREADS
     opts.inter_op_num_threads = 1
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    return ort.InferenceSession(onnx_path, sess_options=opts, providers=["CPUExecutionProvider"])
+    providers = ["CPUExecutionProvider"]
+    if PROVIDER == "cuda" and not cpu_only:
+        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    session = ort.InferenceSession(onnx_path, sess_options=opts, providers=providers)
+    if not cpu_only:
+        got = session.get_providers()[0]
+        _active_provider = "cuda" if got == "CUDAExecutionProvider" else "cpu"
+        if PROVIDER == "cuda" and _active_provider != "cuda":
+            print(f"[chatterbox-onnx] WARNING: CUDA requested, {onnx_path} fell back to {got}", flush=True)
+    return session
+
+
+_NP_FOR_ORT = {"tensor(float16)": np.float16, "tensor(float)": np.float32}
+
+
+def _run(session: ort.InferenceSession, feeds: dict[str, np.ndarray]) -> list[np.ndarray]:
+    """session.run with float inputs cast to what the graph declares and fp16 outputs
+    returned as fp32, so fp32, fp16 and quantized files mix freely."""
+    wanted = {i.name: _NP_FOR_ORT.get(i.type) for i in session.get_inputs()}
+    cast = {
+        name: arr.astype(wanted[name], copy=False)
+        if wanted.get(name) is not None and np.issubdtype(arr.dtype, np.floating) else arr
+        for name, arr in feeds.items()
+    }
+    return [o.astype(np.float32) if o.dtype == np.float16 else o for o in session.run(None, cast)]
 
 
 def _normalize_text(text: str) -> str:
@@ -234,6 +266,8 @@ def _load_engine() -> OnnxEngine:
         f"encoder={ENCODER_DTYPE}, threads={CPU_THREADS})...",
         flush=True,
     )
+    if PROVIDER == "cuda" and hasattr(ort, "preload_dlls"):
+        ort.preload_dlls()  # CUDA/cuDNN from the onnxruntime-gpu[cuda,cudnn] pip wheels
     speech_encoder_path = _download_onnx("speech_encoder", ENCODER_DTYPE)
     embed_tokens_path = _download_onnx("embed_tokens", DTYPE)
     language_model_path = _download_onnx("language_model", DTYPE)
@@ -249,9 +283,9 @@ def _load_engine() -> OnnxEngine:
     if len(audio_values) > max_samples:
         audio_values = audio_values[:max_samples]
     audio_values = audio_values[np.newaxis, :].astype(np.float32)
-    speech_encoder = _make_session(speech_encoder_path)
-    cond_emb, prompt_token, speaker_embeddings, speaker_features = speech_encoder.run(
-        None, {"audio_values": audio_values},
+    speech_encoder = _make_session(speech_encoder_path, cpu_only=True)
+    cond_emb, prompt_token, speaker_embeddings, speaker_features = _run(
+        speech_encoder, {"audio_values": audio_values},
     )
     del speech_encoder  # Free encoder RAM once reference conditionals are cached
 
@@ -276,7 +310,7 @@ def _load_engine() -> OnnxEngine:
 async def lifespan(_app: FastAPI):
     global _engine
     _engine = await asyncio.to_thread(_load_engine)
-    print(f"[chatterbox-onnx] ready on :8000 (dtype={DTYPE})", flush=True)
+    print(f"[chatterbox-onnx] ready on :8000 (dtype={DTYPE}, provider={_active_provider})", flush=True)
     yield
 
 
@@ -295,8 +329,9 @@ class SpeechRequest(BaseModel):
 async def health() -> dict[str, Any]:
     return {
         "ok": _engine is not None,
-        "backend": "onnxruntime-cpu",
+        "backend": f"onnxruntime-{_active_provider}",
         "dtype": DTYPE,
+        "decoder_dtype": DECODER_DTYPE,
         "ref_wav_present": REF_WAV.is_file(),
     }
 
@@ -384,7 +419,9 @@ def _generate_speech_tokens(
             },
         )
         recent = np.array([generated[-REP_WINDOW:]], dtype=np.int64)
-        next_logits = _apply_repetition_penalty(recent, logits[:, -1, :], rep_penalty)
+        # fp16 graphs return fp16 logits; sample in fp32 so softmax can't overflow.
+        last = logits[:, -1, :].astype(np.float32, copy=False)
+        next_logits = _apply_repetition_penalty(recent, last, rep_penalty)
         next_tok = _sample_next_token(next_logits[0], temperature=temperature)
         generated.append(next_tok)
 
@@ -462,8 +499,8 @@ def _synthesize_chunk(eng: OnnxEngine, chunk: str) -> tuple[np.ndarray, int, boo
     silence = np.full((speech_tokens.shape[0], 1), SILENCE_TOKEN, dtype=np.int64)
     full_tokens = np.concatenate([eng.voice.prompt_token, speech_tokens, silence], axis=1)
 
-    wav = eng.cond_decoder.run(
-        None,
+    wav = _run(
+        eng.cond_decoder,
         {
             "speech_tokens": full_tokens,
             "speaker_embeddings": eng.voice.speaker_embeddings,

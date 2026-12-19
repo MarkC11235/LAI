@@ -75,7 +75,9 @@ DEFAULT_USER_SETTINGS: dict[str, object] = {
     "tts_enabled": True,
     "tts_engine": "jarvis",  # "chatterbox" (:8004) | "jarvis" (:8003 Piper) | "kokoro" (:8001 Speaches)
     "tts_voice": "jarvis",
-    "stt_model": "Systran/faster-distil-whisper-medium.en",  # Balanced AVX-512 INT8 English STT (~0.4s)
+    # Whisper on the voice peer (Victus GPU). The local CPU fallback always uses
+    # voice.LOCAL_STT_MODEL instead, whatever this says.
+    "stt_model": "deepdml/faster-whisper-large-v3-turbo-ct2",
     "voice_dsp": True,  # Subtle Stark comms EQ/presence filter in Web Audio
     "voice_mode": "ptt",  # "ptt" (hold) | "toggle" (tap on/off)
     "sfx_enabled": True,
@@ -123,8 +125,8 @@ class ServerConfig:
     web_dist_dir: Path
     media_dir: Path | None = None
     voice_peers: tuple[tuple[str, str], ...] = ()
-    """(peer key, peer llama-swap URL) tried before the local voice containers,
-    in `Settings.voice_peers` order."""
+    """(name, tailnet URL) tried before the local voice containers, in
+    `Settings.voice_peers` order."""
 
     @property
     def resolved_media_dir(self) -> Path:
@@ -138,8 +140,7 @@ def load_voice_peers() -> tuple[tuple[str, str], ...]:
     except Exception:
         logger.warning("voice: registry load failed; using local voice services only", exc_info=True)
         return ()
-    peers = reg.settings.peers
-    return tuple((key, peers[key].url) for key in reg.settings.voice_peers if key in peers)
+    return tuple(reg.settings.voice_peers.items())
 
 
 def load_config() -> ServerConfig:

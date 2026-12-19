@@ -28,6 +28,10 @@ CHATTERBOX_PORT = 8004
 # failure it is skipped for this long, so it costs one request, not every request.
 NODE_COOLDOWN_S = 60.0
 CONNECT_TIMEOUT_S = 3.0
+# What the main box's compose.yaml preloads. A peer may run a bigger Whisper (the
+# user's stt_model setting); the local fallback always gets this one, so failing
+# over never makes the CPU container download and run a GPU-sized model.
+LOCAL_STT_MODEL = "Systran/faster-distil-whisper-medium.en"
 # Tailscale Serve answers 502 when the peer is up but the container behind it isn't.
 _FAILOVER_STATUS = frozenset({502, 503, 504})
 
@@ -37,8 +41,10 @@ T = TypeVar("T")
 @dataclass(frozen=True)
 class VoiceEndpoint:
     node: str
-    """'local' or the peer key (e.g. 'victus')."""
+    """'local' or the voice peer's name (e.g. 'victus')."""
     url: str
+    stt_model: str = ""
+    """Whisper model this node always uses; empty = the requested one."""
 
 
 @dataclass
@@ -71,7 +77,7 @@ class VoiceRouting:
 
 
 def peer_service_url(peer_url: str, port: int) -> str:
-    """The voice service on a peer: same tailnet host as its llama-swap, other port."""
+    """The voice service on a peer's tailnet host (any port in `peer_url` is replaced)."""
     parsed = urllib.parse.urlparse(peer_url)
     return f"{parsed.scheme or 'https'}://{parsed.hostname}:{port}"
 
@@ -83,14 +89,14 @@ def build_routing(
     jarvis_tts_url: str,
     chatterbox_url: str,
 ) -> VoiceRouting:
-    """`voice_peers` is (peer key, peer llama-swap URL) in preference order."""
+    """`voice_peers` is (name, tailnet URL) in preference order."""
 
-    def pool(local_url: str, port: int) -> VoicePool:
+    def pool(local_url: str, port: int, local_stt: str = "") -> VoicePool:
         peers = tuple(VoiceEndpoint(key, peer_service_url(url, port)) for key, url in voice_peers)
-        return VoicePool((*peers, VoiceEndpoint("local", local_url.rstrip("/"))))
+        return VoicePool((*peers, VoiceEndpoint("local", local_url.rstrip("/"), local_stt)))
 
     return VoiceRouting(
-        speaches=pool(speaches_url, SPEACHES_PORT),
+        speaches=pool(speaches_url, SPEACHES_PORT, LOCAL_STT_MODEL),
         piper=pool(jarvis_tts_url, PIPER_PORT),
         chatterbox=pool(chatterbox_url, CHATTERBOX_PORT),
     )
@@ -106,8 +112,10 @@ def _timeout(total: float) -> httpx.Timeout:
     return httpx.Timeout(total, connect=CONNECT_TIMEOUT_S)
 
 
-async def with_failover(pool: VoicePool, attempt: Callable[[str], Awaitable[T]]) -> tuple[T, str]:
-    """Run `attempt(url)` on each endpoint in order until one answers; return (result, node).
+async def with_failover(
+    pool: VoicePool, attempt: Callable[[VoiceEndpoint], Awaitable[T]],
+) -> tuple[T, str]:
+    """Run `attempt(endpoint)` on each endpoint in order until one answers; return (result, node).
 
     Transport errors (refused, unreachable, timeouts) and 502/503/504 move on to the
     next endpoint. Any other HTTP error is the service's real answer and is raised.
@@ -115,7 +123,7 @@ async def with_failover(pool: VoicePool, attempt: Callable[[str], Awaitable[T]])
     last: Exception | None = None
     for ep in pool.ordered():
         try:
-            result = await attempt(ep.url)
+            result = await attempt(ep)
         except httpx.TransportError as exc:
             last = exc
         except httpx.HTTPStatusError as exc:
@@ -334,15 +342,19 @@ async def transcribe_with_failover(
     audio_bytes: bytes,
     filename: str = "audio.wav",
     content_type: str = "audio/wav",
-    model: str = "Systran/faster-distil-whisper-medium.en",
-) -> tuple[str, str]:
-    """Transcribe on the first Speaches node that answers; return (text, node)."""
-    return await with_failover(
-        pool,
-        lambda url: transcribe_audio(
-            url, audio_bytes, filename=filename, content_type=content_type, model=model,
-        ),
-    )
+    model: str = LOCAL_STT_MODEL,
+) -> tuple[str, str, str]:
+    """Transcribe on the first Speaches node that answers; return (text, node, model used)."""
+
+    async def attempt(ep: VoiceEndpoint) -> tuple[str, str]:
+        used = ep.stt_model or model
+        text = await transcribe_audio(
+            ep.url, audio_bytes, filename=filename, content_type=content_type, model=used,
+        )
+        return text, used
+
+    (text, used), node = await with_failover(pool, attempt)
+    return text, node, used
 
 
 async def _post_speech(
@@ -369,7 +381,7 @@ async def synthesize_routed(
     async def piper() -> tuple[bytes, str, str]:
         body = {"model": "tts-1", "voice": voice or "jarvis", "input": spoken, "response_format": "mp3"}
         (audio, ctype), node = await with_failover(
-            routing.piper, lambda url: _post_speech(url, body, 45.0, "audio/mpeg"),
+            routing.piper, lambda ep: _post_speech(ep.url, body, 45.0, "audio/mpeg"),
         )
         return audio, ctype, node
 
@@ -381,9 +393,9 @@ async def synthesize_routed(
             "response_format": "wav",
         }
 
-        async def attempt(url: str) -> tuple[bytes, str]:
+        async def attempt(ep: VoiceEndpoint) -> tuple[bytes, str]:
             async with httpx.AsyncClient(timeout=_timeout(90.0)) as client:
-                resp = await client.post(f"{url}/v1/audio/speech", json=body)
+                resp = await client.post(f"{ep.url}/v1/audio/speech", json=body)
                 resp.raise_for_status()
                 if resp.headers.get("x-tts-quality") == "degraded" or len(resp.content) <= 100:
                     raise _DegradedSpeech
@@ -405,7 +417,7 @@ async def synthesize_routed(
             "response_format": "mp3",
         }
         (audio, ctype), node = await with_failover(
-            routing.speaches, lambda url: _post_speech(url, body, 45.0, "audio/mpeg"),
+            routing.speaches, lambda ep: _post_speech(ep.url, body, 45.0, "audio/mpeg"),
         )
         return audio, ctype, node
 

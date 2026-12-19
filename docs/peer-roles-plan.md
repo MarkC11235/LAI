@@ -37,7 +37,7 @@ off the desktop that competes with the swarm:
 | Node | Role | Why this node |
 |---|---|---|
 | **mark-HP** (RTX 2060S 8 GB, 14 GiB RAM, 5700G, desktop) | Always-loaded helper LLM. Not a voice backup (decided 2026-12-19) | Always on and wired. 8 GB holds a 9B (5.2 GB) with room left over |
-| **mark-Victus** (RTX 4050 6 GB, 30 GiB RAM, 6 cores, laptop) | Voice (STT + TTS on CUDA), then the test and build runner | 30 GiB RAM suits builds and Playwright. Voice models fit in 6 GB; a 9B helper and voice together don't (5.2 + ~1.5 GB > 5.6 GB usable) |
+| **mark-Victus** (RTX 4050 6 GB, 30 GiB RAM, 6 cores, laptop) | Voice only on the GPU (decided 2026-12-19), then the test and build runner on its CPU | 30 GiB RAM suits builds and Playwright. Voice models fit in 6 GB; a 9B helper and voice together don't (5.2 + ~1.5 GB > 5.6 GB usable) |
 
 This swaps the first suggestion in chat (helper on Victus). Victus can't hold
 the helper and voice together, and HP's RAM is too small for test runs.
@@ -97,32 +97,44 @@ and never competes with the swarm.
 **Goal:** faster STT/TTS, a bigger Whisper if it's free, and 8 CPU threads back
 on the desktop.
 
-Decided 2026-12-19: **voice first on Victus** (Whisper on its GPU; Qwen4 drops
-to 32k, the other Victus models are disabled), and **no HP backup**: Victus,
-then the desktop's own containers.
+Decided 2026-12-19: **voice first on Victus**, then **voice-only** (below), and
+**no HP backup**: Victus, then the desktop's own containers.
 
 Built:
-- `Settings.voice_peers=("victus",)` in `models.py`, with a `lai check` warning
-  if it names an unknown peer.
+- `Settings.voice_peers` in `models.py`, with a `lai check` warning for a URL
+  that isn't tailnet HTTPS.
 - `jarvis/server/voice.py`: ordered endpoints per service with failover on
   connection errors, timeouts and 502/503/504, plus a 60 s cooldown for a failed
   node. STT replies carry `node`, TTS replies `X-Voice-Node`.
 - `compose.voice-node.yaml` and `host-setup/18-voice-node.sh` for Victus.
 - `hosts/mark-Victus.py`: ~1.1 GB reserved for Speaches (`CUDA0: 4.45`, measured),
-  `qwen4-35b` at 32k, other models `enabled=False`.
+  `qwen4-35b` at 32k, other models `enabled=False`. Superseded by voice-only.
+
+Done: 0.40 s STT over the tailnet vs 1.76 s on the desktop CPU, 1,130 MiB VRAM
+(docs/findings.md).
+
+**Better voice (decided 2026-12-19): Victus is voice-only.** Chatterbox fp16 on
+the GPU and Victus's Qwen4 can't share 5.6 GB, so Victus left `Settings.peers`
+(no LLM routes, no `VICTUS` mission target) and `voice_peers` became its own
+name → URL map. Built:
+- Chatterbox CUDA image (`ORT_PACKAGE` build arg, `CHATTERBOX_PROVIDER=cuda`),
+  LM and decoder at fp16, speech encoder at fp32 on the CPU at startup; `_run`
+  casts between fp16 and fp32 files.
+- Whisper large-v3-turbo on Victus. The local fallback always uses its own
+  distil-medium.en (`voice.LOCAL_STT_MODEL`), so failing over never pulls a
+  GPU-sized model onto the CPU.
+- `host-setup/voice-compare.sh` saves the same lines from every voice to
+  `~/voice-ab/` for an A/B listen.
 
 Still to do:
-1. ~~Run script 18 on Victus and measure.~~ Done: 0.40 s STT over the tailnet
-   vs 1.76 s on the desktop CPU, 1,130 MiB VRAM (docs/findings.md).
-2. Restart `lai-jarvis` and confirm a HUD push-to-talk reports `node: victus`.
-3. Load `victus/qwen4-35b` beside Speaches and run its long smoke rung (a load
-   that succeeds doesn't prove it fits).
-4. Try `large-v3-turbo` or a larger English Whisper if VRAM allows. A larger
-   model only on Victus would mean the desktop fallback transcribes with a
-   different model.
-5. Chatterbox: CPU image only. A CUDA build only if TTS turns out to be the
-   slow part.
-6. Show voice-peer health in `lai stack status` and the Architecture map (not
+1. Rerun script 18 on Victus (after copying `jarvis_ref.wav`), then
+   `voice-compare.sh`. Record GPU memory with the whole stack, Chatterbox
+   fp16 timings and STT turbo timings.
+2. Listen to `~/voice-ab/`; if Chatterbox fp16 wins, make it the HUD voice
+   (Settings → Voice) and consider it the default `tts_engine`.
+3. Stop llama-swap on Victus. Restart `lai-jarvis`, run `lai gen && lai restart`
+   on the main box, and confirm a HUD push-to-talk reports `node: victus`.
+4. Show voice-node health in `lai stack status` and the Architecture map (not
    built yet).
 
 ## Phase 3: test and build runner on Victus (design spike first)

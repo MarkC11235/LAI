@@ -153,16 +153,18 @@ earlier messages or tool definitions. See [measured results](../docs/mistral-nan
 
 ## 18. Voice node (run on mark-Victus)
 
-Makes Victus J.A.R.V.I.S.'s first-choice STT/TTS node. Needs Docker, the NVIDIA
-driver, the NVIDIA Container Toolkit and Tailscale on Victus.
+Makes Victus J.A.R.V.I.S.'s voice node: Whisper large-v3-turbo, Kokoro and
+Chatterbox fp16 on its GPU, plus Piper. Needs Docker, the NVIDIA driver, the
+NVIDIA Container Toolkit and Tailscale on Victus, and the Chatterbox reference
+voice copied over from the main box:
 
 ```bash
-bash host-setup/18-voice-node.sh               # Speaches (CUDA) + Piper
-bash host-setup/18-voice-node.sh --chatterbox  # also Chatterbox (CPU)
+scp ~/projects/LAI/tts/voices/jarvis_ref.wav mark-victus:projects/LAI/tts/voices/   # on the main box
+bash host-setup/18-voice-node.sh                                                   # on Victus
+bash host-setup/voice-compare.sh                                                   # back on the main box
 ```
 
-Paste back the smoke-test transcript, the warm STT time and the GPU memory
-lines, so they can go into `docs/findings.md` and replace the VRAM estimates
-in `hosts/mark-Victus.py`. Then restart `lai-jarvis` on the main box. Details:
-[operations: voice on a peer](../docs/operations.md#voice-on-a-peer-mark-victus).
-
+Paste back both scripts' output so the timings and GPU memory can go into
+`docs/findings.md`. `voice-compare.sh` also saves the same lines from every voice
+to `~/voice-ab/` for listening. Then restart `lai-jarvis` on the main box.
+Details: [operations: voice node](../docs/operations.md#voice-node-mark-victus).

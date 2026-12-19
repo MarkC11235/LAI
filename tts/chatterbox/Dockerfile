@@ -12,10 +12,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-# Quantized ONNX Runtime CPU (0 GB GPU VRAM, no PyTorch needed)
+# ONNX Runtime, no PyTorch needed. Default: CPU (0 GB GPU VRAM, quantized files).
+# CUDA build (compose.voice-node.yaml): ORT_PACKAGE="onnxruntime-gpu[cuda,cudnn]",
+# which brings its own CUDA and cuDNN wheels; the host needs only the NVIDIA driver
+# and the NVIDIA Container Toolkit.
+ARG ORT_PACKAGE=onnxruntime
 RUN pip install --upgrade pip && \
     pip install \
-        onnxruntime \
+        "${ORT_PACKAGE}" \
         transformers \
         huggingface_hub \
         numpy \

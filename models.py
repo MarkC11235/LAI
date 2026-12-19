@@ -55,16 +55,14 @@ SETTINGS = Settings(
             url="https://mark-hp.tail2503b4.ts.net:9443",
             registry="hosts/mark-HP.py",
         ),
-        "victus": Peer(
-            url="https://mark-victus.tail2503b4.ts.net:9443",
-            registry="hosts/mark-Victus.py",
-            # Victus is a voice node first; the other models don't fit beside Whisper.
-            models=("qwen4-35b",),
-        ),
+        # mark-Victus is not an LLM peer while it is J.A.R.V.I.S.'s voice node: its
+        # RTX 4050 holds Whisper large-v3-turbo, Kokoro and Chatterbox fp16 (decided
+        # 2026-12-19, docs/peer-roles-plan.md). Its registry, hosts/mark-Victus.py,
+        # keeps the measured LLM entries for when that changes.
     },
-    # J.A.R.V.I.S. tries STT/TTS on these peers in order, then the local containers
-    # (docs/peer-roles-plan.md, host-setup/18-voice-node.sh).
-    voice_peers=("victus",),
+    # J.A.R.V.I.S. tries STT/TTS on these nodes in order, then the local containers
+    # (host-setup/18-voice-node.sh).
+    voice_peers={"victus": "https://mark-victus.tail2503b4.ts.net"},
     opencode_extra={
         # Web search through the SearXNG container on :8888 (docs/deep-research.md).
         # Direct node invocation with absolute paths: opencode spawns this as a

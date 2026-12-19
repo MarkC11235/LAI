@@ -6,7 +6,7 @@
 # on the same port number over HTTPS:
 #   - speaches          (127.0.0.1:8001)  Whisper STT + Kokoro TTS on CUDA
 #   - jarvis-tts        (127.0.0.1:8003)  Piper CPU J.A.R.V.I.S. TTS
-#   - jarvis-chatterbox (127.0.0.1:8004)  Chatterbox Turbo CPU (profile: chatterbox)
+#   - jarvis-chatterbox (127.0.0.1:8004)  Chatterbox Turbo fp16 on CUDA
 #
 # Set up and verified by host-setup/18-voice-node.sh. Needs the NVIDIA
 # Container Toolkit. Never publish these with `tailscale funnel` or bind them
@@ -32,14 +32,15 @@ services:
               capabilities: [gpu]
     environment:
       LOG_LEVEL: info
-      # Keep the models loaded: the ~1.1 GB they hold (measured) is reserved in
-      # hosts/mark-Victus.py (cards={"CUDA0": 4.45}).
+      # Keep the models loaded. Victus is voice-only, so the card is theirs
+      # (Whisper distil-medium + Kokoro measured 1,130 MiB; turbo is larger).
       WHISPER__TTL: "-1"
       # int8 weights, fp16 compute: less VRAM than float16. Not measured yet
       # against float16 on the RTX 4050.
       WHISPER__COMPUTE_TYPE: "int8_float16"
-      # Same models as the main box, so a failover changes the node, not the voice.
-      PRELOAD_MODELS: '["Systran/faster-distil-whisper-medium.en","speaches-ai/Kokoro-82M-v1.0-ONNX"]'
+      # large-v3-turbo here; the main box keeps distil-medium.en, and J.A.R.V.I.S.
+      # asks each node for its own model (jarvis/server/voice.py LOCAL_STT_MODEL).
+      PRELOAD_MODELS: '["deepdml/faster-whisper-large-v3-turbo-ct2","speaches-ai/Kokoro-82M-v1.0-ONNX"]'
 
   jarvis-tts:
     image: ghcr.io/matatonic/openedai-speech-min
@@ -56,24 +57,34 @@ services:
       PORT: "8000"
       VOICE_TO_SPEAKER_PATH: config/voice_to_speaker.yaml
 
-  # CPU build, as on the main box. On a 6-core laptop it is slower than the
-  # desktop's; J.A.R.V.I.S. falls back to Piper if it fails. Off unless asked for.
+  # Chatterbox Turbo on CUDA at fp16: on the CPU (main box) it has to run q4.
+  # J.A.R.V.I.S. falls back to Piper if it fails or flags a degraded decode.
   jarvis-chatterbox:
     build:
       context: ./tts/chatterbox
-    image: lai-jarvis-chatterbox:onnx-cpu
+      args:
+        ORT_PACKAGE: "onnxruntime-gpu[cuda,cudnn]"
+    image: lai-jarvis-chatterbox:onnx-cuda
     container_name: jarvis-chatterbox
-    profiles: ["chatterbox"]
     restart: unless-stopped
     ports:
       - "127.0.0.1:8004:8000"
     volumes:
       - ./tts/voices:/app/voices:ro
       - chatterbox-cache:/root/.cache/huggingface
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     environment:
-      CHATTERBOX_DTYPE: "${CHATTERBOX_DTYPE:-q4}"
-      CHATTERBOX_ENCODER_DTYPE: "${CHATTERBOX_ENCODER_DTYPE:-q8}"
-      CHATTERBOX_DECODER_DTYPE: "${CHATTERBOX_DECODER_DTYPE:-q4}"
+      CHATTERBOX_PROVIDER: cuda
+      CHATTERBOX_DTYPE: "${CHATTERBOX_DTYPE:-fp16}"
+      # Runs once at startup on the CPU (speech_encoder is never put on the GPU).
+      CHATTERBOX_ENCODER_DTYPE: "${CHATTERBOX_ENCODER_DTYPE:-fp32}"
+      CHATTERBOX_DECODER_DTYPE: "${CHATTERBOX_DECODER_DTYPE:-fp16}"
       CHATTERBOX_TEMPERATURE: "${CHATTERBOX_TEMPERATURE:-0.42}"
       CHATTERBOX_TOP_P: "${CHATTERBOX_TOP_P:-0.85}"
       CHATTERBOX_REP_PENALTY: "${CHATTERBOX_REP_PENALTY:-1.22}"

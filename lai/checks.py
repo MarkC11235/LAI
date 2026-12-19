@@ -181,11 +181,15 @@ def peer_urls_tailnet_https(registry: Registry, host: Host) -> Iterable[Finding]
             )
 
 
-def voice_peers_known(registry: Registry, host: Host) -> Iterable[Finding]:
-    """A voice peer that names no peer would be skipped silently by J.A.R.V.I.S."""
-    for key in registry.settings.voice_peers:
-        if key not in registry.settings.peers:
-            yield warn(f"Settings.voice_peers names {key!r}, which is not in Settings.peers")
+def voice_peer_urls_tailnet_https(registry: Registry, host: Host) -> Iterable[Finding]:
+    """Voice nodes have no authentication either: keep them on private Tailscale HTTPS."""
+    for name, url in registry.settings.voice_peers.items():
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme != "https" or not _is_tailnet_host(parsed.hostname or ""):
+            yield warn(
+                f"voice peer {name!r} url {url!r} is not https:// on *.ts.net or 100.64.0.0/10; "
+                "Speaches, Piper and Chatterbox have no auth, so keep them on private Tailscale HTTPS"
+            )
 
 
 def peer_model_id_collisions(registry: Registry, host: Host) -> Iterable[Finding]:
@@ -597,7 +601,7 @@ REGISTRY_RULES: tuple[RegistryRule, ...] = (
     peer_keys_valid,
     peer_urls_tailnet_https,
     peer_model_id_collisions,
-    voice_peers_known,
+    voice_peer_urls_tailnet_https,
     build_supports_architectures,
     ldr_model_enabled,
     opencode_extra_does_not_replace_generated,

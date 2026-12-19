@@ -751,8 +751,14 @@ Docker 29.1.3 (Ubuntu package), NVIDIA Container Toolkit 1.20.3, RTX 4050 Laptop
   Identical transcripts. Desktop load during the run wasn't recorded; the compose comment's
   ~0.2–0.4 s for the CPU path is unexplained against 1.76 s here. Kokoro on Victus: 0.80 s for
   "Kokoro check, sir." (first call, may include load).
-- Not yet measured: `victus/qwen4-35b` at 32k (estimated 4.4 GB) loaded beside Speaches,
-  through its long smoke rung.
+- Superseded the same day: Victus became voice-only (Chatterbox fp16 + Whisper large-v3-turbo
+  on its GPU, no LLMs), so `victus/qwen4-35b` beside Speaches was never measured.
+- Desktop CPU baseline for the voice-only comparison (`voice-compare.sh`, warm, main box):
+  STT distil-medium.en median 1.62 s on the same ~8 s clip; three J.A.R.V.I.S. lines (65–104
+  chars) took 0.62 / 0.82 / 0.70 s with Piper and 0.72 / 2.89 / 2.04 s with Chatterbox q4 on
+  the CPU. The Victus side of that run failed: the first `18-voice-node.sh` treated
+  Tailscale Serve's own tailnet listener as an exposed port and stopped the stack (fixed:
+  the check now asks `docker port`).
 
 ---
 

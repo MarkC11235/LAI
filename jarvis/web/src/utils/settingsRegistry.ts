@@ -175,14 +175,14 @@ export const SETTINGS: SettingInfo[] = [
     id: "tts_voice",
     tab: "voice",
     label: "His voice",
-    help: "The text-to-speech voice. All run on the CPU, so they don't use GPU memory.",
+    help: "The text-to-speech voice. Chatterbox and Kokoro run on the voice node's GPU (Victus) when it's up, and on this machine's CPU otherwise; Piper always fits on a CPU.",
     keywords: "tts voice chatterbox piper kokoro",
   },
   {
     id: "stt_model",
     tab: "voice",
     label: "Speech recognition",
-    help: "The model that turns your speech into text. Smaller is faster, larger is more accurate.",
+    help: "The model that turns your speech into text on the voice node (Victus). Smaller is faster, larger is more accurate. If the voice node is down, this machine always uses Distil-Whisper Medium.",
     keywords: "stt whisper speech recognition transcription",
   },
   {

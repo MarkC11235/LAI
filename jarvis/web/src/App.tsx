@@ -49,7 +49,7 @@ const DEFAULT_SETTINGS: JarvisSettings = {
   tts_enabled: true,
   tts_engine: "jarvis",
   tts_voice: "jarvis",
-  stt_model: "Systran/faster-distil-whisper-medium.en",
+  stt_model: "deepdml/faster-whisper-large-v3-turbo-ct2",
   voice_dsp: true,
   voice_mode: "ptt",
   sfx_enabled: true,
