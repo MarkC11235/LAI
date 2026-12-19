@@ -1,0 +1,212 @@
+/* --- Voice HUD: J.A.R.V.I.S. core with the machines around him ------------ */
+
+.voice-focus-body {
+  position: relative;
+  max-width: none;
+  align-items: stretch;
+  grid-template-columns: minmax(0, 1fr) 380px;
+}
+.voice-focus-body.feed-closed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.voice-focus-core-col {
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+  gap: 6px;
+}
+.voice-focus-status {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--cyan);
+  letter-spacing: 0.14em;
+}
+
+.voice-feed {
+  position: relative;
+  max-height: none;
+}
+.voice-feed[hidden] {
+  display: none;
+}
+.voice-feed-close {
+  position: sticky;
+  top: 0;
+  align-self: flex-end;
+  z-index: 1;
+  margin-bottom: -6px;
+}
+.voice-feed-open {
+  position: absolute;
+  top: 0;
+  right: 0;
+  z-index: 3;
+}
+
+/* The stage: links (SVG) under the core and machine cards (HTML). */
+.constellation {
+  --core-color: var(--cyan);
+  position: relative;
+  flex: 1;
+  width: 100%;
+  min-height: 300px;
+}
+.constellation-links {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+.constellation-core {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  z-index: 1;
+  line-height: 0;
+}
+
+.constellation-link path {
+  fill: none;
+  stroke-linecap: round;
+  transition: stroke 0.4s, stroke-width 0.4s, opacity 0.4s;
+}
+.constellation-link .link-line {
+  stroke: rgba(56, 232, 255, 0.35);
+  stroke-width: 1.4;
+}
+.constellation-link.down .link-line {
+  stroke: rgba(132, 160, 181, 0.3);
+  stroke-dasharray: 4 6;
+}
+.constellation-link.live .link-line {
+  stroke: rgba(245, 166, 35, 0.75);
+  stroke-width: 1.8;
+}
+
+/* His own link: wide glow, a bright core line, both in the core's colour. */
+.constellation-link.jarvis .link-glow {
+  stroke: var(--core-color);
+  stroke-width: 10;
+  opacity: 0.16;
+  filter: blur(3px);
+}
+.constellation-link.jarvis .link-line {
+  stroke: var(--core-color);
+  stroke-width: 4;
+  opacity: 0.45;
+}
+.constellation-link.jarvis .link-core {
+  stroke: var(--core-color);
+  stroke-width: 1.6;
+  opacity: 0.95;
+}
+
+/* Machine cards */
+.constellation-machine {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(6, 14, 22, 0.92);
+  backdrop-filter: blur(4px);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.3s, box-shadow 0.3s, opacity 0.3s;
+}
+.constellation-machine:hover {
+  border-color: var(--border-bright);
+}
+.constellation-machine.live {
+  border-color: rgba(245, 166, 35, 0.5);
+}
+.constellation-machine.jarvis {
+  border-color: color-mix(in srgb, var(--core-color) 70%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--core-color) 25%, transparent),
+    0 0 22px color-mix(in srgb, var(--core-color) 30%, transparent);
+}
+.constellation-machine.offline {
+  opacity: 0.5;
+}
+.constellation-machine-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.constellation-machine-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.constellation-star {
+  color: var(--core-color);
+  font-size: 12px;
+  text-shadow: 0 0 8px var(--core-color);
+}
+.constellation-gpu {
+  display: grid;
+  grid-template-columns: 34px 1fr;
+  align-items: center;
+  gap: 6px;
+}
+.constellation-gpu-bar {
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(56, 232, 255, 0.12);
+  overflow: hidden;
+}
+.constellation-gpu-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--cyan-dim);
+}
+.constellation-gpu.jarvis .constellation-gpu-bar > span {
+  background: var(--core-color);
+}
+.constellation-gpu-model {
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.constellation-gpu.jarvis .constellation-gpu-model {
+  color: var(--text-main);
+}
+.constellation-machine-sub {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-dim);
+}
+
+@media (max-width: 900px) {
+  .voice-focus-body,
+  .voice-focus-body.feed-closed {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1.2fr) minmax(0, 1fr);
+  }
+  .voice-focus-body.feed-closed {
+    grid-template-rows: 1fr;
+  }
+  .constellation {
+    min-height: 240px;
+  }
+  .constellation-machine {
+    padding: 6px 8px;
+  }
+}

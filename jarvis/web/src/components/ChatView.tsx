@@ -114,6 +114,10 @@ interface ChatViewProps {
   onInspectCodingSession: (sessionId: string) => void;
   onOpenAgentsTab: () => void;
   onOpenStudio?: () => void;
+  /** Telemetry push time, for the voice HUD's machines. */
+  telemetryTs?: number;
+  /** Open Systems → Machines at one machine (from the voice HUD). */
+  onOpenMachine?: (key: string) => void;
   onCloseMobileThreads: () => void;
 }
 
@@ -176,6 +180,8 @@ export function ChatView({
   onInspectCodingSession,
   onOpenAgentsTab,
   onOpenStudio,
+  telemetryTs,
+  onOpenMachine,
   onCloseMobileThreads,
 }: ChatViewProps) {
   const [input, setInput] = useState("");
@@ -1137,6 +1143,8 @@ export function ChatView({
           onInterruptSpeech={onInterruptSpeech}
           onInspectCodingSession={onInspectCodingSession}
           onOpenAgentsTab={onOpenAgentsTab}
+          telemetryTs={telemetryTs}
+          onOpenMachine={onOpenMachine}
         />
       )}
     </div>

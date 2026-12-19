@@ -1,7 +1,7 @@
 import type { CoordinatorTurn } from "../types";
-import { useEffect, useMemo, useRef, type PointerEventHandler } from "react";
-import { Check, Mic, MicOff, Plus, ShieldCheck, ShieldOff, X } from "lucide-react";
-import { buildCoreSwarmNodes, JarvisCore } from "../core/JarvisCore";
+import { useEffect, useMemo, useRef, useState, type PointerEventHandler } from "react";
+import { Check, MessageSquare, Mic, MicOff, PanelRightClose, Plus, ShieldCheck, ShieldOff, X } from "lucide-react";
+import { CoreConstellation } from "./CoreConstellation";
 import { renderSafeMarkdown } from "../utils/markdown";
 import { ActiveAgentsStrip } from "./ActiveAgentsStrip";
 import { ToolHoloCard } from "./ToolCards";
@@ -69,6 +69,10 @@ interface VoiceFocusHudProps {
   onInterruptSpeech: () => void;
   onInspectCodingSession: (sessionId: string) => void;
   onOpenAgentsTab: () => void;
+  /** Telemetry push time, so the machines refresh with it. */
+  telemetryTs?: number;
+  /** Close the HUD and open Systems → Machines at this machine. */
+  onOpenMachine?: (key: string) => void;
 }
 
 export function VoiceFocusHud({
@@ -107,13 +111,13 @@ export function VoiceFocusHud({
   onInterruptSpeech,
   onInspectCodingSession,
   onOpenAgentsTab,
+  telemetryTs,
+  onOpenMachine,
 }: VoiceFocusHudProps) {
+  // The conversation panel starts open; it can be folded away to give the constellation the screen.
+  const [feedOpen, setFeedOpen] = useState(true);
   const feedBottomRef = useRef<HTMLDivElement | null>(null);
   const recentVoiceMessages = useMemo(() => messages.slice(-6), [messages]);
-  const swarmNodes = useMemo(
-    () => buildCoreSwarmNodes(missions, codingSessions, peers, models, codingPermissions),
-    [missions, codingSessions, peers, models, codingPermissions],
-  );
 
   useEffect(() => {
     feedBottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -180,26 +184,29 @@ export function VoiceFocusHud({
         </div>
       </div>
 
-      <div className="voice-focus-body">
+      <div className={`voice-focus-body ${feedOpen ? "feed-open" : "feed-closed"}`}>
         <div className="voice-focus-core-col">
-          <JarvisCore
-            state={coreState}
+          <CoreConstellation
+            coreState={coreState}
             getAudioLevel={getAudioLevel}
             getSpectrum={getSpectrum}
             gpus={gpus}
-            swarmNodes={swarmNodes}
-            size={Math.min(window.innerWidth <= 900 ? 176 : 248, Math.round(window.innerWidth * 0.48))}
-            {...micButtonHandlers}
+            telemetryTs={telemetryTs}
+            missions={missions}
+            sessions={codingSessions}
+            permissions={codingPermissions}
+            models={models}
+            coreHandlers={micButtonHandlers}
+            onOpenMachine={
+              onOpenMachine
+                ? (key) => {
+                    onClose();
+                    onOpenMachine(key);
+                  }
+                : undefined
+            }
           />
-          <div
-            style={{
-              fontFamily: "var(--font-mono)",
-              fontSize: 11,
-              color: "var(--cyan)",
-              letterSpacing: "0.14em",
-              marginTop: 8,
-            }}
-          >
+          <div className="voice-focus-status">
             {statusLine ||
               (coreState === "listening"
                 ? isPtt
@@ -229,7 +236,21 @@ export function VoiceFocusHud({
           />
         </div>
 
-        <div className="voice-feed">
+        {!feedOpen && (
+          <button type="button" className="voice-feed-open btn sm" onClick={() => setFeedOpen(true)} title="Show the conversation">
+            <MessageSquare size={13} /> Conversation
+          </button>
+        )}
+        <div className="voice-feed" hidden={!feedOpen}>
+          <button
+            type="button"
+            className="voice-feed-close btn ghost sm"
+            onClick={() => setFeedOpen(false)}
+            title="Hide the conversation"
+            aria-label="Hide the conversation"
+          >
+            <PanelRightClose size={13} />
+          </button>
           {recentVoiceMessages.length === 0 && !isStreaming && (
             <div style={{ color: "var(--text-dim)", fontSize: 13, margin: "auto", padding: 16 }}>
               Recent exchanges with J.A.R.V.I.S. will appear here.

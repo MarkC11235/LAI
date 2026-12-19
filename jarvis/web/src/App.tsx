@@ -1368,6 +1368,11 @@ export function App() {
               }}
               onOpenAgentsTab={() => switchTab("coding")}
               onOpenStudio={() => switchTab("studio")}
+              telemetryTs={telemetry?.ts}
+              onOpenMachine={(key) => {
+                setSystemsFocus({ key, n: Date.now() });
+                switchTab("systems");
+              }}
               onCloseMobileThreads={() => setMobileThreadsOpen(false)}
             />
             </TabPane>
