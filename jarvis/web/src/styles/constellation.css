@@ -251,6 +251,9 @@
 /* --- Machines: an emblem on the orbit, a plate on its far side -------------- */
 
 .machine-emblem {
+  left: 0;
+  top: 0;
+  will-change: transform;
   --tone: var(--cyan);
   --spin: 30s;
   position: absolute;
@@ -388,6 +391,9 @@
 }
 
 .machine-plate {
+  left: 0;
+  top: 0;
+  will-change: transform;
   position: absolute;
   z-index: 3;
   display: flex;
@@ -462,6 +468,9 @@
 
 /* Label riding his link. */
 .constellation-jarvis-label {
+  left: 0;
+  top: 0;
+  will-change: transform;
   position: absolute;
   transform: translate(-50%, -50%);
   z-index: 2;

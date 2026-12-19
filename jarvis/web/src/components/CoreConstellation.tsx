@@ -91,7 +91,15 @@ function anglesFor(n: number, spin: number): number[] {
  */
 function hangFrom(u: Pt): string {
   const m = Math.max(Math.abs(u.x), Math.abs(u.y)) || 1;
-  return `translate(${f(-50 + (50 * u.x) / m)}%, ${f(-50 + (50 * u.y) / m)}%)`;
+  return `translate(${(-50 + (50 * u.x) / m).toFixed(2)}%, ${(-50 + (50 * u.y) / m).toFixed(2)}%)`;
+}
+
+/**
+ * Position by transform rather than left/top: moving every frame, that stays on
+ * the compositor and keeps subpixel positions, so the motion is smooth.
+ */
+function at(x: number, y: number): string {
+  return `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`;
 }
 
 /** The orbit angle in degrees, advancing slowly; frozen when hidden or when motion is reduced. */
@@ -101,17 +109,13 @@ function useOrbit(paused: boolean): number {
     if (paused) return;
     let raf = 0;
     let last = performance.now();
-    let acc = 0;
     const step = (now: number) => {
       raf = requestAnimationFrame(step);
       const dt = Math.min(0.2, (now - last) / 1000);
       last = now;
       if (document.hidden) return;
-      acc += dt;
-      // About 20 updates a second is smooth at this speed and keeps re-renders cheap.
-      if (acc < 0.05) return;
-      setSpin((v) => (v + (360 * acc) / ORBIT_SECONDS) % 360);
-      acc = 0;
+      // Every frame: at this speed anything less shows as stepping.
+      setSpin((v) => (v + (360 * dt) / ORBIT_SECONDS) % 360);
     };
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
@@ -439,7 +443,7 @@ export function CoreConstellation({
           <div
             key={`label:${node.id}`}
             className="constellation-jarvis-label"
-            style={{ left: pt.x + n.x * gap, top: pt.y + n.y * gap, transform }}
+            style={{ transform: `${at(pt.x + n.x * gap, pt.y + n.y * gap)} ${transform}` }}
           >
             <div className="constellation-jarvis-label-main">
               J.A.R.V.I.S. · {shortModel(jarvisModel)}
@@ -473,7 +477,7 @@ export function CoreConstellation({
             <button
               type="button"
               className={`machine-emblem state-${state} ${jarvisCard ? "jarvis" : ""}`}
-              style={{ left: p.x, top: p.y, width: r * 2, height: r * 2 }}
+              style={{ width: r * 2, height: r * 2, transform: `${at(p.x, p.y)} translate(-50%, -50%)` }}
               onClick={open}
               title={`${node.label} · ${node.role}\n${mem ? `${Math.round(mem)} GB RAM + VRAM\n` : ""}Open in Systems`}
               aria-label={`${node.label}: open in Systems`}
@@ -484,7 +488,7 @@ export function CoreConstellation({
               className={`machine-plate ${node.up ? "" : "offline"} ${jarvisCard ? "jarvis" : ""} ${
                 u.x < -0.4 ? "align-end" : u.x > 0.4 ? "" : "align-center"
               }`}
-              style={{ left: plateAt.x, top: plateAt.y, width: plateW, transform: plateTransform }}
+              style={{ width: plateW, transform: `${at(plateAt.x, plateAt.y)} ${plateTransform}` }}
               onClick={open}
             >
               <div className="machine-plate-head">
