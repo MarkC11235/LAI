@@ -16,10 +16,14 @@ them to jobs that take load off the desktop instead.
       1,130 MiB VRAM, so `CUDA0` is now 4.45 in `hosts/mark-Victus.py`.
 - [x] (2026-12-19, code only) Victus voice-only: Chatterbox fp16 + Whisper large-v3-turbo on its GPU;
       Victus out of `Settings.peers`; `voice_peers` is a name → URL map.
-- [ ] Copy `jarvis_ref.wav` to Victus, rerun `host-setup/18-voice-node.sh`, run `voice-compare.sh`;
-      record VRAM + timings, listen to `~/voice-ab/`, pick the HUD voice.
+- [x] (2026-12-19) Voice stack live on Victus: Chatterbox fp16 on CUDA, Whisper turbo 0.61 s over
+      the tailnet vs 1.85 s desktop CPU; 4.2 / 6.1 GB VRAM (docs/findings.md).
+- [ ] Listen to `~/voice-ab/` and pick the HUD voice (Settings → Voice).
+- [ ] Chatterbox on the GPU is only ~15% faster than q4 on the CPU: try ONNX Runtime IOBinding to keep
+      the KV cache on the GPU between tokens.
 - [ ] Stop llama-swap on Victus; restart `lai-jarvis`; `lai gen && lai restart`; confirm `node: victus`.
-- [ ] Voice-node health in `lai stack status` / Architecture map.
+- [x] (2026-12-19) Voice node in the HUD (title bar, Machines, Architecture map).
+- [ ] Voice-node health in `lai stack status`.
 - [ ] Phase 3: design spike for running review checks on Victus (sandboxing, round-trip cost);
       only if Phase 0 shows checks compete with the swarm.
 - [ ] Phase 4: per-target scheduling mode (off / overflow); decide what happens to automatic tasks

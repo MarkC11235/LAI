@@ -760,6 +760,40 @@ Docker 29.1.3 (Ubuntu package), NVIDIA Container Toolkit 1.20.3, RTX 4050 Laptop
   Tailscale Serve's own tailnet listener as an exposed port and stopped the stack (fixed:
   the check now asks `docker port`).
 
+### Voice-only Victus: Chatterbox fp16 + Whisper turbo on the GPU (2026-12-19)
+
+Chatterbox Turbo ONNX on `onnxruntime-gpu[cuda,cudnn]` (`/health`: `onnxruntime-cuda`, LM and
+decoder fp16, speech encoder fp32 on the CPU), Speaches with `deepdml/faster-whisper-large-v3-turbo-ct2`
+(`int8_float16`) + Kokoro. Needed two fixes first: graph and `_data` files co-located for newer
+ONNX Runtime ("External data path escapes model directory"), and the Whisper install moved ahead of
+the Chatterbox wait.
+
+- **VRAM, whole stack loaded:** 4,193 / 6,141 MiB on the card. Speaches (turbo + Kokoro)
+  2,214 MiB, Chatterbox fp16 1,954 MiB. About 1.9 GB free; still no room for Qwen4 (4.4 GB est.).
+- **Round trip on Victus:** Chatterbox said "All systems are online, sir. Shall I begin the
+  review?" in 1.75 s (warm, `quality=ok`); turbo transcribed it exactly in 0.39 s.
+- `voice-compare.sh` from the main box (warm; Victus times include tailnet HTTPS):
+
+  | | Line 1 (65 ch) | Line 2 (104 ch) | Line 3 (91 ch) |
+  |---|---:|---:|---:|
+  | Piper, desktop CPU | 0.67 s | 0.87 s | 0.76 s |
+  | Chatterbox q4, desktop CPU | 0.79 s | 2.70 s | 2.13 s |
+  | Chatterbox fp16, Victus GPU | 0.78 s | 2.29 s | 1.82 s |
+  | Kokoro, Victus GPU | 0.20 s | 0.41 s | 0.27 s |
+
+  | STT, same ~8 s clip | Median of 3 |
+  |---|---:|
+  | distil-medium.en, desktop CPU | 1.85 s |
+  | large-v3-turbo, Victus GPU | 0.61 s (0.50 / 0.61 / 0.61) |
+
+- Chatterbox on the GPU is only ~15% faster than q4 on the CPU: fp16 buys quality, not speed.
+  The generation loop copies the KV cache between host and GPU through numpy on every token
+  (no ONNX Runtime IOBinding), which likely dominates. Untested.
+- Turbo over the tailnet is ~0.2 s slower than distil-medium was on Victus (0.61 vs 0.40 s), and
+  3× faster than the desktop CPU. Its transcript had the punctuation and casing right where
+  distil-medium did not ("swarm has finished its review, and").
+- Which voice sounds better is a listening call: the clips are in `~/voice-ab/` on the main box.
+
 ---
 
 ## Methodology lessons
