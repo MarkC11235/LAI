@@ -60,6 +60,7 @@ READ_ONLY_TOOLS: frozenset[str] = frozenset({
     "check_media_job",
     "list_media_jobs",
     "get_system_status",
+    "get_diagnostics",
     "propose_plan",
     "list_memories",
     "save_memory",
@@ -470,6 +471,8 @@ class ToolRuntime:
                 return media_tools.list_media_jobs(self.media, arguments)
             if name == "get_system_status":
                 return await asyncio.to_thread(self._tool_system_status, thread_id)
+            if name == "get_diagnostics":
+                return await asyncio.to_thread(self._tool_diagnostics, arguments)
             if name == "list_missions":
                 return self._tool_list_missions(arguments)
             if name == "load_model":
@@ -584,6 +587,37 @@ class ToolRuntime:
                 "hidden": bool(m.get("hidden_at")),
             })
         return {"ok": True, "count": len(missions), "missions": missions}
+
+    def _tool_diagnostics(self, args: dict[str, Any]) -> dict[str, Any]:
+        from types import SimpleNamespace
+
+        from lai import diag, paths, registry
+        from lai.host import Host
+        from lai.proxy import Proxy
+
+        since = str(args.get("since") or "2h")
+        since_s = diag.parse_since(since)
+        reg = registry.load(paths.registry_file())
+        diag_app = SimpleNamespace(
+            registry=reg,
+            host=Host(paths.gen_dir() / "llama-env.sh"),
+            proxy=Proxy(self.config.swap_base_url),
+            gen_dir=paths.gen_dir(),
+        )
+        bundle = diag.collect_bundle(
+            diag_app,
+            since_s=since_s,
+            limit=50,
+            target=str(args.get("target") or "") or None,
+            failures_only=bool(args.get("failures_only")),
+        )
+        return {
+            "generated_at": bundle["generated_at"],
+            "hints": bundle["hints"],
+            "memory_mib": bundle["memory_mib"],
+            "registry": bundle["registry"],
+            "markdown": diag.format_markdown(bundle),
+        }
 
     async def _tool_load_model(self, args: dict[str, Any]) -> dict[str, Any]:
         model_id = str(args["model_id"])

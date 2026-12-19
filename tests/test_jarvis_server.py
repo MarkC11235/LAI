@@ -116,6 +116,8 @@ def test_fastapi_auth_and_settings_endpoints(tmp_path: Path, monkeypatch):
 
     assert client.get("/api/health").status_code == 200
     assert client.get("/api/health?registry=true").json()["registry_ok"] is True
+    assert client.get("/api/diagnostics").status_code == 401
+    assert client.get("/api/diagnostics/markdown").status_code == 401
 
     def broken_registry():
         raise TypeError("unexpected keyword xe_root")

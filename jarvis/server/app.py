@@ -37,7 +37,7 @@ from jarvis.server.turn_status import LiveTurn
 from jarvis.server.voice import analyze_transcript, build_routing, synthesize_routed, transcribe_with_failover
 from jarvis.server.watcher import CodingSessionWatcher
 from jarvis.server.worktrees import WorktreeError
-from lai import paths, registry, stack
+from lai import diag, host, paths, registry, stack
 from lai.proxy import Proxy
 
 AUTH_COOKIE = "jarvis_token"
@@ -512,14 +512,33 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         proxy = Proxy(cfg.swap_base_url)
         _, reg_models = telemetry.load_registry_models()
         entry = next((m for m in reg_models if m["id"] == model_id), None)
+        started = time.monotonic()
         if entry and entry.get("engine") == "sd.cpp":
             resp = await asyncio.to_thread(proxy.upstream, model_id, "/", timeout=600)
         else:
             resp = await asyncio.to_thread(
                 proxy.chat, model_id, [{"role": "user", "content": "hi"}], max_tokens=1, timeout=600,
             )
+        elapsed = time.monotonic() - started
         if not resp.ok:
-            raise HTTPException(status_code=502, detail=f"HTTP {resp.status}: {resp.text[:300]}")
+            detail = f"HTTP {resp.status}: {resp.text[:300]}"
+            diag.record_event(
+                "model_load_fail",
+                model_id,
+                ok=False,
+                duration_s=elapsed,
+                summary=detail,
+                memory_mib=host.memory_snapshot(),
+            )
+            raise HTTPException(status_code=502, detail=detail)
+        diag.record_event(
+            "model_load_ok",
+            model_id,
+            ok=True,
+            duration_s=elapsed,
+            summary="loaded",
+            memory_mib=host.memory_snapshot(),
+        )
         snap = await asyncio.to_thread(telemetry.snapshot, include_services=True)
         hub.publish("telemetry", snap)
         return {"ok": True, "model_id": model_id}
@@ -531,7 +550,10 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         proxy = Proxy(proxy_url)
         resp = await asyncio.to_thread(proxy.unload, proxy_mid)
         if resp.status not in (200, 204):
-            raise HTTPException(status_code=502, detail=f"HTTP {resp.status}: {resp.text[:300]}")
+            detail = f"HTTP {resp.status}: {resp.text[:300]}"
+            diag.record_event("model_unload", model_id or "all", ok=False, summary=detail)
+            raise HTTPException(status_code=502, detail=detail)
+        diag.record_event("model_unload", model_id or "all", ok=True, summary="unloaded")
         snap = await asyncio.to_thread(telemetry.snapshot, include_services=True)
         hub.publish("telemetry", snap)
         return {"ok": True, "unloaded": model_id or "all"}
@@ -569,6 +591,45 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         return await asyncio.to_thread(
             collect_swap_activity, cfg.swap_base_url, db, limit=bounded, model_filter=model,
         )
+
+    def _collect_diagnostics(
+        since: str = "2h", limit: int = 50, failures: bool = False, target: str | None = None,
+    ) -> dict[str, Any]:
+        from types import SimpleNamespace
+
+        from lai.host import Host
+
+        try:
+            since_s = diag.parse_since(since) if since else None
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        reg = registry.load(paths.registry_file())
+        diag_app = SimpleNamespace(
+            registry=reg,
+            host=Host(paths.gen_dir() / "llama-env.sh"),
+            proxy=Proxy(cfg.swap_base_url),
+            gen_dir=paths.gen_dir(),
+        )
+        return diag.collect_bundle(
+            diag_app,
+            since_s=since_s,
+            limit=max(1, min(limit, 200)),
+            target=target or None,
+            failures_only=failures,
+        )
+
+    @app.get("/api/diagnostics")
+    async def get_diagnostics(
+        since: str = "2h", limit: int = 50, failures: bool = False, target: str | None = None,
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(_collect_diagnostics, since, limit, failures, target)
+
+    @app.get("/api/diagnostics/markdown")
+    async def get_diagnostics_markdown(
+        since: str = "2h", limit: int = 50, failures: bool = False, target: str | None = None,
+    ) -> dict[str, Any]:
+        bundle = await asyncio.to_thread(_collect_diagnostics, since, limit, failures, target)
+        return {"generated_at": bundle["generated_at"], "markdown": diag.format_markdown(bundle)}
 
     @app.get("/api/logs/stream")
     async def stream_logs(request: Request) -> StreamingResponse:
@@ -634,7 +695,11 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             )
             if proc.returncode != 0:
                 msg = proc.stderr.strip() or f"systemctl {action} failed"
+                diag.record_event(
+                    "service_action", name, ok=False, summary=f"{action}: {msg}", log_tail=proc.stderr,
+                )
                 raise HTTPException(status_code=500, detail=msg)
+            diag.record_event("service_action", name, ok=True, summary=action)
             await _push_refresh()
             return {"ok": True, "service": name, "action": action}
 

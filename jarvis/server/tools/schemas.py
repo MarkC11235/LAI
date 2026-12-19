@@ -988,6 +988,35 @@ BUILTIN_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "get_diagnostics",
+            "description": (
+                "Collect a read-only diagnostic bundle (services, RAM/VRAM by PCI address, "
+                "registry drift and `lai check` findings, llama-swap log tail, journalctl tails "
+                "for down units, recent failure events, and likely causes/fixes). Call this when "
+                "a model won't load or services are disconnected."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "since": {
+                        "type": "string",
+                        "description": "Event window, e.g. '30m', '2h', '1d' (default: '2h').",
+                    },
+                    "failures_only": {
+                        "type": "boolean",
+                        "description": "Return only failed events in the timeline.",
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "Optional model ID or service name filter.",
+                    },
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "load_model",
             "description": "Pre-load a model by routing key into llama-swap.",
             "parameters": {
