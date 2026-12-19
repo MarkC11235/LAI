@@ -12,7 +12,8 @@ interface TitleBarProps {
   onOpenPalette: () => void;
   onOpenSettings: () => void;
   onOpenVoiceFocus: () => void;
-  onOpenSystems: () => void;
+  /** Open Systems → Machines at one machine ("local" or a peer key). */
+  onOpenMachine: (key: string) => void;
 }
 
 interface MachineDot {
@@ -69,7 +70,7 @@ export function TitleBar({
   onOpenPalette,
   onOpenSettings,
   onOpenVoiceFocus,
-  onOpenSystems,
+  onOpenMachine,
 }: TitleBarProps) {
   const status = statusLine || STATE_LABEL[coreState];
   const dots = machineDots(telemetry);
@@ -105,14 +106,20 @@ export function TitleBar({
       <div className="hud-drag-spacer" />
 
       {dots.length > 0 && (
-        <button type="button" className="title-machines" onClick={onOpenSystems} title="Open Systems">
+        <div className="title-machines">
           {dots.map((d) => (
-            <span key={d.key} className="title-machine" title={`${d.label}\n${d.detail}`}>
+            <button
+              type="button"
+              key={d.key}
+              className="title-machine"
+              title={`${d.label}\n${d.detail}`}
+              onClick={() => onOpenMachine(d.key)}
+            >
               <span className={`title-machine-dot ${d.state}`} />
               <span className="title-machine-label desktop-only">{d.label}</span>
-            </span>
+            </button>
           ))}
-        </button>
+        </div>
       )}
 
       <div className="hud-drag-spacer" />

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { ExternalLink, Network, Play, RefreshCw, RotateCw, Settings2, Square } from "lucide-react";
 import { openSettings } from "../utils/openSettings";
 import { api } from "../api";
@@ -14,6 +14,7 @@ import type {
   TopologyTraffic,
 } from "../types";
 import { type AgentBadge, agentsByNode, BADGE_STATE_LABEL } from "../utils/topologyAgents";
+import { useTopology, useTopologyTraffic } from "../hooks/useTopology";
 
 /** Live map of the LAI stack: clients → frontends → core services → cluster nodes. */
 
@@ -48,8 +49,6 @@ const SVC_H = 50;
 const SVC_GAP = 12;
 const NODE_GAP = 14;
 const CARD_ROW = 30;
-const REFRESH_MIN_MS = 4000;
-const TRAFFIC_POLL_MS = 2000;
 
 function clip(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
@@ -173,67 +172,15 @@ export function ArchitectureMap({
   onInspectSession,
   onNotify,
 }: ArchitectureMapProps) {
-  const [topo, setTopo] = useState<Topology | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { topo, error, reload: load } = useTopology(telemetry?.ts);
+  const traffic = useTopologyTraffic();
   const [selected, setSelected] = useState<string | null>(null);
   const [hovered, setHovered] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [traffic, setTraffic] = useState<TopologyTraffic | null>(null);
-  const lastFetch = useRef(0);
   const agents = useMemo(
     () => (topo ? agentsByNode(topo, missions, sessions, permissions, models) : NO_AGENT_MAP),
     [topo, missions, sessions, permissions, models],
   );
-  const inFlight = useRef(false);
-
-  const load = useCallback(async (force = false) => {
-    const now = Date.now();
-    if (inFlight.current || (!force && now - lastFetch.current < REFRESH_MIN_MS)) return;
-    inFlight.current = true;
-    lastFetch.current = now;
-    try {
-      setTopo(await api.getTopology());
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      inFlight.current = false;
-    }
-  }, []);
-
-  // Refresh when a telemetry push arrives, and on a slow timer as a fallback.
-  useEffect(() => {
-    void load(false);
-  }, [load, telemetry?.ts]);
-  // Live traffic: poll only while this map is mounted and the page is visible.
-  useEffect(() => {
-    let stopped = false;
-    let busy = false;
-    const poll = async () => {
-      if (busy || document.visibilityState !== "visible") return;
-      busy = true;
-      try {
-        const t = await api.getTopologyTraffic();
-        if (!stopped) setTraffic(t);
-      } catch {
-        if (!stopped) setTraffic(null);
-      } finally {
-        busy = false;
-      }
-    };
-    void poll();
-    const t = window.setInterval(() => void poll(), TRAFFIC_POLL_MS);
-    return () => {
-      stopped = true;
-      clearInterval(t);
-    };
-  }, []);
-  useEffect(() => {
-    void load(true);
-    const t = window.setInterval(() => void load(false), 15000);
-    return () => clearInterval(t);
-  }, [load]);
-
 
   const control = async (svc: TopologyService, action: "start" | "stop" | "restart") => {
     if (action !== "start" && !window.confirm(`${action === "stop" ? "Stop" : "Restart"} ${svc.label}?`)) return;

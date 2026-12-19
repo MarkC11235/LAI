@@ -128,29 +128,30 @@
 .title-machines {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 2px;
   flex-shrink: 1;
   min-width: 0;
-  padding: 4px 10px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: none;
-  color: var(--text-muted);
-  cursor: pointer;
   -webkit-app-region: no-drag;
-  transition: border-color 0.15s, background 0.15s;
-}
-.title-machines:hover {
-  border-color: var(--border-subtle);
-  background: rgba(56, 232, 255, 0.04);
 }
 .title-machine {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: none;
+  color: var(--text-muted);
   font-family: var(--font-mono);
   font-size: 10.5px;
   white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.title-machine:hover {
+  border-color: var(--border-subtle);
+  background: rgba(56, 232, 255, 0.05);
+  color: var(--text-main);
 }
 .title-machine-dot {
   width: 7px;
@@ -166,15 +167,6 @@
 .title-machine-dot.down {
   background: var(--crimson);
   box-shadow: 0 0 6px var(--crimson);
-}
-
-/* --- Systems → Machines --------------------------------------------------- */
-
-.hardware-panel {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-  gap: 12px;
-  align-items: start;
 }
 
 /* --- Composer context meter ----------------------------------------------- */
@@ -220,12 +212,8 @@
 }
 
 @media (max-width: 900px) {
-  .title-machines {
-    gap: 6px;
-    padding: 4px 6px;
-  }
-  .hardware-panel {
-    grid-template-columns: 1fr;
+  .title-machine {
+    padding: 6px;
   }
   .context-meter-bar {
     width: 36px;

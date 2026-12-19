@@ -22,6 +22,7 @@ import type { CoordinatorTurn, LiveTurnSnapshot } from "./types";
 import { StudioView } from "./components/StudioView";
 import { SwapSystemsView } from "./components/SwapSystemsView";
 import { TitleBar } from "./components/TitleBar";
+import type { MachineFocus } from "./components/MachinesView";
 import { TodoView } from "./components/TodoView";
 import { useToast } from "./hooks/useToast";
 import type {
@@ -78,6 +79,8 @@ export function App() {
 
   // Navigation & chrome
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("jarvis");
+  // Which machine Systems → Machines should scroll to (title-bar dots).
+  const [systemsFocus, setSystemsFocus] = useState<MachineFocus | null>(null);
   const [threadsOpen, setThreadsOpen] = useState(true);
   const [mobileThreadsOpen, setMobileThreadsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -1235,7 +1238,10 @@ export function App() {
         onOpenPalette={() => setPaletteOpen(true)}
         onOpenSettings={() => openSettings()}
         onOpenVoiceFocus={toggleVoiceHud}
-        onOpenSystems={() => switchTab("systems")}
+        onOpenMachine={(key) => {
+          setSystemsFocus({ key, n: Date.now() });
+          switchTab("systems");
+        }}
       />
 
       {/* HUD body: workspace nav + stage */}
@@ -1442,6 +1448,7 @@ export function App() {
                 setFocusedCodingSessionId(sid);
                 switchTab("coding");
               }}
+              focusMachine={systemsFocus}
             />
           )}
           </ErrorBoundary>

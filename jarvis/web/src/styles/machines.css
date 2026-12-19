@@ -1,0 +1,406 @@
+/* --- Systems → Machines --------------------------------------------------- */
+
+.machines-view {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.machines-summary {
+  display: flex;
+  align-items: stretch;
+  gap: 1px;
+  background: var(--border-subtle);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.machines-stat {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 9px 14px;
+  background: var(--bg-panel-solid);
+}
+.machines-stat-label {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.machines-stat-value {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.machines-stat-value.ok {
+  color: var(--emerald);
+}
+.machines-stat-value.warn {
+  color: var(--amber);
+}
+.machines-stat-value.bad {
+  color: var(--crimson);
+}
+.machines-summary-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  background: var(--bg-panel-solid);
+}
+
+.machines-error {
+  color: var(--crimson);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.machines-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+
+.machine-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 14px 16px;
+  background: linear-gradient(180deg, rgba(13, 27, 42, 0.92), rgba(8, 18, 28, 0.92));
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  transition: border-color 0.3s, box-shadow 0.3s, opacity 0.3s;
+}
+.machine-card.offline {
+  opacity: 0.55;
+}
+.machine-card.flash {
+  border-color: var(--border-bright);
+  box-shadow: 0 0 0 1px var(--border-bright), 0 0 24px rgba(56, 232, 255, 0.18);
+}
+.machine-card.skeleton {
+  min-height: 240px;
+  background: linear-gradient(90deg, rgba(13, 27, 42, 0.6) 0%, rgba(26, 48, 68, 0.6) 50%, rgba(13, 27, 42, 0.6) 100%);
+  background-size: 200% 100%;
+  animation: machine-shimmer 1.4s ease-in-out infinite;
+}
+@keyframes machine-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+
+.machine-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.machine-head .title-machine-dot {
+  width: 9px;
+  height: 9px;
+}
+.machine-title {
+  flex: 1;
+  min-width: 0;
+}
+.machine-name {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.machine-sub {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-dim);
+}
+.machine-empty {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.machine-resources {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 16px;
+}
+.machine-meter {
+  min-width: 0;
+}
+.machine-meter-top {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  font-size: 11px;
+}
+.machine-meter-label {
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.machine-meter-value {
+  font-family: var(--font-mono);
+  color: var(--text-main);
+  white-space: nowrap;
+}
+.machine-meter-sub {
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.machine-bar {
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(56, 232, 255, 0.1);
+  overflow: hidden;
+}
+.machine-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--cyan-dim), var(--cyan));
+  transition: width 0.6s ease;
+}
+.machine-bar.mid > span {
+  background: var(--amber);
+}
+.machine-bar.high > span {
+  background: var(--crimson);
+}
+.machine-bar.live > span {
+  background: linear-gradient(90deg, var(--amber), #ffd27a, var(--amber));
+  background-size: 200% 100%;
+  animation: machine-shimmer 1.2s linear infinite;
+}
+
+.machine-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.machine-section-label {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+
+.machine-gpu {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(2, 6, 11, 0.55);
+  border: 1px solid rgba(56, 232, 255, 0.08);
+  transition: border-color 0.3s;
+}
+.machine-gpu.generating {
+  border-color: rgba(245, 166, 35, 0.4);
+}
+.machine-gpu-top,
+.machine-gpu-bottom,
+.machine-extra {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.machine-gpu-top .pill {
+  font-size: 9px;
+  padding: 1px 6px;
+}
+.machine-gpu-id {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--cyan);
+}
+.machine-gpu-vram {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.machine-gpu-model {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.machine-gpu-model.idle {
+  color: var(--text-dim);
+}
+.machine-gpu-sensors {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.machine-gpu-bottom .btn,
+.machine-extra .btn {
+  padding: 2px 8px;
+  font-size: 10px;
+}
+
+.machine-now {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.machine-live {
+  color: var(--amber);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.machine-live::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 8px var(--amber);
+  animation: title-core-breathe 1.1s ease-in-out infinite;
+}
+.machine-quiet {
+  color: var(--text-dim);
+}
+
+.machine-agents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.machine-agent {
+  --agent: var(--cyan);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--agent) 35%, transparent);
+  background: color-mix(in srgb, var(--agent) 8%, transparent);
+  color: var(--text-main);
+  font-size: 11px;
+  cursor: pointer;
+}
+.machine-agent:disabled {
+  cursor: default;
+}
+.machine-agent:not(:disabled):hover {
+  border-color: var(--agent);
+}
+.machine-agent svg {
+  color: var(--agent);
+  flex-shrink: 0;
+}
+.machine-agent.question,
+.machine-agent.review {
+  --agent: var(--amber);
+}
+.machine-agent.approval {
+  --agent: var(--crimson);
+}
+.machine-agent-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.machine-agent-state {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--agent);
+}
+
+.machine-sensors summary {
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  margin-bottom: 6px;
+}
+.machine-sensors summary:hover {
+  color: var(--text-muted);
+}
+
+.machine-services {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(56, 232, 255, 0.08);
+}
+.machine-service {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+.machine-service .hud-dot {
+  width: 6px;
+  height: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .machine-card.skeleton,
+  .machine-bar.live > span,
+  .machine-live::before {
+    animation: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .machines-summary {
+    flex-wrap: wrap;
+  }
+  .machines-stat {
+    flex: 1 1 45%;
+  }
+  .machines-summary-actions {
+    flex: 1 1 100%;
+    padding: 8px 12px;
+    justify-content: flex-end;
+  }
+  .machines-grid {
+    grid-template-columns: 1fr;
+  }
+  .machine-resources {
+    grid-template-columns: 1fr;
+  }
+}

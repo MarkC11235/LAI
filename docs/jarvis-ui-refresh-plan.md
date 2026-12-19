@@ -1,6 +1,6 @@
 # J.A.R.V.I.S. UI refresh plan
 
-Status: Phase 1 done (2026-12-19); Phases 2–4 planned. Frontend only (`jarvis/web/`), on the
+Status: Phases 1–2 done (2026-12-19); Phases 3–4 planned. Frontend only (`jarvis/web/`), on the
 `jarvis-web` worktree branch. No backend or API changes: every view below is
 built from endpoints that exist today.
 
@@ -45,8 +45,6 @@ Move each part of the rail somewhere else, then delete `TelemetryRail`:
   (7 buttons → 6).
 - Pages get the reclaimed width: chat column, Agents list + detail, Systems grid.
 
-Done: until Phase 2, Systems → Machines shows the rail's old hardware cards
-(`HardwarePanel`) in a grid.
 
 Recommendation: the small title-bar core, not a corner overlay. A floating
 corner core would need every page to leave room for it, and the title bar
@@ -72,8 +70,12 @@ Machines: one card per machine, from `/api/topology` nodes merged with
 Models & runs keeps the per-model table, run history and log stream, with a
 machine filter added. The Map is unchanged.
 
-To check while building: that `target` values match topology node ids/keys.
-If they don't, map them in `utils/targets.ts`.
+Done. Agents are placed with `agentsByNode` (`utils/topologyAgents.ts`), the
+same matching the map uses; topology and traffic polling are shared in
+`hooks/useTopology.ts`. The title-bar dots open Machines at that machine. The
+stats section's "Live GPU slots" card was removed (its Unload and Refresh live
+on the machine cards), and its run-stats poll now runs only while that section
+is open.
 
 ## Phase 3: an Agents tab that says what is happening
 

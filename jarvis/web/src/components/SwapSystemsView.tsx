@@ -1,20 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
-  Cpu,
   Network,
   Pause,
   Play,
   Power,
-  RefreshCw,
   Server,
   Settings2,
   Terminal,
-  Trash2,
 } from "lucide-react";
 import { openSettings } from "../utils/openSettings";
 import { ArchitectureMap } from "./ArchitectureMap";
-import { HardwarePanel } from "./HardwarePanel";
+import { type MachineFocus, MachinesView } from "./MachinesView";
 import { api, openEventStream } from "../api";
 import { isTextModel, modelTargetId, resolveEffectiveTargetModels } from "../utils/targets";
 import type {
@@ -54,6 +51,12 @@ interface SwapSystemsViewProps {
   codingSessions?: CodingSessionSummary[];
   codingPermissions?: CodingPermission[];
   onInspectSession?: (sessionId: string) => void;
+  /** Open Machines scrolled to this machine (from the title-bar dots). */
+  focusMachine?: MachineFocus | null;
+}
+
+function machineOfModel(m: RegistryModel): string {
+  return m.peer ? m.peer.toLowerCase() : "local";
 }
 
 function fmtNum(n: number): string {
@@ -80,12 +83,13 @@ export function SwapSystemsView({
   codingSessions = [],
   codingPermissions = [],
   onInspectSession,
+  focusMachine = null,
 }: SwapSystemsViewProps) {
   const [activity, setActivity] = useState<SwapActivityResponse | null>(null);
   const [modelFilter, setModelFilter] = useState<string>("");
+  const [machineFilter, setMachineFilter] = useState<string>("");
   const [busyModels, setBusyModels] = useState<Record<string, boolean>>({});
   const [busyServices, setBusyServices] = useState<Record<string, boolean>>({});
-  const [refreshing, setRefreshing] = useState(false);
   // A new key, so everyone lands on Machines once after it became the default.
   const [section, setSection] = useState<SystemsSection>(() => {
     const saved = localStorage.getItem("jarvis.systems.view");
@@ -94,6 +98,10 @@ export function SwapSystemsView({
   useEffect(() => {
     localStorage.setItem("jarvis.systems.view", section);
   }, [section]);
+  useEffect(() => {
+    // Only a fresh request: this view remounts on every visit to the tab.
+    if (focusMachine && Date.now() - focusMachine.n < 3000) setSection("machines");
+  }, [focusMachine]);
 
   // Full-width live log console (collapsed by default so Systems doesn't consume
   // an extra permanent SSE connection until the user clicks "Stream Logs")
@@ -107,31 +115,27 @@ export function SwapSystemsView({
   logPausedRef.current = logPaused;
 
   const refresh = useCallback(
-    async (manual = false) => {
+    async (_manual = false) => {
       if (refreshInFlightRef.current) return;
       refreshInFlightRef.current = true;
-      if (manual) setRefreshing(true);
       try {
-        const data = await api.getSwapActivity(250, modelFilter || undefined);
-        setActivity(data);
-        if (manual) onNotify("Systems telemetry refreshed", "ok");
-      } catch (err) {
-        if (manual) {
-          onNotify(`Refresh failed: ${err instanceof Error ? err.message : String(err)}`, "error");
-        }
+        setActivity(await api.getSwapActivity(250, modelFilter || undefined));
+      } catch {
+        /* transient: the next poll retries */
       } finally {
         refreshInFlightRef.current = false;
-        if (manual) setRefreshing(false);
       }
     },
-    [modelFilter, onNotify],
+    [modelFilter],
   );
 
+  // Run stats are only shown in the "Models & runs" section.
   useEffect(() => {
+    if (section !== "stats") return;
     void refresh(false);
     const timer = window.setInterval(() => void refresh(false), 6000);
     return () => clearInterval(timer);
-  }, [refresh]);
+  }, [refresh, section]);
 
   useEffect(() => {
     if (!logsExpanded) return;
@@ -226,6 +230,16 @@ export function SwapSystemsView({
   };
 
   const summary = activity?.summary;
+  // Which machine served a run: a peer model's peer key, else this host.
+  const machineOptions = [
+    { key: "local", label: "This host" },
+    ...(telemetry?.peers ?? []).map((p) => ({ key: p.key.toLowerCase(), label: p.label || p.id })),
+  ];
+  const visibleRuns = (activity?.runs ?? []).filter((r) => {
+    if (!machineFilter) return true;
+    const m = modelById.get(r.model_id);
+    return m ? machineOfModel(m) === machineFilter : machineFilter === "local";
+  });
 
   return (
     <div className="systems-view">
@@ -259,7 +273,18 @@ export function SwapSystemsView({
         </button>
       </div>
 
-      {section === "machines" && <HardwarePanel telemetry={telemetry} onNotify={onNotify} />}
+      {section === "machines" && (
+        <MachinesView
+          telemetry={telemetry}
+          missions={missions}
+          sessions={codingSessions}
+          permissions={codingPermissions}
+          models={models}
+          focus={focusMachine}
+          onInspectSession={onInspectSession}
+          onNotify={onNotify}
+        />
+      )}
 
       {section === "map" && (
         <ArchitectureMap
@@ -317,116 +342,6 @@ export function SwapSystemsView({
           <span className="kpi-sub">
             {loaded.size > 0 ? `${loaded.size} model(s) resident` : "All slots idle"}
           </span>
-        </div>
-      </div>
-
-      {/* Live Dual-GPU Active Slots */}
-      <div className="hud-card">
-        <div className="hud-label">
-          <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-            <Cpu size={13} /> LIVE GPU SLOTS &amp; ROLE ASSIGNMENT
-          </span>
-          <div style={{ display: "flex", gap: 6 }}>
-            <button type="button" className="btn ghost sm" onClick={() => void refresh(true)} disabled={refreshing}>
-              <RefreshCw size={12} /> {refreshing ? "Refreshing..." : "Refresh"}
-            </button>
-            {loaded.size > 0 && (
-              <button
-                type="button"
-                className="btn danger sm"
-                onClick={() => void handleUnload()}
-                disabled={Boolean(busyModels.__all__)}
-              >
-                <Trash2 size={12} /> {busyModels.__all__ ? "Unloading..." : "Unload All"}
-              </button>
-            )}
-          </div>
-        </div>
-        <div className="systems-gpu-row">
-          {(telemetry?.gpus ?? []).map((g) => {
-            const pct = Math.min(100, Math.round((g.vram_used_est_gb / Math.max(1, g.capacity_gb)) * 100));
-            return (
-              <div className="gpu-box" key={g.id} style={{ flex: 1 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <span style={{ fontFamily: "var(--font-mono)", fontWeight: 700, color: g.id === "SYCL0" ? "var(--cyan)" : "var(--amber)" }}>
-                    {g.id} · {g.id === "SYCL0" ? "J.A.R.V.I.S. SLOT" : "CODING AGENT SLOT"}
-                  </span>
-                  <span style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>
-                    {g.vram_used_est_gb.toFixed(0)}/{g.capacity_gb.toFixed(0)} GB ({pct}%)
-                  </span>
-                </div>
-                <div className="gpu-bar">
-                  <div className="gpu-bar-fill" style={{ width: `${pct}%` }} />
-                </div>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                  <span style={{ fontSize: 12, fontWeight: 600 }}>
-                    {g.model_id ? g.model_name || g.model_id : "Idle (VRAM Free)"}
-                  </span>
-                  {g.model_id && (
-                    <button
-                      type="button"
-                      className="btn ghost sm"
-                      onClick={() => void handleUnload(g.model_id!)}
-                      disabled={Boolean(busyModels[g.model_id!])}
-                    >
-                      {busyModels[g.model_id!] ? "..." : "Unload"}
-                    </button>
-                  )}
-                </div>
-                <div className="gpu-stats">
-                  <span>Core {g.pkg_temp_c ?? "--"}°C</span>
-                  <span>VRAM {g.vram_temp_c ?? "--"}°C</span>
-                  <span>{g.power_w ?? "--"} W</span>
-                  <span>{g.fan_rpm ?? "--"} RPM</span>
-                  <span>{g.freq_mhz ?? "--"} MHz</span>
-                </div>
-              </div>
-            );
-          })}
-          {peers.map((peer) => {
-            const resident = peer.loaded_models[0] ?? null;
-            const assigned = effectiveTargets[peer.id] ?? null;
-            return (
-              <div className="gpu-box" key={peer.id} style={{ flex: 1 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <span
-                    style={{
-                      fontFamily: "var(--font-mono)",
-                      fontWeight: 700,
-                      color: peer.up ? "var(--emerald)" : "var(--text-muted)",
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 5,
-                    }}
-                  >
-                    <Server size={12} /> {peer.id} · {peer.label}
-                  </span>
-                  <span className={`pill ${peer.up ? "emerald" : "muted"}`} style={{ fontSize: 10 }}>
-                    {peer.up ? "REMOTE ONLINE" : "OFFLINE"}
-                  </span>
-                </div>
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginTop: 6 }}>
-                  <span style={{ fontSize: 12, fontWeight: 600 }}>
-                    {resident || (peer.up ? "Idle (VRAM Free)" : "Unreachable")}
-                  </span>
-                  {resident && (
-                    <button
-                      type="button"
-                      className="btn ghost sm"
-                      onClick={() => void handleUnload(resident)}
-                      disabled={Boolean(busyModels[resident])}
-                    >
-                      {busyModels[resident] ? "..." : "Unload"}
-                    </button>
-                  )}
-                </div>
-                <div className="gpu-stats">
-                  <span>Assigned: {assigned ?? "--"}</span>
-                  <span>{peer.url}</span>
-                </div>
-              </div>
-            );
-          })}
         </div>
       </div>
 
@@ -718,8 +633,24 @@ export function SwapSystemsView({
       {/* Run History Table */}
       <div className="hud-card">
         <div className="hud-label">
-          <span>INFERENCE RUN HISTORY ({activity?.runs.length ?? 0})</span>
+          <span>INFERENCE RUN HISTORY ({visibleRuns.length})</span>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            {machineOptions.length > 1 && (
+              <select
+                className="select"
+                style={{ width: "auto", padding: "3px 8px", fontSize: 11, fontFamily: "var(--font-mono)" }}
+                value={machineFilter}
+                onChange={(e) => setMachineFilter(e.target.value)}
+                aria-label="Filter runs by machine"
+              >
+                <option value="">All machines</option>
+                {machineOptions.map((o) => (
+                  <option key={o.key} value={o.key}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            )}
             <select
               className="select"
               style={{ width: "auto", padding: "3px 8px", fontSize: 11, fontFamily: "var(--font-mono)" }}
@@ -727,7 +658,7 @@ export function SwapSystemsView({
               onChange={(e) => setModelFilter(e.target.value)}
             >
               <option value="">All models</option>
-              {models.map((m) => (
+              {models.filter((m) => !machineFilter || machineOfModel(m) === machineFilter).map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.id}
                 </option>
@@ -751,7 +682,7 @@ export function SwapSystemsView({
               </tr>
             </thead>
             <tbody>
-              {(activity?.runs ?? []).map((r) => {
+              {visibleRuns.map((r) => {
                 const dev = modelById.get(r.model_id)?.device;
                 return (
                   <tr key={r.id}>
